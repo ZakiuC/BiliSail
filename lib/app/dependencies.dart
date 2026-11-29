@@ -45,6 +45,7 @@ import '../features/downloads/data/native_download_muxer.dart';
 import '../features/downloads/data/http_download_transfer.dart';
 import '../features/downloads/data/mobile_download_execution.dart';
 import '../features/playback/data/offline_playback_repository.dart';
+import '../features/video/application/featured_video_preparation.dart';
 import '../core/platform/external_links.dart';
 import '../core/platform/system_font_catalog.dart';
 import '../core/storage/app_database.dart';
@@ -109,6 +110,7 @@ import '../features/library/application/library_controller.dart';
 import '../features/library/data/sqlite_library_repository.dart';
 import '../features/library/data/api_library_repository.dart';
 import '../features/playback/application/playback_session.dart';
+import '../features/playback/application/featured_prepared_engine.dart';
 import '../features/playback/application/playback_manager.dart';
 import '../features/playback/application/playback_rate_memory.dart';
 import '../features/playback/application/playback_volume_memory.dart';
@@ -157,6 +159,7 @@ class AppDependencies {
     this.session,
     this.library,
     this.playback,
+    this._playbackRepository,
     this.playbackRateMemory,
     this.playbackVolumeMemory,
     this.window,
@@ -189,6 +192,7 @@ class AppDependencies {
     sessionCredentials: session,
   );
   final SqliteLibraryRepository library;
+  final ApiPlaybackRepository _playbackRepository;
   final PlaybackManager playback;
   final PlaybackRateMemory playbackRateMemory;
   final PlaybackVolumeMemory playbackVolumeMemory;
@@ -301,6 +305,7 @@ class AppDependencies {
     settings = SqliteSettingsRepository(
       database,
       defaultNavigationMode: defaultWorkspaceNavigationMode,
+      defaultRecommendationSource: defaultRecommendationSource,
       defaultShortcuts: defaultShortcuts,
       defaultHighEnergyProgressEnabled: defaultHighEnergyProgressEnabled,
       defaultDanmakuArea: defaultDanmakuArea,
@@ -404,8 +409,11 @@ class AppDependencies {
             const FileAccessService().trustedDownloadDocumentsDirectory,
       ),
     );
-    PlayerEngine createPlayerEngine() =>
+    MediaKitEngine createPlayerEngine() =>
         MediaKitEngine(onDiagnostic: playbackLog?.record);
+    final featuredStandby = FeaturedPreparedEngine(
+      createEngine: createPlayerEngine,
+    );
     final cardPreviews = VideoCardPreviewPlayback(
       createEngine: createPlayerEngine,
     );
@@ -463,7 +471,9 @@ class AppDependencies {
           networkMetadata: playbackRepository,
           networkContent: networkContent,
         );
-        return PlaybackSession(
+        final engine = createPlayerEngine();
+        late final PlaybackSession playbackSession;
+        return playbackSession = PlaybackSession(
           audioFocus: audioFocus,
           cardPreviews: Platform.isWindows ? cardPreviews : null,
           sleepTimer: sleepTimer,
@@ -473,7 +483,9 @@ class AppDependencies {
           sponsorRepository: ApiSponsorRepository(
             SponsorBlockClient(sponsorTransport),
           ),
-          engine: createPlayerEngine(),
+          engine: engine,
+          featuredStandby: featuredStandby,
+          resolveFeatured: playbackRepository.resolveForFeaturedPreparation,
           repository: repository,
           historyRepository: ApiPlaybackHistoryRepository(
             PlaybackHistoryClient(api),
@@ -484,6 +496,16 @@ class AppDependencies {
           metadataRepository: repository,
           contentRepository: repository.content,
           isRoomLive: networkContent.isRoomLive,
+          onLiveRecovery: (generation, outcome) {
+            if (playbackSession.engine case final MediaKitEngine active) {
+              playbackLog?.recordLiveRecovery(
+                active.diagnosticId,
+                generation,
+                outcome,
+              );
+            }
+          },
+          // Our branch honors the fake-Wi-Fi preference for live defaults.
           defaultLiveQuality: () async => defaultNetworkLiveQuality(
             fakeWifi: (await settings.load()).fakeWifi,
           ),
@@ -547,6 +569,7 @@ class AppDependencies {
       session,
       library,
       playback,
+      playbackRepository,
       playbackRateMemory,
       playbackVolumeMemory,
       window,
@@ -606,9 +629,7 @@ class AppDependencies {
           DlnaCastRepository.new,
         ),
         castLifetimeTrackerProvider.overrideWithValue(requests.trackLifetime),
-        playbackViewerRepositoryProvider.overrideWithValue(
-          ApiPlaybackRepository(api, requests),
-        ),
+        playbackViewerRepositoryProvider.overrideWithValue(_playbackRepository),
         appUpdateRepositoryProvider.overrideWithValue(updates),
         updateCheckStoreProvider.overrideWithValue(
           SqliteUpdateCheckStore(database),
@@ -656,6 +677,14 @@ class AppDependencies {
           ApiPgcRepository(
             pgc,
             requests,
+            accountScope: () => session.accountScope,
+          ),
+        ),
+        courseRepositoryProvider.overrideWithValue(
+          ApiPgcRepository(
+            PgcClient(api),
+            requests,
+            course: true,
             accountScope: () => session.accountScope,
           ),
         ),
@@ -765,6 +794,9 @@ class AppDependencies {
             requests,
             accountScope: () => session.accountScope,
           ),
+        ),
+        featuredPlayInfoPreparationProvider.overrideWithValue(
+          _playbackRepository.featuredPlayInfo.prepare,
         ),
         videoRepositoryProvider.overrideWithValue(videos),
         interactiveVideoRepositoryProvider.overrideWithValue(videos),

@@ -1,11 +1,5 @@
 # 第三方来源与分发检查
 
-## 2026-11-24 官方 PlayView 协议互通
-
-以 MIT 的 [mikufans-proto f9bcfcd](https://github.com/mikufans-project/mikufans-proto/commit/f9bcfcd) 核对官方 PlayViewUnite、VideoVod、VodInfo、DASH 与 gRPC metadata 的公开字段编号；仅将字段编号和标准 Protobuf 线格式作为互通协议事实，未复制其生成的 Rust 源码。
-
-只读核对 GPLv3 的 [PiliPlus 217fb54](https://github.com/bggRGjQaUbCoE/PiliPlus/commit/217fb54)，确认 Dio `application/grpc` 单帧传输与公开 metadata 的兼容性；BiliSail 的帧、编解码、错误分类、取消和会话隔离均独立实现，未复制 PiliPlus 应用源码、生成物、资源或账号数据。
-
 Android 的杜比音轨使用 Google AndroidX Media3 ExoPlayer 1.9.2（Apache License 2.0）调用系统媒体组件。播放所需的杜比解码器由设备提供。[AndroidX Media3 源码和许可](https://github.com/androidx/media/tree/1.9.2)
 
 ## 2026-11-23 播放组件
@@ -135,4 +129,4 @@ media_kit 的 Dart 包许可不能替代 mpv、FFmpeg、ANGLE 和其子依赖的
 
 ## Apple HDR 视频与 JOC 验证依赖
 
-macOS、iOS 应用嵌入固定的 Mpv 动态框架，包含 FFmpeg、libplacebo 和 MoltenVK。发布归档附组件来源、固定摘要和重建配方。许可文本以 `MediaLicenses.txt` 随应用资源分发。[原生媒体依赖](https://github.com/CKopoer/libmpv-darwin-build/releases/tag/apple-edr-joc-2026-11-27) · [组件许可](apple/MediaLicenses.txt)
+macOS、iOS 应用嵌入固定的 Mpv 动态框架，包含 FFmpeg、libplacebo 和 MoltenVK。发布归档附组件来源、固定摘要和重建配方。许可文本以 `MediaLicenses.txt` 随应用资源分发。[原生媒体依赖](https://github.com/CKopoer/libmpv-darwin-build/releases/tag/apple-joc-dependent-2026-11-28) · [组件许可](apple/MediaLicenses.txt)

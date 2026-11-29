@@ -103,7 +103,7 @@ void main() {
       final query = attempt.uri.queryParameters;
       expect(query, {
         'access_key': 'fixture-app-token',
-        'appkey': 'dfca71928277209b',
+        'appkey': '1d8b6e7d45233436',
         'buvid': _buvid,
         'bvid': _bvid,
         'build': '2001100',

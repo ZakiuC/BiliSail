@@ -16,6 +16,7 @@ import '../domain/high_energy_trend.dart';
 import 'high_energy_cache.dart';
 import 'app_play_info_provider.dart';
 import 'play_info_merge.dart';
+import 'featured_play_info_cache.dart';
 import 'dash_media_selection.dart';
 import 'playback_enhancement_policy.dart';
 
@@ -44,6 +45,14 @@ class ApiPlaybackRepository
   final Future<PlaybackEnhancementPolicy> Function()? enhancementPolicy;
   final AppPlayInfoProvider? appPlayInfo;
   final Future<({int width, int height})> Function(Uri)? imageDimensions;
+  late final featuredPlayInfo = FeaturedPlayInfoCache(
+    requests,
+    (video, cid, token) => requests.run(
+      (context) => api.getPlayInfo(video.value, cid, qn: 129, context: context),
+      cancellation: token,
+    ),
+  );
+
   late final _highEnergyCache = HighEnergyCache(requests);
 
   @override
@@ -235,6 +244,32 @@ class ApiPlaybackRepository
     voice: voice,
   );
 
+  Future<PlaybackMedia> resolveForFeaturedPreparation(
+    VideoId video,
+    String cid, {
+    required int quality,
+    required VideoCodecPreference preferredCodec,
+    required RequestCancellation cancellation,
+  }) async {
+    if (cancellation.isCancelled) {
+      throw const AppFailure(AppFailureKind.cancelled, '预加载已取消');
+    }
+    // A long viewing pause can outlive the UI's original lease. Hold the
+    // renewed signed URLs until this native candidate is discarded or adopted.
+    cancellation.onCancel(
+      featuredPlayInfo.prepare(video, cid, forStandby: true),
+    );
+    return _resolve(
+      video,
+      cid,
+      quality: quality,
+      preferredCodec: preferredCodec,
+      cancellation: cancellation,
+      voice: const PlaybackVoice.original(),
+      speculative: true,
+    );
+  }
+
   Future<PlaybackMedia> _resolve(
     VideoId video,
     String cid, {
@@ -242,6 +277,7 @@ class ApiPlaybackRepository
     required int quality,
     required VideoCodecPreference preferredCodec,
     required RequestCancellation cancellation,
+    bool speculative = false,
   }) => requests.run((context) async {
     final enhancements =
         await enhancementPolicy?.call() ?? PlaybackEnhancementPolicy.disabled;
@@ -253,19 +289,49 @@ class ApiPlaybackRepository
         (quality > 80 ||
             enhancements.unlockHighestBitrate ||
             enhancements.unlimitedQualityTrial);
+    // A featured handoff may already own this read; share it instead of
+    // issuing a second identical request.
+    final pending = voice.isOriginal
+        ? featuredPlayInfo.take(
+            video,
+            cid,
+            context.cancellation,
+            speculative: speculative,
+            supplement: (
+              quality: quality,
+              load: (info, token) => requests.run(
+                (context) => _supplementQuality(
+                  info,
+                  video,
+                  cid,
+                  quality,
+                  voice,
+                  context,
+                ),
+                cancellation: token,
+              ),
+            ),
+          )
+        : null;
+    final prepared = pending == null ? null : await pending;
+    if (speculative && prepared == null) {
+      throw const AppFailure(AppFailureKind.cancelled, '相邻媒体地址已失效');
+    }
     late ApiPlayInfo info;
     var playSource = 'web';
     try {
-      info = await api.getPlayInfo(
-        video.value,
-        cid,
-        qn: quality == 127 ? 127 : 129,
-        language: voice.languageCode,
-        productionType: voice.productionType,
-        unlockHighestBitrate: enhancements.unlockHighestBitrate,
-        unlimitedQualityTrial: enhancements.unlimitedQualityTrial,
-        context: context,
-      );
+      info =
+          prepared ??
+          await api.getPlayInfo(
+            video.value,
+            cid,
+            qn: quality == 127 ? 127 : 129,
+            language: voice.languageCode,
+            productionType: voice.productionType,
+            unlockHighestBitrate: enhancements.unlockHighestBitrate,
+            unlimitedQualityTrial: enhancements.unlimitedQualityTrial,
+            context: context,
+          );
     } on ApiFailure catch (failure) {
       if (app == null ||
           !useApp ||
@@ -296,33 +362,18 @@ class ApiPlaybackRepository
         throw failure;
       }
     }
-    if (playSource == 'web' &&
+    if (prepared == null &&
+        playSource == 'web' &&
         !enhancements.unlockHighestBitrate &&
-        info.dashVideo.any((track) => track.id > quality) &&
-        info.acceptQuality.contains(quality) &&
-        !info.dashVideo.any((track) => track.id == quality)) {
-      try {
-        final supplement = await api.getPlayInfo(
-          video.value,
-          cid,
-          qn: quality,
-          language: voice.languageCode,
-          productionType: voice.productionType,
-          unlimitedQualityTrial: enhancements.unlimitedQualityTrial,
-          context: context,
-        );
-        if (supplement.currentLanguage == info.currentLanguage &&
-            supplement.productionType == info.productionType) {
-          info = mergeApiPlayInfo(info, supplement);
-        }
-      } on ApiFailure catch (failure) {
-        // The discovery response already contains complete playable media.
-        // An optional lower-quality read must not discard that valid source.
-        if (failure.category == ApiFailureCategory.cancelled ||
-            failure.category == ApiFailureCategory.authentication) {
-          rethrow;
-        }
-      }
+        needsPlayInfoSupplement(info, quality)) {
+      info = await _supplementQuality(
+        info,
+        video,
+        cid,
+        quality,
+        voice,
+        context,
+      );
     }
     // CDN 请求头互斥（实测）：Web 签发的 URL 需要 Web Referer/UA，App 签发
     // 的 URL 带 Referer 必被拒。因此高画质不能把 App 视频轨混进 Web 音轨，
@@ -504,6 +555,40 @@ class ApiPlaybackRepository
     );
     return media;
   }, cancellation: cancellation);
+
+  Future<ApiPlayInfo> _supplementQuality(
+    ApiPlayInfo info,
+    VideoId video,
+    String cid,
+    int quality,
+    PlaybackVoice voice,
+    ApiRequestContext context,
+  ) async {
+    // The discovery read already returned the full ladder; this single-target
+    // read only fills the exact tier the caller asked for.
+    try {
+      final supplement = await api.getPlayInfo(
+        video.value,
+        cid,
+        qn: quality,
+        language: voice.languageCode,
+        productionType: voice.productionType,
+        context: context,
+      );
+      if (supplement.currentLanguage == info.currentLanguage &&
+          supplement.productionType == info.productionType) {
+        return mergeApiPlayInfo(info, supplement);
+      }
+    } on ApiFailure catch (failure) {
+      // The discovery response already contains complete playable media.
+      // An optional lower-quality read must not discard that valid source.
+      if (failure.category == ApiFailureCategory.cancelled ||
+          failure.category == ApiFailureCategory.authentication) {
+        rethrow;
+      }
+    }
+    return info;
+  }
 
   @override
   Future<List<TimedComment>> comments(

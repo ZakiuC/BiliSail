@@ -6,6 +6,71 @@ import 'package:test/test.dart';
 
 void main() {
   test(
+    'featured desktop batches use the Electron profile and WBI signature',
+    () async {
+      final transport = _Transport()..includeAds = true;
+      final api = BiliApiClient(transport: transport);
+      addTearDown(api.close);
+      for (final (batch, refresh, type) in [
+        (1, false, '0'),
+        (2, false, '4'),
+        (1, true, '3'),
+      ]) {
+        final page = await api.getDesktopFeatured(
+          batch: batch,
+          refresh: refresh,
+        );
+        final uri = transport.requests.last;
+        expect(uri.host, 'api.bilibili.com');
+        expect(uri.path, '/x/web-interface/index/top/feed/rcmd');
+        expect(uri.queryParameters, containsPair('fresh_type', type));
+        expect(uri.queryParameters, containsPair('fresh_idx', '$batch'));
+        expect(uri.queryParameters, containsPair('ps', '10'));
+        expect(
+          uri.queryParameters,
+          containsPair('feed_version', 'CLIENT_SELECTED'),
+        );
+        expect(
+          uri.queryParameters,
+          containsPair('web_location', 'bilibili-electron'),
+        );
+        expect(uri.queryParameters['w_rid'], hasLength(32));
+        expect(page.items.single.previewCid, '77');
+        expect(page.items.single.featuredTrackId, 'sample-track');
+      }
+    },
+  );
+
+  test(
+    'signed Story batches keep their seed and map nested playback identifiers',
+    () async {
+      final transport = _Transport();
+      final api = BiliApiClient(transport: transport);
+      addTearDown(api.close);
+      for (final batch in [1, 2]) {
+        final page = await api.getStoryFeatured(
+          batch: batch,
+          buvid: 'local-test-device-123',
+          aid: '4',
+          cid: '77',
+          bvid: 'BV1234567890',
+          trackId: 'sample',
+        );
+        final uri = transport.requests.last;
+        expect(uri.host, 'app.bilibili.com');
+        expect(uri.path, '/x/v2/feed/index/story');
+        expect(uri.queryParameters, containsPair('display_id', '$batch'));
+        expect(uri.queryParameters, containsPair('aid', '4'));
+        expect(uri.queryParameters, containsPair('trackid', 'sample'));
+        expect(uri.queryParameters['sign'], hasLength(32));
+        expect(uri.queryParameters.containsKey('access_key'), isFalse);
+        expect(page.items.single.previewCid, '77');
+        expect(page.items.single.coverUrl?.path, '/story.jpg');
+      }
+    },
+  );
+
+  test(
     'desktop uses signed PC parameters for initial, refresh and pagination',
     () async {
       final transport = _Transport();
@@ -64,6 +129,31 @@ void main() {
     expect(empty.items, isEmpty);
     expect(empty.hasMore, isFalse);
     expect(empty.nextCursor, isNull);
+  });
+
+  test('Web and desktop accept the 4:3 cover supplied by the list', () async {
+    final transport = _Transport();
+    final api = BiliApiClient(transport: transport);
+    addTearDown(api.close);
+    for (final load in [
+      api.getRecommended,
+      () => api.getDesktopRecommended(freshIndex: 0),
+    ]) {
+      for (final (pic43, cover43, expected) in [
+        ('//i0.hdslb.com/43.jpg', null, '/43.jpg'),
+        ('//i0.hdslb.com/wide.jpg', null, '/wide.jpg'),
+        (null, null, null),
+        ('https:/invalid.jpg', null, null),
+        ('', null, null),
+        ('//i0.hdslb.com/43.jpg', '//i0.hdslb.com/known.jpg', '/known.jpg'),
+      ]) {
+        transport.pic43 = pic43;
+        transport.cover43 = cover43;
+        final item = (await load()).items.single;
+        expect(item.coverUrl?.path, '/wide.jpg');
+        expect(item.cover43Url?.path, expected);
+      }
+    }
   });
 
   test(
@@ -126,6 +216,7 @@ final class _Transport implements ApiTransport {
   bool onlyAds = false;
   Object? followed;
   Object? reason = const {'content': '已关注'};
+  String? pic43, cover43;
   @override
   Future<ApiHttpResponse> get(
     Uri uri, {
@@ -147,6 +238,20 @@ final class _Transport implements ApiTransport {
                       'sub_url': 'https://i0.hdslb.com/bfs/wbi/${'b' * 32}.png',
                     },
                   }
+                : uri.path.endsWith('/story')
+                ? {
+                    'items': [
+                      {
+                        'card_goto': 'vertical_av',
+                        'bvid': 'BV1234567890',
+                        'player_args': {'aid': 4, 'cid': 77},
+                        'cover': 'https://i0.hdslb.com/story.jpg',
+                        'title': 'Story',
+                      },
+                      {'card_goto': 'live', 'title': '直播'},
+                      {'card_goto': 'vertical_av', 'is_ad': 1, 'title': '广告'},
+                    ],
+                  }
                 : uri.path.endsWith('/rcmd')
                 ? {'item': _items}
                 : _items,
@@ -163,8 +268,14 @@ final class _Transport implements ApiTransport {
     if (!onlyAds)
       {
         'bvid': 'BV1234567890',
+        'goto': 'av',
+        'cid': 77,
+        'track_id': 'sample-track',
         'title': '视频',
         'duration': 60,
+        'pic': 'http://i0.hdslb.com/wide.jpg',
+        'pic_4_3': pic43,
+        'cover43': cover43,
         'is_followed': followed,
         'rcmd_reason': reason,
       },

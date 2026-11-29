@@ -27,6 +27,7 @@ import '../../../shared/ui/app_cover_image.dart';
 import '../../../shared/ui/workspace_link.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../../../shared/ui/playback_page_layout.dart';
+import '../../../shared/ui/playback_sidebar_toggle.dart';
 import '../../../shared/ui/scroll_collapsing_header.dart';
 import '../../../shared/ui/playback_info_tabs.dart';
 import '../../../shared/ui/comment_detail_builder.dart';
@@ -87,14 +88,13 @@ final class _PgcScreenState extends ConsumerState<PgcScreen> {
   late PgcLocator _locator;
   int? _tab;
   bool? _infoVisibilityOverride;
-  bool _wide = false;
   ({PgcSeasonId season, bool expanded})? _descriptionOverride;
   ContentLink? _contentLink;
 
   String get _kind => widget.course ? '课程' : '影视';
 
   bool get _infoVisible =>
-      _infoVisibilityOverride ?? !(_wide && widget.autoCollapseSidebar);
+      _infoVisibilityOverride ?? !widget.autoCollapseSidebar;
 
   @override
   void didChangeDependencies() {
@@ -287,7 +287,6 @@ final class _PgcScreenState extends ConsumerState<PgcScreen> {
           final wide =
               width >=
               ResponsiveLayoutScope.of(context).playbackSideBySideWidth;
-          _wide = wide;
           final showInfo = _infoVisible;
           final info = Material(
             key: _sidebarKey,
@@ -418,45 +417,54 @@ final class _PgcScreenState extends ConsumerState<PgcScreen> {
           );
           return PlaybackLayoutBuilder(
             builder: (context, constraints, listening) =>
-                PlaybackVideoDimensions(
-                  builder: (context, dimensions) => PlaybackPageLayout(
-                    splitPage: widget.course
-                        ? PlaybackSplitPage.course
-                        : PlaybackSplitPage.pgc,
-                    wide: wide,
-                    showInfo: showInfo,
-                    listening: listening,
-                    dimensions: dimensions,
-                    collapsedHeight: listening && constraints.maxHeight.isFinite
-                        ? PlaybackLayoutBuilder.listeningHeight(
-                            constraints.maxHeight,
-                          )
-                        : math.min(
-                            constraints.maxWidth * 9 / 16,
-                            constraints.maxHeight.isFinite
-                                ? constraints.maxHeight * 0.55
-                                : constraints.maxWidth * 9 / 16,
-                          ),
-                    contentKey: season.id,
-                    summaryIdentity: (season, selected),
-                    summaryBuilder: (context, {required measuring}) => Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 20,
-                        vertical: 16,
+                PlaybackLayoutSnapshot(
+                  allowCollapse:
+                      !wide &&
+                      !listening &&
+                      !widget.course &&
+                      selected?.playable == true,
+                  builder: (context, dimensions, collapsedAction) =>
+                      PlaybackPageLayout(
+                        collapsedAction: collapsedAction,
+                        splitPage: widget.course
+                            ? PlaybackSplitPage.course
+                            : PlaybackSplitPage.pgc,
+                        wide: wide,
+                        showInfo: showInfo,
+                        listening: listening,
+                        dimensions: dimensions,
+                        collapsedHeight:
+                            listening && constraints.maxHeight.isFinite
+                            ? PlaybackLayoutBuilder.listeningHeight(
+                                constraints.maxHeight,
+                              )
+                            : math.min(
+                                constraints.maxWidth * 9 / 16,
+                                constraints.maxHeight.isFinite
+                                    ? constraints.maxHeight * 0.55
+                                    : constraints.maxWidth * 9 / 16,
+                              ),
+                        contentKey: season.id,
+                        summaryIdentity: (season, selected),
+                        summaryBuilder: (context, {required measuring}) =>
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 20,
+                                vertical: 16,
+                              ),
+                              child: _summary(
+                                context,
+                                season,
+                                selected,
+                                below: true,
+                                measuring: measuring,
+                              ),
+                            ),
+                        player: player,
+                        info: info,
+                        toggleInfo: _toggleInfo,
+                        toggleTooltip: showInfo ? '收起$_kind信息' : '展开$_kind信息',
                       ),
-                      child: _summary(
-                        context,
-                        season,
-                        selected,
-                        below: true,
-                        measuring: measuring,
-                      ),
-                    ),
-                    player: player,
-                    info: info,
-                    toggleInfo: _toggleInfo,
-                    toggleTooltip: showInfo ? '收起$_kind信息' : '展开$_kind信息',
-                  ),
                 ),
           );
         },
@@ -479,27 +487,27 @@ final class _PgcScreenState extends ConsumerState<PgcScreen> {
           color: widget.course && episode?.playable != true
               ? Theme.of(context).colorScheme.surfaceContainer
               : Colors.black,
-          child: episode == null
-              ? StateView.empty(
-                  message: widget.course ? '这门课程暂无课时' : '这个作品暂无可选择的剧集',
-                  icon: widget.course
-                      ? Icons.school_outlined
-                      : Icons.movie_outlined,
-                )
-              : episode.playable
-              // Keep inherited dependencies on this element, so settings/theme
-              // updates still reach the injected player without sidebar rebuilds.
+          child: episode != null && episode.playable
               ? builder(context, season, episode)
-              : StateView.empty(
-                  message: episode.unavailableReason,
-                  icon: Icons.lock_outline,
-                  actionLabel: '登录已购账号',
-                  onAction:
-                      widget.course &&
-                          !episode.available &&
-                          !ref.read(authControllerProvider).isSignedIn
-                      ? widget.onLogin
-                      : null,
+              : PlaybackInfoPlaceholder(
+                  child: episode == null
+                      ? StateView.empty(
+                          message: widget.course ? '这门课程暂无课时' : '这个作品暂无可选择的剧集',
+                          icon: widget.course
+                              ? Icons.school_outlined
+                              : Icons.movie_outlined,
+                        )
+                      : StateView.empty(
+                          message: episode.unavailableReason,
+                          icon: Icons.lock_outline,
+                          actionLabel: '登录已购账号',
+                          onAction:
+                              widget.course &&
+                                  !episode.available &&
+                                  !ref.read(authControllerProvider).isSignedIn
+                              ? widget.onLogin
+                              : null,
+                        ),
                 ),
         ),
       );

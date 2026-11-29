@@ -1,7 +1,7 @@
 name: bilisail
 description: BiliSail, a cross-platform third-party Bilibili client focused on the viewing experience, built with Flutter.
 publish_to: none
-version: 1.4.5+21
+version: 1.6.0+22
 
 environment:
   sdk: '>=3.14.0 <4.0.0'
@@ -56,12 +56,12 @@ dependency_overrides:
     git:
       url: https://github.com/CKopoer/media-kit.git
       path: media_kit
-      ref: 4055fd1a0d3dc0d54502c0747c5ca65be704c551
+      ref: ccf5fafaa1c78c8c1ab65d4ce62728c2a5d1eb5b
   media_kit_video:
     git:
       url: https://github.com/CKopoer/media-kit.git
       path: media_kit_video
-      ref: 4055fd1a0d3dc0d54502c0747c5ca65be704c551
+      ref: ccf5fafaa1c78c8c1ab65d4ce62728c2a5d1eb5b
 
 dev_dependencies:
   flutter_driver:
@@ -87,7 +87,12 @@ flutter:
     - assets/branding/bilibili_LICENSE.md
     - assets/licenses/scroll_animator_chromium.txt
     - assets/fonts/harmonyos_sans/LICENSE.txt
+    - assets/fonts/douyin_sans/OFL.txt
   fonts:
+    - family: Douyin Sans
+      fonts:
+        - asset: assets/fonts/douyin_sans/DouyinSansBold.ttf
+          weight: 400
     - family: HarmonyOS Sans
       fonts:
         - asset: assets/fonts/harmonyos_sans/HarmonyOS_Sans_SC_Regular.ttf

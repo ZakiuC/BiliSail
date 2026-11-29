@@ -1,0 +1,869 @@
+import 'dart:async';
+
+import 'package:bili_player/bili_player.dart'
+    show VideoCompositionScope, VideoSurface;
+import 'package:flutter/gestures.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../core/input/input_stroke.dart';
+import '../../../core/input/shortcut_dispatcher.dart';
+import '../../../core/presentation/input_scope.dart';
+import '../../../core/presentation/workspace_activity.dart';
+import '../../../core/presentation/page_back_scope.dart';
+import '../../../core/presentation/motion_preferences.dart';
+import '../../../domain/content_link.dart';
+import '../../../domain/recommendation_playback_context.dart';
+import '../../../domain/shortcut_command.dart';
+import '../../../shared/ui/recommendation_playback_scope.dart';
+import '../../../domain/user.dart';
+import '../../../domain/video.dart';
+import '../../../shared/ui/content_link_scope.dart';
+import '../../../shared/ui/featured_navigation_scope.dart';
+import '../../../shared/ui/featured_paging_scope.dart';
+import '../../../shared/ui/featured_selection_scope.dart';
+import '../../../shared/ui/playback_page_commands.dart';
+import '../../../shared/ui/player_picture.dart';
+import '../../../shared/ui/playback_split_layout.dart';
+import '../../../shared/ui/state_view.dart';
+import '../../feed/application/featured_feed_controller.dart';
+import '../../playback/application/playback_manager.dart';
+import '../../playback/application/playback_session.dart';
+import '../application/video_controller.dart';
+import '../application/featured_video_preparation.dart';
+import 'featured_video_overlay.dart';
+import 'video_comments_panel.dart';
+import 'video_screen.dart' show VideoPlayerBuilder;
+
+enum _Info { description, comments }
+
+class FeaturedVideoScreen extends ConsumerStatefulWidget {
+  const FeaturedVideoScreen({
+    super.key,
+    required this.createController,
+    required this.playerBuilder,
+    required this.onLogin,
+    required this.onOpenUser,
+    required this.splitWidth,
+    this.onOpenDetails,
+    this.onReturnToVideo,
+    this.seedAttribution,
+    this.seedLink = const ContentLink(),
+  });
+  final FeaturedFeedController Function() createController;
+  final VideoPlayerBuilder playerBuilder;
+  final VoidCallback onLogin;
+  final ValueChanged<UserId> onOpenUser;
+  final int splitWidth;
+  final void Function(VideoId id, String? cid, Duration? position)?
+  onOpenDetails;
+  final VoidCallback? onReturnToVideo;
+  final ContentLink seedLink;
+  final RecommendationPlaybackContext? seedAttribution;
+  @override
+  ConsumerState<FeaturedVideoScreen> createState() =>
+      _FeaturedVideoScreenState();
+}
+
+class _FeaturedVideoScreenState extends ConsumerState<FeaturedVideoScreen>
+    with WidgetsBindingObserver {
+  PlaybackSession? _preparingSession;
+  int? _previewingIndex;
+  int _direction = 1;
+  bool _appVisible = true;
+  bool _routeCurrent = true;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _appVisible = _mayPrepare(WidgetsBinding.instance.lifecycleState);
+  }
+
+  static bool _mayPrepare(AppLifecycleState? state) =>
+      state == null || state == AppLifecycleState.resumed;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final visible = _mayPrepare(state);
+    if (visible == _appVisible) return;
+    setState(() => _appVisible = visible);
+    if (!visible) {
+      _cancelPaging();
+      _preparingSession?.leaveFeatured(this);
+    }
+  }
+
+  void _aim(int direction) {
+    _direction = direction;
+    final selected = feed.at(feed.selected);
+    if (selected != null) _nominate(selected, feed.selected);
+  }
+
+  void _nominate(VideoSummary selected, int index) {
+    if (_preparingSession == null) return;
+    final candidate =
+        feed.at(index + _direction) ?? feed.at(index - _direction);
+    _preparingSession?.setFeaturedNeighbor(this, (
+      selected.id,
+      selected.previewCid,
+    ), _previewClip(candidate));
+  }
+
+  (VideoId, String)? _previewClip(VideoSummary? item) {
+    if (item == null) return null;
+    final cid =
+        item.previewCid ??
+        ref.read(videoDetailProvider(item.id)).value?.parts.singleOrNull?.cid;
+    return cid == null ? null : (item.id, cid);
+  }
+
+  void _clearSwipePreview({bool keepSelected = false}) {
+    _previewingIndex = null;
+    _preparingSession?.setFeaturedSwipePreview(
+      this,
+      null,
+      keepSelected: keepSelected,
+    );
+  }
+
+  void _syncSwipePreview({bool updateClip = false}) {
+    final session = _preparingSession;
+    if (!_canPage || session == null || !pages.hasClients) return;
+    final page = pages.page;
+    if (page == null) return;
+    final offset = page - feed.selected;
+    final direction = offset.sign.toInt();
+    // The prepared slot intersects the viewport only within one page of it.
+    final index = direction != 0 && offset.abs() < 2
+        ? feed.selected + direction
+        : null;
+    if (index == _previewingIndex) {
+      if (!updateClip || index == null) return;
+    } else if (index != null) {
+      _aim(direction);
+    }
+    _previewingIndex = index;
+    session.setFeaturedSwipePreview(
+      this,
+      index == null ? null : _previewClip(feed.at(index)),
+    );
+  }
+
+  void _cancelPaging() {
+    _touchDrag = null;
+    _clearSwipePreview();
+    if (!pages.hasClients ||
+        (pages.page == feed.selected &&
+            !pages.position.isScrollingNotifier.value)) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _canPage || !pages.hasClients) return;
+      pages.jumpToPage(feed.selected);
+    });
+  }
+
+  late final feed = widget.createController()..addListener(_changed);
+  late final PageController pages = PageController(
+    keepPage: false,
+    // Media permission can detach the viewport while the feed stays mounted.
+    onAttach: (position) {
+      if (!position.hasViewportDimension) pages.jumpToPage(feed.selected);
+    },
+  );
+  final _visitedParts = <(VideoId, String?)>{};
+  bool _showVideoOverlays = true;
+  _FeaturedTouchDrag? _touchDrag;
+  _Info? panel;
+  Timer? wheelIdle;
+  double wheelDelta = 0;
+  bool wheelConsumed = false, moving = false, active = false;
+  bool presented = false;
+  bool resettingPage = false;
+  int? selectionRevision;
+  int refreshRevision = 0;
+  late bool seedPositionPending = widget.seedLink.position != null;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    active =
+        WorkspaceActivity.isActive(context) &&
+        WorkspaceMediaPermission.isAllowed(context);
+    _routeCurrent = ModalRoute.isCurrentOf(context) ?? true;
+    if (!_canPage) _cancelPaging();
+    if (!active) _preparingSession?.leaveFeatured(this);
+    final revision = feed.seed == null
+        ? FeaturedSelectionScope.revisionOf(context)
+        : null;
+    final reload =
+        active &&
+        presented &&
+        selectionRevision != null &&
+        revision != null &&
+        selectionRevision != revision;
+    if (active || selectionRevision == null) selectionRevision = revision;
+    if (active) presented = true;
+    feed.setActive(active, reload: reload);
+  }
+
+  void _changed() {
+    if (!mounted) return;
+    if (refreshRevision != feed.refreshRevision) {
+      _touchDrag = null;
+      _clearSwipePreview();
+      _preparingSession?.clearFeaturedVisits(this);
+      _visitedParts.clear();
+      refreshRevision = feed.refreshRevision;
+      seedPositionPending = false;
+      _direction = 1;
+      panel = null;
+      resettingPage = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (pages.hasClients) pages.jumpToPage(feed.selected);
+        setState(() => resettingPage = false);
+      });
+    }
+    setState(() {});
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _preparingSession?.clearFeaturedVisits(this);
+    _preparingSession?.leaveFeatured(this);
+    wheelIdle?.cancel();
+    pages.dispose();
+    feed.dispose();
+    super.dispose();
+  }
+
+  Future<void> _step(int direction) async {
+    if (!_canStep) return;
+    _aim(direction);
+    final before = feed.selected;
+    final revision = feed.refreshRevision;
+    final target = before + direction;
+    if (target >= feed.end && feed.hasMore) await feed.load();
+    if (!mounted ||
+        !_canStep ||
+        before != feed.selected ||
+        revision != feed.refreshRevision) {
+      return;
+    }
+    if (feed.at(target) == null || !pages.hasClients) return;
+    if (shouldReduceMotion(context)) {
+      _settle(target);
+      pages.jumpToPage(target);
+    } else {
+      moving = true;
+      try {
+        await pages.animateToPage(
+          target,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        );
+      } finally {
+        moving = false;
+      }
+    }
+  }
+
+  bool get _canPage =>
+      active && _appVisible && _routeCurrent && !resettingPage && panel == null;
+
+  bool get _canStep =>
+      _canPage && !moving && (!pages.hasClients || pages.page == feed.selected);
+
+  void _settle(int index) {
+    final selected = feed.at(index);
+    if (!_canPage || index == feed.selected || selected == null) return;
+    final detail = videoDetailProvider(selected.id);
+    if (ref.exists(detail) && ref.read(detail).hasError) ref.invalidate(detail);
+    _direction = (index - feed.selected).sign;
+    _nominate(selected, index);
+    _clearSwipePreview(keepSelected: true);
+    seedPositionPending = false;
+    feed.select(index);
+  }
+
+  void _wheel(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent ||
+        event.scrollDelta.dy.abs() <= event.scrollDelta.dx.abs() ||
+        !_canPage) {
+      return;
+    }
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      wheelIdle?.cancel();
+      wheelDelta += event.scrollDelta.dy;
+      if (!wheelConsumed && wheelDelta.abs() >= 24) {
+        wheelConsumed = true;
+        unawaited(_step(wheelDelta.sign.toInt()));
+      }
+      wheelIdle = Timer(const Duration(milliseconds: 180), () {
+        wheelDelta = 0;
+        wheelConsumed = false;
+      });
+    });
+  }
+
+  void _toggle(_Info kind) {
+    setState(() => panel = panel == kind ? null : kind);
+    if (panel != null) _cancelPaging();
+  }
+
+  CommandOutcome _pageWithKey(InputStroke stroke, int direction) {
+    if (stroke.phase != InputPhase.down || !_canStep) {
+      return CommandOutcome.noOp;
+    }
+    unawaited(_step(direction));
+    return CommandOutcome.completed;
+  }
+
+  bool _onPaging(ScrollNotification notification) {
+    if (notification.depth != 0 || !_canPage) return false;
+    if (notification is ScrollStartNotification) {
+      final page = pages.page;
+      _touchDrag =
+          notification.dragDetails?.kind == PointerDeviceKind.touch &&
+              page != null
+          ? _FeaturedTouchDrag(page)
+          : null;
+    }
+    if (notification is ScrollUpdateNotification) _syncSwipePreview();
+    if (notification is ScrollEndNotification && pages.hasClients) {
+      _touchDrag = null;
+      final page = pages.page;
+      if (page == null || page != page.roundToDouble()) return false;
+      final index = page.round();
+      scheduleMicrotask(() {
+        if (!mounted ||
+            !pages.hasClients ||
+            pages.position.isScrollingNotifier.value ||
+            pages.page != index) {
+          return;
+        }
+        if (index == feed.selected) {
+          _clearSwipePreview();
+        } else {
+          _settle(index);
+        }
+      });
+    }
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final permitted = presented && WorkspaceMediaPermission.isAllowed(context);
+    final current = permitted ? feed.at(feed.selected) : null;
+    final detail = current == null
+        ? null
+        : ref.watch(videoDetailProvider(current.id));
+    if (active && current != null && detail?.value != null) {
+      final key = (current.id, current.previewCid);
+      _visitedParts
+        ..remove(key)
+        ..add(key);
+      if (_visitedParts.length > featuredPlaybackHistoryLimit) {
+        _visitedParts.remove(_visitedParts.first);
+      }
+    }
+    // Keep completed detail providers alive with the feed, including a visit
+    // to another workspace page. Adjacent, unvisited reads remain speculative.
+    for (final (id, _) in _visitedParts) {
+      if (id != current?.id) ref.watch(videoDetailProvider(id));
+    }
+    if (!permitted) return const SizedBox.expand();
+    if (active && _appVisible) {
+      if (current != null &&
+          detail?.value != null &&
+          ref.watch(featuredPlayInfoPreparationProvider) != null &&
+          ref.watch(playbackManagerProvider) != null) {
+        final session = ref.read(playbackSessionProvider);
+        if (!identical(_preparingSession, session)) {
+          _clearSwipePreview();
+          _preparingSession?.clearFeaturedVisits(this);
+          _preparingSession?.leaveFeatured(this);
+          _preparingSession = session;
+        }
+      }
+      watchFeaturedVideoPreparation(
+        ref,
+        current: current,
+        previous: feed.at(feed.selected - 1),
+        next: feed.at(feed.selected + 1),
+        hasReusableMedia: _preparingSession?.hasFeaturedVisit,
+      );
+      if (current != null && detail?.value != null) {
+        _nominate(current, feed.selected);
+      }
+      _syncSwipePreview(updateClip: true);
+    }
+    return CommandTargetScope<Object>(
+      scope: CommandScope.page,
+      active: _canPage,
+      commands: {
+        FeaturedPagingShortcut.previous: (stroke) => _pageWithKey(stroke, -1),
+        FeaturedPagingShortcut.next: (stroke) => _pageWithKey(stroke, 1),
+      },
+      child: _viewer(current, detail),
+    );
+  }
+
+  Widget _viewer(VideoSummary? current, AsyncValue<VideoDetail>? detail) {
+    final navigation = FeaturedNavigationScope.maybeOf(context);
+    final showDetailsButton = current != null && widget.onOpenDetails != null;
+    return PageBackHandler(
+      enabled: active && (panel != null || widget.onReturnToVideo != null),
+      onBack: () {
+        if (panel != null) {
+          setState(() => panel = null);
+        } else {
+          widget.onReturnToVideo?.call();
+        }
+        return true;
+      },
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          current == null
+              ? feed.busy
+                    ? const StateView.loading(message: '正在加载精选…')
+                    : StateView.empty(
+                        message: feed.error ?? '暂无精选视频',
+                        actionLabel: '重新加载',
+                        onAction: feed.hasMore ? feed.load : feed.refresh,
+                      )
+              : LayoutBuilder(
+                  builder: (context, bounds) {
+                    final wide = bounds.maxWidth >= widget.splitWidth;
+                    final info = detail?.value;
+                    final show = panel != null && info != null;
+                    return Stack(
+                      children: [
+                        Positioned.fill(
+                          right: wide && show
+                              ? PlaybackSplitLayout.sidebarWidth
+                              : 0,
+                          child: NotificationListener<ScrollNotification>(
+                            onNotification: _onPaging,
+                            child: PageView.builder(
+                              controller: pages,
+                              scrollDirection: Axis.vertical,
+                              // Our physics selects the page for finger drags
+                              // and delegates other input to PageScrollPhysics.
+                              pageSnapping: false,
+                              // Keep one viewport on either side so a prepared
+                              // texture is attached before the first drag frame.
+                              allowImplicitScrolling: _canPage,
+                              physics: _canPage
+                                  ? _FeaturedScrollPhysics(
+                                      feed.first,
+                                      () => _touchDrag,
+                                      reduceMotion: shouldReduceMotion(context),
+                                    )
+                                  : const NeverScrollableScrollPhysics(),
+                              itemCount: feed.end,
+                              itemBuilder: (context, index) =>
+                                  _page(index, detail),
+                            ),
+                          ),
+                        ),
+                        if (show && !wide)
+                          Positioned.fill(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => setState(() => panel = null),
+                            ),
+                          ),
+                        if (show)
+                          Positioned(
+                            right: 0,
+                            left: wide ? null : 0,
+                            top: wide ? 0 : null,
+                            bottom: 0,
+                            width: wide
+                                ? PlaybackSplitLayout.sidebarWidth
+                                : null,
+                            height: wide ? null : bounds.maxHeight * .62,
+                            child: _infoPanel(info),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+          if (feed.error case final message?
+              when current != null && panel == null)
+            PositionedDirectional(
+              start: showDetailsButton ? 64 : 8,
+              end: 8,
+              top: 8,
+              child: Align(
+                alignment: AlignmentDirectional.topStart,
+                child: TextButton(
+                  onPressed: feed.load,
+                  style: TextButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    backgroundColor: Colors.black54,
+                  ),
+                  child: Text('$message · 重试', overflow: TextOverflow.ellipsis),
+                ),
+              ),
+            ),
+          if (navigation?.placement == FeaturedNavigationPlacement.bottom &&
+              navigation?.visible == false &&
+              (current == null ||
+                  _partFor(current, detail?.value, seed: false) == null))
+            const PositionedDirectional(
+              end: 8,
+              bottom: 8,
+              child: Material(
+                color: Colors.black54,
+                child: FeaturedNavigationToggle(color: Colors.white),
+              ),
+            ),
+          if (showDetailsButton)
+            PositionedDirectional(
+              start: 8,
+              top: 8,
+              child: IconButton(
+                tooltip: '进入视频详情',
+                style: IconButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  backgroundColor: Colors.black54,
+                ),
+                onPressed: () => _openDetails(current, detail?.value),
+                icon: const Icon(Icons.article_outlined),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  void _openDetails(VideoSummary item, VideoDetail? detail) {
+    final seed =
+        refreshRevision == 0 && feed.selected == 0 && feed.seed != null;
+    final cid = _partFor(item, detail, seed: seed)?.cid ?? item.previewCid;
+    final session = ref.read(playbackManagerProvider) == null
+        ? null
+        : ref.read(playbackSessionProvider);
+    final position =
+        session != null &&
+            session.detail?.summary.id == item.id &&
+            session.part?.cid == cid
+        ? session.snapshots.value.position
+        : seed && seedPositionPending
+        ? widget.seedLink.position
+        : null;
+    widget.onOpenDetails?.call(item.id, cid, position);
+  }
+
+  Widget _page(int index, AsyncValue<VideoDetail>? result) {
+    final item = feed.at(index);
+    if (item == null) return const ColoredBox(color: Colors.black);
+    final selected = index == feed.selected;
+    final seed = refreshRevision == 0 && index == 0 && feed.seed != null;
+    final provider = videoDetailProvider(item.id);
+    final detail = selected
+        ? result?.value
+        : item.previewCid == null && ref.exists(provider)
+        ? ref.read(provider).value
+        : null;
+    final part = _partFor(item, detail, seed: seed);
+    final pictureCid = item.previewCid ?? part?.cid;
+    return Listener(
+      onPointerSignal: _wheel,
+      onPointerCancel: (event) {
+        if (event.kind == PointerDeviceKind.touch) {
+          _touchDrag?.targetPage = feed.selected;
+        }
+      },
+      child: _FeaturedSlot(
+        key: ValueKey((index, item.id, item.previewCid)),
+        picture: (inline) => _slotPicture(item.id, pictureCid, inline),
+        foreground: !selected
+            ? null
+            : (inline) => FeaturedPlayerMouseRegion(
+                key: ValueKey(part?.cid),
+                child: _player(
+                  item,
+                  detail,
+                  part,
+                  inline,
+                  seed: seed,
+                  failed: result?.hasError == true,
+                  overlay: active && _showVideoOverlays && detail != null
+                      ? (opacity) => FeaturedVideoOverlay(
+                          detail: detail,
+                          controlsOpacity: opacity,
+                          onLogin: widget.onLogin,
+                          onOpenUser: widget.onOpenUser,
+                          onShowDescription: () => _toggle(_Info.description),
+                          onShowComments: () => _toggle(_Info.comments),
+                        )
+                      : null,
+                ),
+              ),
+      ),
+    );
+  }
+
+  Widget _slotPicture(
+    VideoId video,
+    String? cid,
+    FeaturedInlinePicture inline,
+  ) {
+    final session = _preparingSession;
+    if (session == null || !active) {
+      return const SizedBox.expand();
+    }
+    return AnimatedBuilder(
+      animation: Listenable.merge([
+        session,
+        session.featuredStandby?.previewChanges,
+        inline.suspended,
+      ]),
+      builder: (_, _) {
+        final engine = inline.suspended.value
+            ? null
+            : session.featuredSlotEngine(
+                this,
+                video,
+                cid,
+                allowPreview: _appVisible,
+              );
+        return engine == null
+            ? const SizedBox.expand()
+            : IgnorePointer(
+                child: PlayerPicture(
+                  controller: inline.controller,
+                  child: VideoSurface(engine: engine),
+                ),
+              );
+      },
+    );
+  }
+
+  Widget _player(
+    VideoSummary item,
+    VideoDetail? detail,
+    VideoPart? part,
+    FeaturedInlinePicture inline, {
+    required FeaturedOverlayBuilder? overlay,
+    required bool seed,
+    required bool failed,
+  }) {
+    if (detail == null && !failed) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (detail == null || part == null) {
+      final error = StateView.error(
+        message: detail == null ? '视频详情加载失败' : '找不到此视频分 P',
+        onAction: () => ref.invalidate(videoDetailProvider(item.id)),
+      );
+      return overlay == null
+          ? error
+          : Stack(
+              fit: StackFit.expand,
+              children: [error, overlay(const AlwaysStoppedAnimation(0.0))],
+            );
+    }
+    return RecommendationPlaybackScope(
+      value: seed ? widget.seedAttribution : item.recommendationPlayback,
+      child: ContentLinkScope(
+        link: seed && seedPositionPending
+            ? widget.seedLink
+            : const ContentLink(),
+        child: FeaturedPagingScope(
+          inlinePicture: _preparingSession == null ? null : inline,
+          videoOverlay: overlay,
+          showVideoOverlays: _showVideoOverlays,
+          onToggleVideoOverlays: _toggleVideoOverlays,
+          child: PlaybackPageCommands(
+            previousPart: () => _step(-1),
+            nextPart: () => _step(1),
+            toggleInfo: () => _toggle(_Info.description),
+            toggleComments: () => _toggle(_Info.comments),
+            hasNext: feed.hasMore || feed.selected + 1 < feed.end,
+            child: Builder(
+              builder: (context) => widget.playerBuilder(context, detail, part),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  VideoPart? _partFor(
+    VideoSummary item,
+    VideoDetail? detail, {
+    required bool seed,
+  }) {
+    final parts = detail?.parts;
+    if (parts == null) return null;
+    if (item.previewCid case final cid?) {
+      return parts.where((part) => part.cid == cid).firstOrNull;
+    }
+    return seed ? parts.firstOrNull : parts.singleOrNull;
+  }
+
+  void _toggleVideoOverlays() =>
+      setState(() => _showVideoOverlays = !_showVideoOverlays);
+
+  Widget _infoPanel(VideoDetail detail) => Material(
+    color: Theme.of(context).colorScheme.surface,
+    elevation: 8,
+    child: Column(
+      children: [
+        ListTile(
+          title: Text(panel == _Info.comments ? '评论' : '视频信息'),
+          trailing: CloseButton(onPressed: () => setState(() => panel = null)),
+        ),
+        Expanded(
+          child: panel == _Info.comments
+              ? VideoCommentsPanel(
+                  key: ValueKey(detail.summary.id),
+                  detail: detail,
+                  onLogin: widget.onLogin,
+                  onOpenUser: widget.onOpenUser,
+                )
+              : ListView(
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    Text(
+                      detail.summary.title,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    Text(detail.summary.author),
+                    const SizedBox(height: 12),
+                    SelectableText(detail.description),
+                  ],
+                ),
+        ),
+      ],
+    ),
+  );
+}
+
+final class _FeaturedSlot extends StatefulWidget {
+  const _FeaturedSlot({super.key, required this.picture, this.foreground});
+
+  final Widget Function(FeaturedInlinePicture) picture;
+  final Widget Function(FeaturedInlinePicture)? foreground;
+
+  @override
+  State<_FeaturedSlot> createState() => _FeaturedSlotState();
+}
+
+final class _FeaturedSlotState extends State<_FeaturedSlot> {
+  final _inline = FeaturedInlinePicture();
+
+  @override
+  void dispose() {
+    _inline.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ColoredBox(
+    color: Colors.black,
+    child: VideoCompositionScope.of(context).compose(
+      context,
+      layers: [widget.picture(_inline), ?widget.foreground?.call(_inline)],
+    ),
+  );
+}
+
+/// Retain the release target if Flutter restarts the simulation on resize.
+final class _FeaturedTouchDrag {
+  _FeaturedTouchDrag(this.startPage);
+  final double startPage;
+  int? targetPage;
+
+  int releasePage(double pixels, double extent, double velocity) {
+    final page = pixels / extent;
+    if (velocity > 0) return page.ceil();
+    if (velocity < 0) return page.floor();
+
+    final threshold = (extent * .16).clamp(48.0, 96.0);
+    final delta = pixels - startPage * extent;
+    if (delta.abs() < threshold || threshold >= extent / 2) return page.round();
+    // After a long drag, only the distance past the last whole page counts
+    // toward advancing one more. Compare in logical pixels in both directions.
+    final wholePage = delta > 0 ? page.floor() : page.ceil();
+    final remainder = (pixels - wholePage * extent).abs();
+    return remainder >= threshold ? wholePage + delta.sign.toInt() : wholePage;
+  }
+}
+
+class _FeaturedScrollPhysics extends PageScrollPhysics {
+  const _FeaturedScrollPhysics(
+    this.first,
+    this.touchDrag, {
+    required this.reduceMotion,
+    super.parent,
+  });
+  final int first;
+  final _FeaturedTouchDrag? Function() touchDrag;
+  final bool reduceMotion;
+  static final _touchSpring = SpringDescription.withDurationAndBounce(
+    duration: const Duration(milliseconds: 110),
+  );
+
+  @override
+  _FeaturedScrollPhysics applyTo(ScrollPhysics? ancestor) =>
+      _FeaturedScrollPhysics(
+        first,
+        touchDrag,
+        reduceMotion: reduceMotion,
+        parent: buildParent(ancestor),
+      );
+
+  @override
+  bool shouldUpdate(covariant _FeaturedScrollPhysics old) =>
+      first != old.first ||
+      reduceMotion != old.reduceMotion ||
+      super.shouldUpdate(old);
+
+  @override
+  Simulation? createBallisticSimulation(
+    ScrollMetrics position,
+    double velocity,
+  ) {
+    final drag = touchDrag();
+    final extent = position.viewportDimension;
+    if (drag == null || extent <= 0 || position.outOfRange) {
+      return super.createBallisticSimulation(position, velocity);
+    }
+    final from = position.pixels;
+    final page = drag.targetPage ??= drag.releasePage(from, extent, velocity);
+    final to = (page * extent).clamp(first * extent, position.maxScrollExtent);
+    if (from == to) return null;
+    // A fast fling released just before the target must not overshoot and
+    // briefly preview the card beyond it. Limit the critically damped spring's
+    // initial speed to the remaining distance times its natural frequency.
+    final maxSpeed =
+        (to - from).abs() * _touchSpring.damping / (2 * _touchSpring.mass);
+    return ScrollSpringSimulation(
+      _touchSpring,
+      reduceMotion ? to : from,
+      to,
+      reduceMotion ? 0 : velocity.clamp(-maxSpeed, maxSpeed),
+      tolerance: toleranceFor(position),
+    );
+  }
+
+  @override
+  double applyBoundaryConditions(ScrollMetrics position, double value) {
+    // Evicted cards keep their absolute page numbers.
+    final floor = first * position.viewportDimension;
+    if (first > 0 && value < floor && value < position.pixels) {
+      return value - (position.pixels < floor ? position.pixels : floor);
+    }
+    return super.applyBoundaryConditions(position, value);
+  }
+}

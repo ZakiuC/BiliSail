@@ -52,6 +52,13 @@ String downloadCodecText(VideoCodecPreference codec) => switch (codec) {
   VideoCodecPreference.dolbyVision => '杜比视界',
 };
 
+String downloadFormatText(DownloadTask task) => [
+  downloadQualityText(task.selection.quality),
+  downloadCodecText(task.selection.codec),
+  if (task.audioQuality case final audioQuality?) audioQuality.displayLabel,
+  task.selection.output.label,
+].join(' · ');
+
 final class DownloadsScreen extends StatelessWidget {
   const DownloadsScreen({
     super.key,
@@ -564,6 +571,7 @@ final class _DownloadCardDetails {
     task.directory,
     task.item,
     task.selection,
+    task.audioQuality,
     task.status,
     task.failure,
   );
@@ -923,7 +931,7 @@ final class _DownloadFormatLabels extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Text(
-    '${downloadQualityText(task.selection.quality)} · ${downloadCodecText(task.selection.codec)} · ${task.selection.output.label}',
+    downloadFormatText(task),
     style: Theme.of(context).textTheme.bodySmall,
   );
 }

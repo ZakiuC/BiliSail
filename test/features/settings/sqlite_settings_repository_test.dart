@@ -12,6 +12,84 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   late AppDatabase database;
   late SqliteSettingsRepository repository;
+  test(
+    'Android audio selections restore, persist and default independently',
+    () async {
+      expect(
+        (await repository.load()).androidAudioOutput,
+        defaultAndroidAudioOutput,
+      );
+      for (final driver in AndroidAudioDriver.values) {
+        for (final mode in OpenSlPerformanceMode.values) {
+          final selection = (driver: driver, mode: mode);
+          await repository.save(
+            (await repository.load()).copyWith(androidAudioOutput: selection),
+          );
+          expect(
+            (await SqliteSettingsRepository(
+              database,
+            ).load()).androidAudioOutput,
+            selection,
+          );
+        }
+      }
+      await database.writeSetting(
+        'preferences.v1',
+        '{"schemaVersion":60,"androidAudioDriver":false,"openSlPerformanceMode":"none"}',
+      );
+      expect((await repository.load()).androidAudioOutput, (
+        driver: AndroidAudioDriver.auto,
+        mode: OpenSlPerformanceMode.none,
+      ));
+      await database.writeSetting(
+        'preferences.v1',
+        '{"androidAudioDriver":"audiotrack","openSlPerformanceMode":"future"}',
+      );
+      expect((await repository.load()).androidAudioOutput, (
+        driver: AndroidAudioDriver.audiotrack,
+        mode: OpenSlPerformanceMode.latency,
+      ));
+    },
+  );
+
+  test(
+    'playback cache falls back per field and persists custom sizes',
+    () async {
+      const defaults = (
+        videoForwardMiB: 16,
+        videoBackwardMiB: 8,
+        liveForwardMiB: 16,
+      );
+      expect((await repository.load()).playbackCache, defaults);
+      await database.writeSetting(
+        'preferences.v1',
+        '{"schemaVersion":59,"theme":"dark"}',
+      );
+      expect((await repository.load()).playbackCache, defaults);
+
+      await database.writeSetting(
+        'preferences.v1',
+        '{"schemaVersion":60,"videoForwardCacheMiB":129,"videoBackwardCacheMiB":0,"liveForwardCacheMiB":"24"}',
+      );
+      final loaded = await repository.load();
+      expect(loaded.playbackCache, (
+        videoForwardMiB: 16,
+        videoBackwardMiB: 0,
+        liveForwardMiB: 16,
+      ));
+      const custom = (
+        videoForwardMiB: 32,
+        videoBackwardMiB: 0,
+        liveForwardMiB: 24,
+      );
+      await repository.save(loaded.copyWith(playbackCache: custom));
+      expect(
+        (await SqliteSettingsRepository(database).load()).playbackCache,
+        custom,
+      );
+      expect(database.schemaVersion, 4);
+    },
+  );
   test('wheel parameter legacy defaults, invalid values and every mode round trip', () async {
     for (final invalid in ['null', '"invalid"', 'true', '1e999']) {
       await database.writeSetting(
@@ -93,7 +171,7 @@ void main() {
         final snapshot = jsonDecode(
           (await database.readSetting('preferences.v1'))!,
         ) as Map<String, Object?>;
-        expect(snapshot['schemaVersion'], 57);
+        expect(snapshot['schemaVersion'], 62);
         expect(snapshot['wheelScrollAnimation'], mode.name);
       }
       expect(database.schemaVersion, 4);
@@ -359,7 +437,7 @@ void main() {
       expect(snapshot['pgcResolverEnabled'], isTrue);
       expect(snapshot['pgcResolverHk'], 'https://hk.example.com');
       expect(snapshot['pgcResolverDefaultRegion'], 'tw');
-      expect(snapshot['schemaVersion'], 57);
+      expect(snapshot['schemaVersion'], 62);
       await database.writeSetting(
         'preferences.v1',
         jsonEncode({'schemaVersion': 56, 'preferredQuality': 112}),
@@ -1226,7 +1304,7 @@ void main() {
       final settings = await repository.load();
       expect(settings.theme, AppThemePreference.dark);
       expect(settings.navigationMode, WorkspaceNavigationMode.dualTabs);
-      expect(settings.font, AppFontPreference.harmonyOsSans);
+      expect(settings.font, AppFontPreference.douyinSans);
       expect(settings.cacheImages, isTrue);
       expect(settings.danmakuEnabled, isFalse);
       expect(settings.danmakuOpacity, .7);
@@ -1308,29 +1386,31 @@ void main() {
     }
   });
   test(
-    'bundled and installed font choices survive reload independently',
+    'interface and danmaku font choices survive reload independently',
     () async {
-      for (final bundled in [true, false]) {
+      for (final (font, family) in [
+        (AppFontPreference.douyinSans, 'Douyin Sans'),
+        (AppFontPreference.harmonyOsSans, 'HarmonyOS Sans'),
+        (AppFontPreference.system, null),
+        (AppFontPreference.installed, 'Microsoft YaHei'),
+      ]) {
+        final installed = font == AppFontPreference.installed;
         await repository.save(
           AppSettings(
-            font: bundled
-                ? AppFontPreference.harmonyOsSans
-                : AppFontPreference.installed,
+            font: font,
             systemFontFamily: 'Microsoft YaHei',
-            danmakuFont: bundled
-                ? DanmakuFontPreference.harmonyOsSans
-                : DanmakuFontPreference.installed,
+            danmakuFont: installed
+                ? DanmakuFontPreference.installed
+                : DanmakuFontPreference.harmonyOsSans,
             danmakuSystemFontFamily: 'Segoe UI',
           ),
         );
         final loaded = await repository.load();
-        expect(
-          loaded.fontFamily,
-          bundled ? 'HarmonyOS Sans' : 'Microsoft YaHei',
-        );
+        expect(loaded.font, font);
+        expect(loaded.fontFamily, family);
         expect(
           loaded.danmakuFontFamily,
-          bundled ? 'HarmonyOS Sans' : 'Segoe UI',
+          installed ? 'Segoe UI' : 'HarmonyOS Sans',
         );
         expect(
           loaded.copyWith(font: AppFontPreference.system).fontFamily,
@@ -1362,8 +1442,8 @@ void main() {
         }),
       );
       final loaded = await repository.load();
-      expect(loaded.font, AppFontPreference.harmonyOsSans);
-      expect(loaded.fontFamily, 'HarmonyOS Sans');
+      expect(loaded.font, AppFontPreference.douyinSans);
+      expect(loaded.fontFamily, 'Douyin Sans');
       expect(loaded.danmakuFont, DanmakuFontPreference.harmonyOsSans);
       expect(loaded.danmakuFontFamily, 'HarmonyOS Sans');
       expect(loaded.systemFontFamily, 'Microsoft YaHei');
@@ -1375,7 +1455,7 @@ void main() {
       final snapshot = jsonDecode(
         (await database.readSetting('preferences.v1')) ?? '{}',
       ) as Map<String, Object?>;
-      expect(snapshot['font'], 'harmonyOsSans');
+      expect(snapshot['font'], 'douyinSans');
       expect(snapshot['danmakuFont'], 'harmonyOsSans');
       final reloaded = await repository.load();
       expect(reloaded.font, loaded.font);
@@ -1516,7 +1596,7 @@ void main() {
     );
     final s = await repository.load();
     expect(s.theme, AppThemePreference.system);
-    expect(s.font, AppFontPreference.harmonyOsSans);
+    expect(s.font, AppFontPreference.douyinSans);
     expect(s.autoPlay, isTrue);
     expect(s.preferredQuality, 80);
     expect(s.preferredVideoCodec, VideoCodecPreference.h264);

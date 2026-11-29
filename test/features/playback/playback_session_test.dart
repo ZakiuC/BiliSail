@@ -7,6 +7,7 @@ import 'package:bili_danmaku/bili_danmaku.dart';
 import 'package:bilisail/domain/playback_rates.dart';
 import 'package:bilisail/domain/audio_normalization.dart';
 import 'package:bilisail/core/input/input_stroke.dart';
+import 'package:bilisail/core/logging/playback_diagnostic_log.dart';
 import 'package:bilisail/features/settings/domain/shortcut_settings.dart';
 import 'package:bilisail/features/playback/application/playback_shortcut_controller.dart';
 
@@ -14,6 +15,7 @@ import 'package:bilisail/domain/app_failure.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
 import 'package:bilisail/domain/video.dart';
 import 'package:bilisail/features/playback/application/playback_session.dart';
+import 'package:bilisail/features/playback/application/featured_prepared_engine.dart';
 import 'package:bilisail/features/playback/application/card_preview_playback.dart';
 import 'package:bilisail/features/playback/application/playback_listening_mode.dart';
 import 'package:bilisail/features/playback/application/playback_startup_diagnostics.dart';
@@ -39,7 +41,523 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../support/video_card_fake_engine.dart';
 
 void main() {
+  test('featured slots use the target engine while foreground resolution is pending', () async {
+    final primary = _FakeEngine();
+    final spare = _FakeEngine();
+    final repository = _FakeRepository(autoResolve: true);
+    final preparer = _FakeRepository(autoResolve: true);
+    final screen = Object();
+    var epoch = 0;
+    final session = PlaybackSession(
+      engine: primary,
+      repository: repository,
+      progress: _FakeProgress(),
+      accountScope: () => 'guest',
+      sessionEpoch: () => epoch,
+      featuredStandby: FeaturedPreparedEngine(createEngine: () => spare),
+      resolveFeatured: preparer.resolve,
+    );
+    addTearDown(session.close);
+    final a = _detail('11'), b = _detail('22');
+    final panel = Object();
+    session.attach(panel);
+    session.setFeaturedNeighbor(
+      screen,
+      (a.summary.id, '11'),
+      (b.summary.id, '22'),
+    );
+    await session.activate(panel, a, a.parts.single);
+    await _flush();
+
+    repository.autoResolve = false;
+    session.setFeaturedNeighbor(screen, (b.summary.id, null), null);
+    final opening = session.activate(panel, b, b.parts.single);
+    await _flush();
+    expect(session.isResolving, isTrue);
+    expect(session.engine, same(primary));
+    expect(
+      session.featuredSlotEngine(
+        screen,
+        a.summary.id,
+        '11',
+        allowPreview: true,
+      ),
+      same(primary),
+    );
+    expect(
+      session.featuredSlotEngine(
+        screen,
+        b.summary.id,
+        '22',
+        allowPreview: true,
+      ),
+      same(spare),
+    );
+    expect(
+      session.featuredSlotEngine(
+        screen,
+        b.summary.id,
+        '11',
+        allowPreview: true,
+      ),
+      isNull,
+    );
+    expect(
+      session.featuredSlotEngine(
+        Object(),
+        b.summary.id,
+        '22',
+        allowPreview: true,
+      ),
+      isNull,
+    );
+
+    repository.completeResolve('22');
+    await opening;
+    expect(session.engine, same(spare));
+    expect(
+      session.featuredSlotEngine(
+        screen,
+        b.summary.id,
+        '22',
+        allowPreview: true,
+      ),
+      same(spare),
+    );
+    session.clearFeaturedVisits(screen);
+    session.setFeaturedNeighbor(screen, (b.summary.id, null), null);
+    expect(
+      session.featuredSlotEngine(
+        screen,
+        b.summary.id,
+        '22',
+        allowPreview: true,
+      ),
+      same(spare),
+    );
+    await session.activate(panel, b, b.parts.single);
+    expect(session.engine, same(spare));
+    expect(spare.sources, hasLength(1));
+    expect(
+      session.featuredSlotEngine(
+        screen,
+        b.summary.id,
+        '22',
+        allowPreview: true,
+      ),
+      same(spare),
+    );
+    repository.autoResolve = true;
+    await session.setAudioOnly(true);
+    expect(session.audioOnly, isTrue);
+    expect(
+      session.featuredSlotEngine(
+        screen,
+        b.summary.id,
+        '22',
+        allowPreview: true,
+      ),
+      isNull,
+    );
+    await session.setAudioOnly(false);
+    epoch++;
+    expect(
+      session.featuredSlotEngine(
+        screen,
+        b.summary.id,
+        '22',
+        allowPreview: true,
+      ),
+      isNull,
+    );
+  });
+
+  test('featured navigation adopts the already opened DASH engine, retaining one session and playback intent', () async {
+    final primary = _FakeEngine();
+    final spare = _FakeEngine();
+    final previews = _FakeRepository(autoResolve: true);
+    final foreground = _FakeRepository(autoResolve: true);
+    final session = PlaybackSession(
+      engine: primary,
+      repository: foreground,
+      progress: _FakeProgress(),
+      accountScope: () => 'guest',
+      featuredStandby: FeaturedPreparedEngine(createEngine: () => spare),
+      resolveFeatured: previews.resolve,
+    );
+    addTearDown(session.close);
+    final owner = Object();
+    final a = _detail('11'), b = _detail('22');
+    session.setFeaturedNeighbor(
+      owner,
+      (a.summary.id, '11'),
+      (b.summary.id, '22'),
+    );
+    expect(spare.sources, isEmpty);
+    await session.open(a, a.parts.single);
+    await _flush();
+    expect(spare.openOptions.single.play, isFalse);
+    expect(spare.openOptions.single.volume, 0);
+    expect(
+      (spare.sources.single as DashPairSource).audio?.uri.path,
+      '/22-audio.m4s',
+    );
+    expect(session.engine, same(primary));
+    // The old panel may detach a frame before delayed details mount the next.
+    await session.stop(clearCheckpoints: false);
+    expect(spare.disposed, isFalse);
+    // The newly selected page rebuilds before its foreground open starts.
+    session.setFeaturedNeighbor(owner, (b.summary.id, '22'), null);
+    await session.open(b, b.parts.single, desiredPlaying: false, volume: 37);
+    expect(session.engine, same(spare));
+    expect(session.snapshots.value.desiredPlaying, isFalse);
+    expect(spare.currentSnapshot.volume, 37);
+    expect(spare.sources, hasLength(1));
+    await _flush();
+    expect(primary.disposed, isTrue);
+    session.leaveFeatured(owner);
+  });
+
+  for (final muteDuringHandoff in [false, true]) {
+    test(
+      'featured swipe rewinds on cancellation and keeps the moving preview through the audio handoff (mute=$muteDuringHandoff)',
+      () async {
+        final primary = _FakeEngine(), spare = _FakeEngine();
+        final repository = _FakeRepository(autoResolve: true);
+        final progress = _FakeProgress();
+        final session = PlaybackSession(
+          engine: primary,
+          repository: repository,
+          progress: progress,
+          accountScope: () => 'guest',
+          featuredStandby: FeaturedPreparedEngine(createEngine: () => spare),
+          resolveFeatured: repository.resolve,
+        );
+        addTearDown(session.close);
+        session.configureSettings(
+          const AppSettings.defaults().copyWith(autoPlay: true),
+        );
+        final screen = Object(), panel = Object();
+        final a = _detail('11'), b = _detail('22');
+        final incoming = (b.summary.id, '22');
+        session.attach(panel);
+        session.setFeaturedNeighbor(screen, (a.summary.id, '11'), incoming);
+        await session.activate(panel, a, a.parts.single);
+        await _flush();
+        expect(spare.currentSnapshot.phase, PlaybackPhase.paused);
+
+        session.setFeaturedSwipePreview(screen, incoming);
+        await _flush();
+        expect(spare.currentSnapshot.phase, PlaybackPhase.playing);
+        expect(spare.currentSnapshot.volume, 0);
+        spare.emit(
+          spare.currentSnapshot.copyWith(position: const Duration(seconds: 3)),
+        );
+        session.setFeaturedSwipePreview(screen, null);
+        await _flush();
+        expect(spare.currentSnapshot.phase, PlaybackPhase.paused);
+        expect(spare.currentSnapshot.position, Duration.zero);
+        expect(progress.writes.where((write) => write.cid == '22'), isEmpty);
+
+        session.setFeaturedSwipePreview(screen, incoming);
+        await _flush();
+        spare.emit(
+          spare.currentSnapshot.copyWith(position: const Duration(seconds: 2)),
+        );
+        final plays = spare.playCount;
+        final oldPaused = primary.nextPause = Completer<void>();
+        final framePresented = spare.nextPresentation = Completer<void>();
+        addTearDown(() {
+          if (!oldPaused.isCompleted) oldPaused.complete();
+          if (!framePresented.isCompleted) framePresented.complete();
+        });
+        session.setFeaturedNeighbor(screen, incoming, null);
+        session.setFeaturedSwipePreview(screen, null, keepSelected: true);
+        final opening = session.activate(panel, b, b.parts.single);
+        await _flush();
+        expect(primary.currentSnapshot.phase, PlaybackPhase.playing);
+        expect(spare.currentSnapshot.phase, PlaybackPhase.playing);
+        expect(spare.currentSnapshot.volume, 0);
+
+        oldPaused.complete();
+        await _flush();
+        expect(session.isResolving, isTrue);
+        expect(session.engine, same(primary));
+        expect(
+          session.featuredSlotEngine(
+            screen,
+            b.summary.id,
+            '22',
+            allowPreview: true,
+          ),
+          same(spare),
+        );
+        expect(spare.currentSnapshot.volume, 0);
+        if (muteDuringHandoff) await session.toggleMute(tabOnly: true);
+        framePresented.complete();
+        await opening;
+        expect(session.engine, same(spare));
+        expect(primary.currentSnapshot.phase, PlaybackPhase.paused);
+        expect(primary.currentSnapshot.volume, 0);
+        expect(spare.currentSnapshot.phase, PlaybackPhase.playing);
+        expect(
+          spare.currentSnapshot.volume,
+          muteDuringHandoff ? 0 : greaterThan(0),
+        );
+        expect(spare.currentSnapshot.position, const Duration(seconds: 2));
+        expect(spare.playCount, plays);
+        expect(spare.sources, hasLength(1));
+      },
+    );
+  }
+
+  test(
+    'featured reverse navigation reuses the paused engine and card intent',
+    () async {
+      final primary = _FakeEngine();
+      final repository = _FakeRepository(autoResolve: true);
+      final screen = Object();
+      final session = PlaybackSession(
+        engine: primary,
+        repository: repository,
+        progress: _FakeProgress(),
+        accountScope: () => 'guest',
+        featuredStandby: FeaturedPreparedEngine(createEngine: _FakeEngine.new),
+      );
+      addTearDown(session.close);
+      session.configureSettings(
+        const AppSettings.defaults(
+          navigationMode: WorkspaceNavigationMode.multipleTabs,
+        ),
+      );
+
+      Object? previousPanel;
+      Future<void> select(String cid, {bool waitForDetails = false}) async {
+        final video = _detail(cid);
+        final panel = Object();
+        session.setFeaturedNeighbor(screen, (video.summary.id, cid), null);
+        if (previousPanel case final previous?) session.detach(previous);
+        if (waitForDetails) {
+          await _flush();
+          await session.setPlaybackAllowed(false);
+          await session.setPlaybackAllowed(true);
+          await session.play();
+          expect(session.snapshots.value.phase, PlaybackPhase.paused);
+        }
+        session.attach(panel);
+        await session.activate(panel, video, video.parts.single);
+        previousPanel = panel;
+      }
+
+      await select('11');
+      await session.seek(const Duration(seconds: 4));
+      await session.setRate(1.25);
+      await session.setVolume(37);
+      await session.pause();
+      await select('22', waitForDetails: true);
+      final second = session.engine as _FakeEngine;
+      expect(second, isNot(same(primary)));
+      expect(primary.currentSnapshot.phase, PlaybackPhase.paused);
+      expect(primary.currentSnapshot.volume, 0);
+      expect(
+        session.featuredPreview(_detail('11').summary.id, '11'),
+        same(primary),
+      );
+      session.setFeaturedSwipePreview(screen, (_detail('11').summary.id, '11'));
+      await _flush();
+      expect(primary.currentSnapshot.phase, PlaybackPhase.paused);
+      expect(primary.currentSnapshot.position, const Duration(seconds: 4));
+      final resolutions = repository.qualities.length;
+      await select('11');
+      expect(session.engine, same(primary));
+      expect(repository.qualities, hasLength(resolutions));
+      expect(primary.sources, hasLength(1));
+      expect(primary.currentSnapshot.position, const Duration(seconds: 4));
+      expect(primary.currentSnapshot.rate, 1.25);
+      expect(primary.currentSnapshot.volume, 37);
+      expect(primary.currentSnapshot.phase, PlaybackPhase.paused);
+      expect(second.currentSnapshot.phase, PlaybackPhase.paused);
+      expect(second.currentSnapshot.volume, 0);
+      await session.setPlaybackAllowed(false);
+      await _flush();
+      expect(second.disposed, isTrue);
+    },
+  );
+
+  for (final (mode, audioOnly) in [
+    (WorkspaceNavigationMode.multipleTabs, false),
+    (WorkspaceNavigationMode.multipleTabs, true),
+    (WorkspaceNavigationMode.singlePage, false),
+    (WorkspaceNavigationMode.dualTabs, false),
+  ]) {
+    test(
+      'featured retains eight visits and reopens cold clips with cached tracks ($mode, audioOnly=$audioOnly)',
+      () async {
+        final repository = _FakeRepository(autoResolve: true);
+        var epoch = 0;
+        final screen = Object();
+        final listening = PlaybackListeningMode();
+        await listening.select(audioOnly);
+        final session = PlaybackSession(
+          engine: _FakeEngine(),
+          repository: repository,
+          progress: _FakeProgress(),
+          accountScope: () => 'guest',
+          sessionEpoch: () => epoch,
+          listeningMode: listening,
+          featuredStandby: FeaturedPreparedEngine(
+            createEngine: _FakeEngine.new,
+          ),
+        );
+        addTearDown(session.close);
+        final panel = Object();
+        session.configureSettings(AppSettings.defaults(navigationMode: mode));
+        session.attach(panel);
+        Future<void> select(int i) async {
+          final cid = '$i';
+          final video = _detail(cid);
+          session.setFeaturedNeighbor(screen, (video.summary.id, cid), null);
+          await session.activate(panel, video, video.parts.single);
+        }
+
+        for (var i = 1; i <= 9; i++) {
+          await select(i);
+          await session.seek(Duration(seconds: i));
+        }
+        expect(session.hasFeaturedVisit(_detail('1').summary.id, '1'), isFalse);
+        for (var i = 2; i <= 9; i++) {
+          expect(
+            session.hasFeaturedVisit(_detail('$i').summary.id, '$i'),
+            isTrue,
+          );
+        }
+        final resolutions = repository.qualities.length;
+        await select(2);
+        expect(repository.qualities, hasLength(resolutions));
+        expect(session.audioOnly, audioOnly);
+        expect(session.snapshots.value.position, const Duration(seconds: 2));
+        await select(1);
+        expect(repository.qualities, hasLength(resolutions + 1));
+        expect(session.snapshots.value.position, Duration.zero);
+        epoch++;
+        expect(session.hasFeaturedVisit(_detail('2').summary.id, '2'), isFalse);
+        session.clearFeaturedVisits(screen);
+        await select(3);
+        expect(repository.qualities, hasLength(resolutions + 2));
+      },
+    );
+  }
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'Android audio changes during opening and playback preserve the source',
+    () async {
+      final engine = _FakeEngine();
+      final session = PlaybackSession(
+        engine: engine,
+        repository: _FakeRepository(),
+        contentRepository: _FakeContentRepository(),
+        progress: _FakeProgress(),
+        accountScope: () => 'guest',
+      );
+      addTearDown(session.close);
+      const first = (
+        driver: AndroidAudioDriver.opensles,
+        mode: OpenSlPerformanceMode.none,
+      );
+      const second = (
+        driver: AndroidAudioDriver.auto,
+        mode: OpenSlPerformanceMode.latencyEffects,
+      );
+      session.configureSettings(AppSettings(androidAudioOutput: first));
+      final gate = engine.nextOpen = Completer<void>();
+      final opening = session.open(
+        null,
+        null,
+        target: const PgcPlaybackTarget('7'),
+      );
+      await _flush();
+      expect(engine.openOptions.single.androidAudioOutput, first);
+      session.configureSettings(AppSettings(androidAudioOutput: second));
+      expect(engine.audioOutputUpdates, isEmpty);
+      gate.complete();
+      await opening;
+      expect(engine.audioOutputUpdates, [second]);
+      session.configureSettings(AppSettings(androidAudioOutput: first));
+      await _flush();
+      expect(engine.audioOutputUpdates, [second, first]);
+      expect(engine.openOptions, hasLength(1));
+    },
+  );
+  test(
+    'cache preferences apply on open and update without reopening',
+    () async {
+      final engine = _FakeEngine();
+      final session = PlaybackSession(
+        engine: engine,
+        repository: _FakeRepository(),
+        contentRepository: _FakeContentRepository(),
+        progress: _FakeProgress(),
+        accountScope: () => 'guest',
+      );
+      addTearDown(session.close);
+      final settings = AppSettings(
+        playbackCache: (
+          videoForwardMiB: 32,
+          videoBackwardMiB: 10,
+          liveForwardMiB: 24,
+        ),
+      );
+      session.configureSettings(settings);
+      final openGate = engine.nextOpen = Completer<void>();
+      final opening = session.open(
+        null,
+        null,
+        target: const PgcPlaybackTarget('7'),
+      );
+      await _flush();
+      expect(engine.openOptions.single.cacheLimits, (
+        forwardMiB: 32,
+        backwardMiB: 10,
+      ));
+      final updated = settings.copyWith(
+        playbackCache: (
+          videoForwardMiB: 64,
+          videoBackwardMiB: 0,
+          liveForwardMiB: 24,
+        ),
+      );
+      session.configureSettings(updated);
+      expect(engine.cacheUpdates, isEmpty);
+      openGate.complete();
+      await opening;
+      expect(engine.cacheUpdates, [(forwardMiB: 64, backwardMiB: 0)]);
+
+      await session.open(null, null, target: const LivePlaybackTarget('8'));
+      expect(engine.openOptions.last.cacheLimits, (
+        forwardMiB: 24,
+        backwardMiB: 0,
+      ));
+      session.configureSettings(
+        updated.copyWith(
+          playbackCache: (
+            videoForwardMiB: 64,
+            videoBackwardMiB: 0,
+            liveForwardMiB: 48,
+          ),
+        ),
+      );
+      await _flush();
+      expect(engine.cacheUpdates.last, (forwardMiB: 48, backwardMiB: 0));
+      expect(engine.openOptions, hasLength(2));
+
+      engine.rejectCacheUpdate = true;
+      session.configureSettings(updated);
+      await _flush();
+      expect(session.auxiliaryMessage, '更新缓存失败');
+      expect(session.error, isNull);
+      expect(engine.openOptions, hasLength(2));
+    },
+  );
   test(
     'foreground open waits for an already cancelled preview to dispose',
     () async {
@@ -1688,66 +2206,122 @@ void main() {
     },
   );
 
-  for (final outcome in ['on air', 'offline', 'pause', 'unavailable']) {
-    testWidgets('live HLS EOF checks room status once: $outcome', (
-      tester,
-    ) async {
-      final engine = _FakeEngine();
-      final response = Completer<bool>();
-      final requests = <RequestCancellation>[];
-      final roomIds = <String>[];
+  for (final kind in [
+    PlaybackMediaKind.liveHls,
+    PlaybackMediaKind.liveFlv,
+    PlaybackMediaKind.progressive,
+  ]) {
+    for (final outcome in ['on air', 'offline', 'pause', 'unavailable']) {
+      testWidgets('live $kind EOF checks room status once: $outcome', (
+        tester,
+      ) async {
+        final engine = _FakeEngine();
+        final response = Completer<bool>();
+        final requests = <RequestCancellation>[];
+        final roomIds = <String>[];
+        final decisions = <(int, LiveRecoveryOutcome)>[];
+        final session = PlaybackSession(
+          engine: engine,
+          repository: _FakeRepository(),
+          contentRepository: _FakeContentRepository()..liveKind = kind,
+          progress: _FakeProgress(),
+          accountScope: () => 'guest',
+          isRoomLive: (room, token) {
+            roomIds.add(room.roomId);
+            requests.add(token);
+            return response.future;
+          },
+          onLiveRecovery: (generation, decision) =>
+              decisions.add((generation, decision)),
+        );
+        addTearDown(session.close);
+        await session.open(null, null, target: const LivePlaybackTarget('42'));
+        final opens = engine.sources.length;
+        final generation = engine.currentSnapshot.generation;
+        expect(
+          engine.currentSnapshot.phase,
+          PlaybackPhase.playing,
+          reason: session.error,
+        );
+        engine.emit(
+          engine.currentSnapshot.copyWith(
+            phase: PlaybackPhase.ended,
+            desiredPlaying: false,
+          ),
+        );
+        expect(
+          session.isRecovering,
+          isTrue,
+          reason:
+              'kind=${session.media?.kind} phase=${session.snapshots.value.phase}',
+        );
+        await tester.pump(const Duration(seconds: 3));
+        expect(roomIds, [
+          '42',
+        ], reason: 'recovering=${session.isRecovering} error=${session.error}');
+        expect(requests, hasLength(1));
+        if (outcome == 'pause') {
+          await session.pause();
+          expect(requests.single.isCancelled, isTrue);
+        }
+        if (outcome == 'unavailable') {
+          response.completeError(TimeoutException('room status'));
+        } else {
+          response.complete(outcome != 'offline');
+        }
+        await tester.pump();
+        expect(engine.sources.length, opens + (outcome == 'on air' ? 1 : 0));
+        expect(session.isRecovering, isFalse);
+        expect(session.error != null, outcome == 'unavailable');
+        expect(decisions, switch (outcome) {
+          'on air' => [(generation, LiveRecoveryOutcome.roomLive)],
+          'offline' => [(generation, LiveRecoveryOutcome.roomOffline)],
+          'unavailable' => [
+            (generation, LiveRecoveryOutcome.statusUnavailable),
+          ],
+          _ => isEmpty,
+        });
+      });
+    }
+  }
+
+  testWidgets(
+    'FLV EOF before first frame also uses the remaining reconnect budget',
+    (tester) async {
+      final engine = _FakeEngine()
+        ..nextOpenFailure = PlayerFailureKind.liveReadTerminated;
+      engine.onOpenFailure = () =>
+          engine.nextOpenFailure = PlayerFailureKind.liveReadTerminated;
+      final content = _FakeContentRepository()
+        ..liveKind = PlaybackMediaKind.liveFlv;
+      final outcomes = <LiveRecoveryOutcome>[];
       final session = PlaybackSession(
         engine: engine,
         repository: _FakeRepository(),
-        contentRepository: _FakeContentRepository(),
+        contentRepository: content,
         progress: _FakeProgress(),
         accountScope: () => 'guest',
-        isRoomLive: (room, token) {
-          roomIds.add(room.roomId);
-          requests.add(token);
-          return response.future;
-        },
+        isRoomLive: (_, _) async => true,
+        onLiveRecovery: (_, outcome) => outcomes.add(outcome),
       );
       addTearDown(session.close);
       await session.open(null, null, target: const LivePlaybackTarget('42'));
-      final opens = engine.sources.length;
-      expect(
-        engine.currentSnapshot.phase,
-        PlaybackPhase.playing,
-        reason: session.error,
-      );
-      engine.emit(
-        engine.currentSnapshot.copyWith(
-          phase: PlaybackPhase.ended,
-          desiredPlaying: false,
-        ),
-      );
-      expect(
-        session.isRecovering,
-        isTrue,
-        reason:
-            'kind=${session.media?.kind} phase=${session.snapshots.value.phase}',
-      );
-      await tester.pump(const Duration(seconds: 3));
-      expect(roomIds, [
-        '42',
-      ], reason: 'recovering=${session.isRecovering} error=${session.error}');
-      expect(requests, hasLength(1));
-      if (outcome == 'pause') {
-        await session.pause();
-        expect(requests.single.isCancelled, isTrue);
+      for (var retry = 0; retry < 3; retry++) {
+        expect(session.isRecovering, isTrue);
+        await tester.pump(const Duration(seconds: 3));
       }
-      if (outcome == 'unavailable') {
-        response.completeError(TimeoutException('room status'));
-      } else {
-        response.complete(outcome != 'offline');
-      }
-      await tester.pump();
-      expect(engine.sources.length, opens + (outcome == 'on air' ? 1 : 0));
+      await tester.pump(const Duration(seconds: 6));
+      expect(outcomes, [
+        ...List.filled(3, LiveRecoveryOutcome.roomLive),
+        LiveRecoveryOutcome.retryLimit,
+      ]);
+      expect(engine.sources, hasLength(4));
+      expect(engine.openedUris.toSet(), hasLength(1));
+      expect(content.targets, hasLength(1));
       expect(session.isRecovering, isFalse);
-      expect(session.error != null, outcome == 'unavailable');
-    });
-  }
+      expect(session.error, isNotNull);
+    },
+  );
 
   for (final kind in [PlaybackMediaKind.liveHls, PlaybackMediaKind.liveFlv]) {
     test('live buffering identity reaches the backend: $kind', () async {
@@ -4063,6 +4637,91 @@ void main() {
     expect((session.engine as _FakeEngine).playCount, 0);
     expect(session.snapshots.value.phase, PlaybackPhase.paused);
   });
+
+  test('featured playback pauses offscreen even with concurrent tabs and resumes user intent', () async {
+    final manager = _manager();
+    addTearDown(manager.close);
+    final feed = manager.acquire('featured', foregroundOnly: true);
+    await manager.updateWorkspace(
+      allowConcurrent: true,
+      activeTabId: 'featured',
+    );
+    await feed.open(_detail('1'), _part('1'));
+    await feed.seek(const Duration(seconds: 7));
+    final generation = feed.sourceGeneration;
+    await manager.updateWorkspace(
+      allowConcurrent: true,
+      activeTabId: 'browser',
+    );
+    expect(feed.snapshots.value.phase, PlaybackPhase.paused);
+    await manager.updateWorkspace(
+      allowConcurrent: true,
+      activeTabId: 'featured',
+    );
+    expect(feed.snapshots.value.phase, PlaybackPhase.playing);
+    expect(feed.snapshots.value.position, const Duration(seconds: 7));
+    expect(feed.sourceGeneration, generation);
+    await feed.pause();
+    await manager.updateWorkspace(
+      allowConcurrent: false,
+      activeTabId: 'browser',
+    );
+    await manager.updateWorkspace(
+      allowConcurrent: false,
+      activeTabId: 'featured',
+    );
+    expect(feed.snapshots.value.phase, PlaybackPhase.paused);
+  });
+
+  test(
+    'exclusive workspace waits for stop while the closing player disposes',
+    () async {
+      final manager = _manager();
+      addTearDown(manager.close);
+      final featured = manager.acquire('featured', foregroundOnly: true);
+      await manager.updateWorkspace(
+        allowConcurrent: false,
+        activeTabId: 'featured',
+      );
+      await featured.open(_detail('1'), _part('1'));
+      final detached = manager.acquire('window');
+      await manager.updateWorkspace(
+        allowConcurrent: false,
+        activeTabId: 'window',
+      );
+      final owner = Object();
+      detached.attach(owner);
+      await detached.activate(owner, _detail('2'), _part('2'));
+      final stopping = Completer<void>();
+      final disposing = Completer<void>();
+      final engine = detached.engine as _FakeEngine
+        ..nextStop = stopping
+        ..nextDispose = disposing;
+      addTearDown(() {
+        if (!stopping.isCompleted) stopping.complete();
+        if (!disposing.isCompleted) disposing.complete();
+      });
+      detached.detach(owner);
+      manager.release('window', detached);
+      var released = false;
+      final release = manager.drainReleases().then((_) => released = true);
+      final stopCount = engine.stopCount;
+      final restore = manager.updateWorkspace(
+        allowConcurrent: false,
+        activeTabId: 'featured',
+      );
+      await _flush();
+      expect(engine.stopCount, stopCount + 1);
+      expect(featured.snapshots.value.phase, PlaybackPhase.paused);
+      stopping.complete();
+      await _flush();
+      expect(featured.snapshots.value.phase, PlaybackPhase.playing);
+      expect(released, isFalse);
+      disposing.complete();
+      await restore;
+      expect(await release, isTrue);
+    },
+  );
 
   test('exclusive workspace policy suspends other sources and preserves manual pause and preferences', () async {
     final manager = _manager();
@@ -7834,7 +8493,13 @@ final class _FakeProgress implements PlaybackProgressStore {
   }
 }
 
-final class _FakeEngine implements PlayerEngine, AudioGainControl {
+final class _FakeEngine
+    implements
+        PlayerEngine,
+        AudioGainControl,
+        PlaybackCacheControl,
+        AndroidAudioOutputControl,
+        PlaybackPresentationControl {
   _FakeEngine({this.openDuration = const Duration(minutes: 2)});
   final Duration openDuration;
   final _snapshots = StreamController<PlaybackSnapshot>.broadcast(sync: true);
@@ -7854,6 +8519,27 @@ final class _FakeEngine implements PlayerEngine, AudioGainControl {
   int _playRevision = 0;
   final openedUris = <Uri>[];
   final openOptions = <OpenOptions>[];
+  final audioOutputUpdates = <AndroidAudioOutput>[];
+  @override
+  Future<void> setAndroidAudioOutput(AndroidAudioOutput output) async {
+    audioOutputUpdates.add(output);
+  }
+
+  final cacheUpdates = <PlaybackCacheLimits>[];
+  bool rejectCacheUpdate = false;
+
+  @override
+  Future<void> setCacheLimits(PlaybackCacheLimits limits) async {
+    if (rejectCacheUpdate) {
+      throw PlayerFailure(
+        PlayerFailureKind.nativePlayback,
+        '更新缓存失败',
+        _current.generation,
+      );
+    }
+    cacheUpdates.add(limits);
+  }
+
   final sources = <ResolvedMediaSource>[];
   final seekTargets = <Duration>[];
   Completer<void>? nextRate;
@@ -7874,8 +8560,10 @@ final class _FakeEngine implements PlayerEngine, AudioGainControl {
 
   int volumeCalls = 0;
   Completer<void>? nextPause;
+  Completer<void>? nextPresentation;
   Completer<void>? nextOpen;
   Completer<void>? nextStop;
+  Completer<void>? nextDispose;
   PlayerFailureKind? nextOpenFailure;
   void Function()? onOpenFailure;
   Completer<void>? nextPlay;
@@ -7892,6 +8580,13 @@ final class _FakeEngine implements PlayerEngine, AudioGainControl {
   @override
   PlayerCapabilities get capabilities =>
       const PlayerCapabilities(externalAudio: true, externalAudioHeaders: true);
+
+  @override
+  Future<void> confirmPreparedPresentation(Duration timeout) async {
+    final pending = nextPresentation;
+    nextPresentation = null;
+    await pending?.future;
+  }
 
   void emit(PlaybackSnapshot value) {
     _current = value;
@@ -8050,6 +8745,7 @@ final class _FakeEngine implements PlayerEngine, AudioGainControl {
   Future<void> dispose() async {
     subscriptionsActiveAtDispose =
         _snapshots.hasListener || _failures.hasListener;
+    if (nextDispose case final pending?) await pending.future;
     disposed = true;
     await _snapshots.close();
     await _failures.close();
@@ -8122,6 +8818,7 @@ final class _FakeContentRepository implements ContentPlaybackRepository {
   PlaybackMedia? resolvedMedia;
   PlaybackMedia Function(int quality)? mediaForQuality;
   int liveLineCount = 1;
+  PlaybackMediaKind liveKind = PlaybackMediaKind.liveHls;
   final targets = <ContentPlaybackTarget>[];
   final qualities = <int>[];
   final codecs = <VideoCodecPreference>[];
@@ -8158,7 +8855,9 @@ final class _FakeContentRepository implements ContentPlaybackRepository {
         video: PlaybackTrack(
           urls: List.generate(
             liveLineCount,
-            (line) => Uri.parse('https://example.test/live-$line.m3u8'),
+            (line) => Uri.parse(
+              'https://example.test/live-$line.${liveKind == PlaybackMediaKind.liveFlv ? 'flv' : 'm3u8'}',
+            ),
           ),
           codec: 'avc',
           bandwidth: 0,
@@ -8168,7 +8867,7 @@ final class _FakeContentRepository implements ContentPlaybackRepository {
         qualities: const [400, 10000],
         duration: Duration.zero,
         headers: const {},
-        kind: PlaybackMediaKind.liveHls,
+        kind: liveKind,
       ),
     );
   }

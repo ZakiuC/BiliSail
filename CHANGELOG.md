@@ -3,6 +3,43 @@
 应用版本号只维护在根 `pubspec.yaml`（`x.y.z+N`），每个可构建的变更都会递增。
 更早版本见 [GitHub Releases](https://github.com/ZakiuC/BiliSail/releases)。
 
+## 1.6.0+22
+
+### 上游同步（CKopoer/BiliSail → dd29fcf，135 个提交）
+
+上游重写了分支历史，本次按新基线逐文件合并，保留本分支全部增强。
+
+**新增功能**
+
+- **精选视频流（Featured）**：新增独立精选页与首页 Story 卡上下滑模式，支持相邻视频预热、
+  切页共享已解码轨道、播放控件与浮层同步、历史保留最近 8 次访问；侧边栏可由播放控件切换。
+- **下载音轨选择**：下载时可选音频质量，支持 FLAC 与杜比音轨直接封装（`videoOptions` →
+  `options`，含 `audio` 集合）。
+- **Apple 平台音频**：Dolby Atmos JOC 正式经 AVFoundation 播放，7.1 Atmos 恢复；
+  新增播放缓存大小与 Android 音频输出（含 OpenSL ES 性能）设置。
+- **封面比例**：视频与直播封面可按首页／动态／我的分别配置比例，批量补取 4:3 封面。
+- **播放页面板**：宽屏右侧信息面板可折叠，窄屏堆叠布局同样支持，图标改为四角展开/收起。
+- **其他**：评论回复预览内联紧凑、直播 EOF 自恢复、iOS 默认单标签、界面字体默认抖音 Sans、
+  互动图标重绘。
+
+**本分支保留**
+
+- PlayView 高画质链路、逐档探测与菜单一致性、番剧地区解锁（港澳／台湾推荐服务器与匿名检测）、
+  伪装 Wi-Fi、HD 身份与 App 请求头隔离全部保留，并与上游精选预取、补充档位共享同一读路径。
+
+**合并要点**
+
+- App 推荐/登录/取流统一使用 Android 手机身份（上游 `AndroidPhoneProfile`），
+  `AppPlaybackClient` 的签名随之切换；HD 身份仍用于 `AppProfile` 独立通道。
+- `preferences.v1` 快照版本由 57 升至 **62**，旧快照缺字段使用安全默认值。
+- media-kit 固定提交更新为 `ccf5faf`（含上游 Apple JOC 依赖音轨改动）。
+
+### 未验证
+
+- Apple 平台 HDR／JOC 播放需 macOS/iOS 实机验证；Android 音频输出与 OpenSL ES 设置未做设备测量。
+- 精选视频流的推荐接口为在线验证，离线测试用 fixture；实际推荐质量取决于账号与网络。
+- Windows／Android 实机未做完整回归，仅完成静态分析与离线测试。
+
 ## 1.4.5+21
 
 ### 番剧地区解锁

@@ -192,6 +192,8 @@ final class DownloadFileStore {
           'itemKey': task.item.key,
           'quality': task.selection.quality,
           'codec': task.selection.codec.name,
+          if (task.selection.audioQuality case final audioQuality?)
+            'audioQuality': audioQuality.name,
           if (task.selection.output.isMerged)
             'merged': {
               'fileName': task.mergedMedia?.fileName,
@@ -206,6 +208,8 @@ final class DownloadFileStore {
                   'fileName': track.fileName,
                   'bytes': track.bytes,
                   'sha256': track.sha256,
+                  if (track.audioQuality case final audioQuality?)
+                    'audioQuality': audioQuality.name,
                 },
               )
               .toList(),

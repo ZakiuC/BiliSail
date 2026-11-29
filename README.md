@@ -79,7 +79,7 @@ BiliSail（哔帆）支持视频、影视、直播和课程播放，提供双／
 | 弹幕与字幕 | 滚动、顶部、底部弹幕，暂停与缓冲冻结、seek 重定位；样式、密度与本地过滤配置，字幕 cue 显示 |
 | 账号与个人空间 | 扫码与 App 密码／短信双凭据登录、独立官网登录、系统安全存储；用户主页、关注分组、收藏夹查看与编辑、追番、追剧、稍后再看及消息／私信 |
 | 评论与动态互动 | 最热／最新评论、楼中楼、表情与图片、作者装扮、服务端提供的 IP 属地、正文链接与时间点跳转；视频点赞／投币／收藏，动态点赞、评论、复制链接与转发 |
-| 导航与界面 | 单／双／多标签模式与 Android 默认单标签、Windows／macOS 双标签独立播放窗口及媒体返回历史、Android 应用内双标签、多标签可选并发播放、桌面侧栏与窄屏首页／动态／我的／设置、我的页历史／稍后再看／收藏／下载内容标签、分类横向滚轮、紧凑播放布局、桌面平滑滚动、键盘与鼠标侧键配置、图片缓存 |
+| 导航与界面 | 单／双／多标签模式与 Android、iOS 默认单标签、Windows／macOS 双标签独立播放窗口及媒体返回历史、Android 应用内双标签、多标签可选并发播放、桌面侧栏与窄屏首页／动态／我的／设置、我的页历史／稍后再看／收藏／下载内容标签、分类横向滚轮、紧凑播放布局、桌面平滑滚动、键盘与鼠标侧键配置、图片缓存 |
 | 历史与续播 | 当前账号云端观看历史分页；登录点播上报云端进度，记住进度开启时本地优先、云端补充；新点播继承本次运行中最近选择的倍速 |
 | 课程 | 在搜索框粘贴课程链接，或从动态和观看历史进入。课程页展示讲师、课时目录和试看状态，支持分章选课、连续播放、课时评论和本地续播 |
 | 下载与离线 | 分 P／剧集多选、画质与编码、队列暂停/继续/重试、断点和重启恢复、文件校验；本地音视频分轨、弹幕与字幕播放 |
@@ -108,16 +108,16 @@ BiliSail（哔帆）支持视频、影视、直播和课程播放，提供双／
 推送到本仓库会自动构建 Android / Windows / macOS 安装包并创建 Release 草稿（iOS / Linux 可在 Actions 手动勾选构建）。下表由 Release 发布后自动读取附件并更新，无需手动修改版本号。各安装包的 SHA-256 校验文件与构建信息见 [Releases](https://github.com/ZakiuC/BiliSail/releases)；也可按[源码运行说明](#从源码运行)自行构建。
 
 <!-- release-downloads:start -->
-下载版本：[v1.4.3+19](https://github.com/ZakiuC/BiliSail/releases/tag/v1.4.3%2B19)。
+下载版本：[v1.3.1+0](https://github.com/CKopoer/BiliSail/releases/tag/v1.3.1%2B0)。
 
 | 平台 | 最新正式版下载 | 安装说明 |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.3%2B19/BiliSail-1.4.3%2B19-windows-x64.exe) / [MSI](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.3%2B19/BiliSail-1.4.3%2B19-windows-x64.msi) / [MSIX](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.3%2B19/BiliSail-1.4.3%2B19-windows-x64.msix) / [证书 CER](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.3%2B19/BiliSail-1.4.3%2B19-windows-x64.cer) | 使用msix安装时，需要先信任对应证书；具体步骤见 [MSIX 签名与安装](docs/validation/ci-cd.md#windows-msix-签名与安装) |
-| Windows ARM64 | [EXE](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.3%2B19/BiliSail-1.4.3%2B19-windows-arm64.exe) / [MSI](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.3%2B19/BiliSail-1.4.3%2B19-windows-arm64.msi) / [MSIX](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.3%2B19/BiliSail-1.4.3%2B19-windows-arm64.msix) / [证书 CER](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.3%2B19/BiliSail-1.4.3%2B19-windows-arm64.cer) | 新增 CI 构建目标；已发布版本不会自动补齐该架构 |
-| Android arm64 | [APK](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.3%2B19/BiliSail-1.4.3%2B19-android-arm64.apk) | 固定 release 密钥，跨签名切换与覆盖升级说明见 [Android 签名](docs/validation/ci-cd.md#android-固定签名与覆盖升级) |
-| macOS arm64 / Intel x64 | [Apple Silicon DMG](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.3%2B19/BiliSail-1.4.3%2B19-macos-arm64.dmg) / [Intel x64 DMG](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.3%2B19/BiliSail-1.4.3%2B19-macos-x64.dmg) | 按芯片选择对应包；打开后将 `BiliSail.app` 拖到 `Applications`；当前配置使用 ad-hoc 签名，安装后启动需要`设置-隐私与安全性-允许BiliSail运行` |
-| iOS arm64 | 未签名 IPA：暂未提供 | 安装前须自行使用 Apple 证书及 provisioning profile 签名；GitHub token 仅供 CI 上传产物使用 |
-| Linux x64 | Flatpak：暂未提供 / AppImage：暂未提供 | Flatpak 通过 `flatpak install --user 文件.flatpak` 安装；AppImage 赋予执行权限后运行。运行库、密钥环及沙盒说明见[平台扩展记录](docs/validation/ios-linux.md) |
+| Windows x64 | [EXE](https://github.com/CKopoer/BiliSail/releases/download/v1.3.1%2B0/BiliSail-1.3.1%2B0-windows-x64.exe) / [MSI](https://github.com/CKopoer/BiliSail/releases/download/v1.3.1%2B0/BiliSail-1.3.1%2B0-windows-x64.msi) / [MSIX](https://github.com/CKopoer/BiliSail/releases/download/v1.3.1%2B0/BiliSail-1.3.1%2B0-windows-x64.msix) / [证书 CER](https://github.com/CKopoer/BiliSail/releases/download/v1.3.1%2B0/BiliSail-1.3.1%2B0-windows-x64.cer) | 使用msix安装时，需要先信任对应证书；具体步骤见 [MSIX 签名与安装](docs/validation/ci-cd.md#windows-msix-签名与安装) |
+| Windows ARM64 | [EXE](https://github.com/CKopoer/BiliSail/releases/download/v1.3.1%2B0/BiliSail-1.3.1%2B0-windows-arm64.exe) / [MSI](https://github.com/CKopoer/BiliSail/releases/download/v1.3.1%2B0/BiliSail-1.3.1%2B0-windows-arm64.msi) / [MSIX](https://github.com/CKopoer/BiliSail/releases/download/v1.3.1%2B0/BiliSail-1.3.1%2B0-windows-arm64.msix) / [证书 CER](https://github.com/CKopoer/BiliSail/releases/download/v1.3.1%2B0/BiliSail-1.3.1%2B0-windows-arm64.cer) | 新增 CI 构建目标；已发布版本不会自动补齐该架构 |
+| Android arm64 | [APK](https://github.com/CKopoer/BiliSail/releases/download/v1.3.1%2B0/BiliSail-1.3.1%2B0-android-arm64.apk) | 固定 release 密钥，跨签名切换与覆盖升级说明见 [Android 签名](docs/validation/ci-cd.md#android-固定签名与覆盖升级) |
+| macOS arm64 / Intel x64 | [Apple Silicon DMG](https://github.com/CKopoer/BiliSail/releases/download/v1.3.1%2B0/BiliSail-1.3.1%2B0-macos-arm64.dmg) / [Intel x64 DMG](https://github.com/CKopoer/BiliSail/releases/download/v1.3.1%2B0/BiliSail-1.3.1%2B0-macos-x64.dmg) | 按芯片选择对应包；打开后将 `BiliSail.app` 拖到 `Applications`；当前配置使用 ad-hoc 签名，安装后启动需要`设置-隐私与安全性-允许BiliSail运行` |
+| iOS arm64 | [未签名 IPA](https://github.com/CKopoer/BiliSail/releases/download/v1.3.1%2B0/BiliSail-1.3.1%2B0-ios-arm64-unsigned.ipa) | 安装前须自行使用 Apple 证书及 provisioning profile 签名；GitHub token 仅供 CI 上传产物使用 |
+| Linux x64 | [Flatpak](https://github.com/CKopoer/BiliSail/releases/download/v1.3.1%2B0/BiliSail-1.3.1%2B0-linux-x64.flatpak) / [AppImage](https://github.com/CKopoer/BiliSail/releases/download/v1.3.1%2B0/BiliSail-1.3.1%2B0-linux-x64.AppImage) | Flatpak 通过 `flatpak install --user 文件.flatpak` 安装；AppImage 赋予执行权限后运行。运行库、密钥环及沙盒说明见[平台扩展记录](docs/validation/ios-linux.md) |
 <!-- release-downloads:end -->
 
 GitHub Actions 的 **CI** 执行根应用和四个包的检查，并按平台构建预览产物；维护者可手动运行 **Release preview** 创建预览 Release 草稿，再公开发布。Release 和 CI 构建包的签名种类以各自的 `build-info.json` 为准。触发方式、产物校验与签名配置见 [CI/CD 说明](docs/validation/ci-cd.md)。
@@ -166,7 +166,7 @@ flutter build windows --release
 
 桌面工作区支持固定根页面，以及搜索、视频、影视、直播播放、用户和历史等标签。根标签固定，最多打开 16 个标签；标签状态保留至本次运行结束。每个播放标签拥有独立播放器，切换到普通页面时媒体继续播放；是否允许不同播放标签同时播放由下方设置控制。关闭播放标签只停止并释放该标签的播放器。
 
-页面导航提供单／双／多标签，Android 默认单标签，其他平台默认双标签；已保存的有效选择保持，旧单标签偏好可直接恢复。单标签按实际访问顺序返回，从视频进入 UP 主空间后返回原播放页并保留会话、进度与分 P；最后一次出栈释放页面和会话，详见[单标签记录](docs/validation/single-page-navigation.md#恢复单标签2026-10-25)。Windows 和 macOS 双标签的所有媒体共用一个独立播放窗，标题栏返回可回到上一媒体，媒体历史为空时关闭播放窗；系统关闭按钮直接关闭播放窗并回到浏览。在本次应用运行期间，关闭播放窗后再打开媒体会恢复正常窗口的位置、尺寸和最大化状态；点击还原仍回到此前的普通窗口大小。退出应用后清除这份记忆。双标签浏览返回会关闭离开的搜索、用户等临时页；Android 双标签在应用内切换浏览与播放，保留页面状态和媒体返回历史。macOS 从无原生主控制器的 engine 启动，再创建主浏览窗和播放窗，原因与验证边界见[播放崩溃修复](docs/validation/macos-dual-playback-crash.md)。
+页面导航提供单／双／多标签，Android 和 iOS 默认单标签，其他平台默认双标签；已保存的有效选择保持，旧单标签偏好可直接恢复。单标签按实际访问顺序返回，从视频进入 UP 主空间后返回原播放页并保留会话、进度与分 P；最后一次出栈释放页面和会话，详见[单标签记录](docs/validation/single-page-navigation.md#恢复单标签2026-10-25)。Windows 和 macOS 双标签的所有媒体共用一个独立播放窗，标题栏返回可回到上一媒体，媒体历史为空时关闭播放窗；系统关闭按钮直接关闭播放窗并回到浏览。在本次应用运行期间，关闭播放窗后再打开媒体会恢复正常窗口的位置、尺寸和最大化状态；点击还原仍回到此前的普通窗口大小。退出应用后清除这份记忆。双标签浏览返回会关闭离开的搜索、用户等临时页；Android 双标签在应用内切换浏览与播放，保留页面状态和媒体返回历史。macOS 从无原生主控制器的 engine 启动，再创建主浏览窗和播放窗，原因与验证边界见[播放崩溃修复](docs/validation/macos-dual-playback-crash.md)。
 
 首页、动态、直播、我的、消息、下载、设置属于同一固定根标签，一级切换不另开标签，各自保留列表与筛选。“我的”以紧凑资料区展示等级、经验、硬币及关注/粉丝/动态，直接分标签显示历史、稍后再看、收藏和下载；桌面直播直接显示推荐直播、我的关注、观看记录。首页、动态和直播保留头像与搜索，头像仍打开账号抽屉；动态首次进入默认视频动态，之后保留本次选择。设置只保留分类与设置内容。
 

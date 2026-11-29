@@ -235,7 +235,7 @@ void main() {
           await show('/');
           final normalSize = tester.getSize(bottom);
           final normal = {
-            for (final section in ['dynamic', 'mine', 'settings'])
+            for (final section in ['featured', 'dynamic', 'mine'])
               section: metrics(section),
           };
           await show('/settings');
@@ -289,7 +289,7 @@ void main() {
         bar.destinations.whereType<NavigationDestination>().map(
           (item) => item.label,
         ),
-        ['首页', '动态', '我的', '设置'],
+        ['首页', '精选', '动态', '我的'],
       );
       expect(find.byKey(const ValueKey('channel-live')), findsOneWidget);
       // Reselecting the current destination is a no-op, even without a router.
@@ -309,7 +309,7 @@ void main() {
             bar.destinations.whereType<NavigationDestination>().map(
               (item) => item.label,
             ),
-            ['首页', '动态', '我的', '设置'],
+            ['首页', '精选', '动态', '我的'],
           );
           expect(find.byKey(const ValueKey('channel-live')), findsOneWidget);
         } else {
@@ -731,7 +731,7 @@ void main() {
           bar.destinations.whereType<NavigationDestination>().map(
             (item) => item.label,
           ),
-          ['首页', '动态', '我的', '设置'],
+          ['首页', '精选', '动态', '我的'],
         );
         expect(bar.selectedIndex, 0);
       }
@@ -862,6 +862,7 @@ void main() {
           final search = find.byKey(const ValueKey('workspace-search'));
           final before = tester.getSize(content).height;
           final navigationHeight = tester.getSize(navigation).height;
+          final barTop = tester.getTopLeft(navigation).dy;
           tester.widget<TextField>(search).controller!.text = '保留草稿';
           await tester.showKeyboard(search);
           tester.view.viewInsets = const FakeViewPadding(bottom: 320);
@@ -874,24 +875,12 @@ void main() {
             expect(tester.getSize(content).height, before);
             expect(navigation.hitTestable(), findsOneWidget);
           } else {
-            expect(tester.getSize(content).height, before + navigationHeight);
+            expect(tester.getSize(content).height, before);
             await tester.pump(const Duration(milliseconds: 60));
+            expect(tester.getSize(content).height, before);
             expect(
-              tester.getSize(content).height,
-              inExclusiveRange(before, before + navigationHeight),
-            );
-            expect(
-              tester
-                  .widget<Opacity>(
-                    find
-                        .ancestor(
-                          of: navigation,
-                          matching: find.byType(Opacity),
-                        )
-                        .first,
-                  )
-                  .opacity,
-              inExclusiveRange(0.0, 1.0),
+              tester.getTopLeft(navigation).dy,
+              inExclusiveRange(barTop, barTop + navigationHeight),
             );
             expect(navigation.hitTestable(), findsNothing);
           }

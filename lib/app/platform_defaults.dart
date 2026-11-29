@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../domain/recommendation_settings.dart';
 import '../features/settings/domain/app_settings.dart';
 import '../features/settings/domain/shortcut_settings.dart';
 
@@ -21,9 +22,11 @@ ShortcutSettings get defaultShortcuts =>
 /// Platform defaults apply only when no valid user preference has been saved.
 WorkspaceNavigationMode workspaceNavigationModeForPlatform(
   TargetPlatform platform,
-) => platform == TargetPlatform.android
-    ? WorkspaceNavigationMode.singlePage
-    : WorkspaceNavigationMode.dualTabs;
+) => switch (platform) {
+  TargetPlatform.android ||
+  TargetPlatform.iOS => WorkspaceNavigationMode.singlePage,
+  _ => WorkspaceNavigationMode.dualTabs,
+};
 
 WorkspaceNavigationMode get defaultWorkspaceNavigationMode =>
     workspaceNavigationModeForPlatform(defaultTargetPlatform);
@@ -46,6 +49,15 @@ bool videoCardHoverPlaybackForPlatform(TargetPlatform platform) =>
 
 bool get defaultVideoCardHoverPlayback =>
     videoCardHoverPlaybackForPlatform(defaultTargetPlatform);
+
+RecommendationSource recommendationSourceForPlatform(TargetPlatform platform) =>
+    switch (platform) {
+      TargetPlatform.android || TargetPlatform.iOS => RecommendationSource.app,
+      _ => RecommendationSource.web,
+    };
+
+RecommendationSource get defaultRecommendationSource =>
+    recommendationSourceForPlatform(defaultTargetPlatform);
 
 double danmakuAreaForPlatform(TargetPlatform platform) =>
     platform == TargetPlatform.android ? .5 : .75;
@@ -74,3 +86,14 @@ PlayerControlsMode playerControlsModeForPlatform(TargetPlatform platform) =>
 
 PlayerControlsMode get defaultPlayerControlsMode =>
     playerControlsModeForPlatform(defaultTargetPlatform);
+
+FeaturedSource featuredSourceForPlatform(
+  FeaturedSource preference,
+  TargetPlatform platform,
+) {
+  if (preference != FeaturedSource.automatic) return preference;
+  return switch (platform) {
+    TargetPlatform.android || TargetPlatform.iOS => FeaturedSource.mobile,
+    _ => FeaturedSource.desktop,
+  };
+}

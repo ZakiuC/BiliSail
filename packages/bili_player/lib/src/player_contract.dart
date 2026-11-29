@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import '../android_audio_output.dart';
+import '../playback_cache_limits.dart';
+
 /// Headers are held only for the active source. Do not log or serialize this.
 final class MediaRequestPolicy {
   MediaRequestPolicy({Map<String, String> headers = const {}})
@@ -100,7 +103,10 @@ final class OpenOptions {
     this.androidVideoOutput = AndroidVideoOutputMode.renderedTexture,
     this.openTimeout = const Duration(seconds: 35),
     Duration? maxBufferAhead,
+    this.androidAudioOutput = defaultAndroidAudioOutput,
+    this.cacheLimits,
     this.retainPresentation = false,
+    this.preload = false,
   }) : requestedBufferAhead = maxBufferAhead;
   final Duration startPosition;
   final bool play;
@@ -121,10 +127,16 @@ final class OpenOptions {
 
   /// An unset live window leaves the time policy to mpv.
   final Duration? requestedBufferAhead;
+  final PlaybackCacheLimits? cacheLimits;
+  final AndroidAudioOutput androidAudioOutput;
 
   /// Reopening the same content after interruption keeps its last frame and
   /// timeline until both replacement tracks are ready. Never use for new media.
   final bool retainPresentation;
+
+  /// For paused on-demand sources, confirm both decoded tracks and defer
+  /// confirming the first presented video frame until the surface is visible.
+  final bool preload;
 }
 
 enum PlaybackPhase {
@@ -253,6 +265,7 @@ enum PlayerFailureKind {
   invalidSource,
   unsupportedHeaders,
   unsupportedVideoColor,
+  audioOutput,
   nativePlayback,
   networkOpen,
   networkRead,
@@ -300,4 +313,17 @@ abstract interface class PlayerEngine {
 /// Optional native gain control; changing gain must not reopen media.
 abstract interface class AudioGainControl {
   Future<void> setAudioGain(double gainDb);
+}
+
+/// Allows a paused preloaded source to become a foreground presentation.
+abstract interface class PlaybackPresentationControl {
+  Future<void> confirmPreparedPresentation(Duration timeout);
+}
+
+abstract interface class AndroidAudioOutputControl {
+  Future<void> setAndroidAudioOutput(AndroidAudioOutput output);
+}
+
+abstract interface class PlaybackCacheControl {
+  Future<void> setCacheLimits(PlaybackCacheLimits limits);
 }

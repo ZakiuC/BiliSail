@@ -9,8 +9,9 @@ import '../../../shared/data/video_access_mapper.dart';
 import '../../../core/network/api_requests.dart';
 import '../../../domain/page_result.dart';
 import '../../../domain/request_cancellation.dart';
+import '../../../domain/responsive_layout_settings.dart';
 import '../../../domain/video.dart';
-import '../../../domain/recommendation_source.dart';
+import '../../../domain/recommendation_settings.dart';
 import '../../../domain/app_failure.dart';
 import 'app_recommendation_identity_store.dart';
 import '../../video/domain/video_actions_repository.dart';
@@ -25,6 +26,7 @@ class ApiFeedRepository
         RecommendationPublicationTimeRepository,
         AppRecommendationFeedRepository,
         DesktopRecommendationFeedRepository,
+        FeaturedFeedRepository,
         RecommendationReportingRepository,
         RecommendationFeedbackRepository {
   ApiFeedRepository(this.api, this.requests, {this.appIdentity});
@@ -58,6 +60,9 @@ class ApiFeedRepository
     final store = appIdentity;
     final mobile = card.source == RecommendationSource.app;
     if (mobile && store?.revision != card.identityRevision) return;
+    final device = mobile
+        ? await api.appDeviceInfo(context: context)
+        : const AppDeviceInfo();
     final identity = mobile ? await store?.requestIdentity() : null;
     if (mobile &&
         (identity == null || identity.revision != card.identityRevision)) {
@@ -86,6 +91,7 @@ class ApiFeedRepository
       desktop: card.source == RecommendationSource.desktop,
       appBuvid: identity?.buvid,
       appMid: identity?.accountMid,
+      appDevice: device,
       context: context,
     );
   }, cancellation: cancellation);
@@ -180,6 +186,54 @@ class ApiFeedRepository
   }, cancellation: cancellation);
 
   @override
+  Future<PageResult<VideoSummary>> loadFeatured({
+    required FeaturedSource source,
+    required int batch,
+    required bool refresh,
+    FeaturedSeed? seed,
+    required RequestCancellation cancellation,
+  }) => requests.run((context) async {
+    if (source == FeaturedSource.desktop) {
+      return _mapPage(
+        await api.getDesktopFeatured(
+          batch: batch,
+          refresh: refresh,
+          context: context,
+        ),
+      );
+    }
+    final store = appIdentity;
+    if (source != FeaturedSource.mobile || store == null) {
+      throw const ApiFailure(ApiFailureCategory.unavailable, 'story_featured');
+    }
+    final identity = await store.requestIdentity();
+    try {
+      final page = await api.getStoryFeatured(
+        batch: batch,
+        buvid: identity.buvid,
+        accessToken: identity.accessToken,
+        appAccountMid: identity.accountMid,
+        context: context,
+        bvid: seed?.video.value,
+        aid: seed?.aid,
+        cid: seed?.cid,
+        trackId: seed?.trackId,
+      );
+      if (identity.revision != store.revision) {
+        throw const ApiFailure(ApiFailureCategory.cancelled, 'story_featured');
+      }
+      return _mapPage(page);
+    } on ApiFailure catch (failure) {
+      if (failure.category == ApiFailureCategory.authentication &&
+          identity.accessToken != null &&
+          identity.revision == store.revision) {
+        await store.invalidateAuthorization();
+      }
+      rethrow;
+    }
+  }, cancellation: cancellation);
+
+  @override
   Future<PageResult<VideoSummary>> loadAppRecommendations({
     required AppRecommendationRequest request,
     required RequestCancellation cancellation,
@@ -194,6 +248,7 @@ class ApiFeedRepository
     try {
       result = await AppRecommendationClient(api).load(
         cursor: request.cursor,
+        standardCover: request.coverRatio == CardCoverRatio.standard,
         reason: switch (request.reason) {
           AppRecommendationLoadReason.initial =>
             ApiAppRecommendationLoadReason.initial,
@@ -231,8 +286,33 @@ class ApiFeedRepository
         result.items.map((item) {
           final video = item.video;
           final trackId = item.trackId;
-          final target = _appRecommendationTarget(item);
-          final targetVideo = item.cardGoto == 'av'
+          final isVideo = video.bvid.isNotEmpty;
+          final uri = item.navigationUri;
+          final storyId =
+              uri?.scheme == 'bilibili' &&
+                  uri?.host == 'story' &&
+                  uri!.userInfo.isEmpty &&
+                  uri.pathSegments.length == 1
+              ? uri.pathSegments.single
+              : null;
+          final id = isVideo
+              ? video.bvid
+              : VideoIdentifiers.bvidFromAid(item.param);
+          final story =
+              id != null &&
+              ((storyId != null && (storyId == item.aid || storyId == id)) ||
+                  item.cardGoto == 'vertical_av');
+          final target = story
+              ? RecommendationTarget(
+                  kind: RecommendationTargetKind.video,
+                  id: id,
+                  story: true,
+                  storyAid: item.aid,
+                )
+              : isVideo
+              ? null
+              : _appRecommendationTarget(item);
+          final targetVideo = isVideo
               ? video.bvid
               : target?.kind == RecommendationTargetKind.video
               ? target?.id
@@ -242,7 +322,7 @@ class ApiFeedRepository
               : null;
           return VideoSummary(
             id: VideoId(
-              item.cardGoto == 'av'
+              isVideo && item.cardGoto != 'vertical_av'
                   ? video.bvid
                   : 'app:${item.cardGoto}:${item.param}',
             ),
@@ -271,6 +351,7 @@ class ApiFeedRepository
                 : null,
             title: video.title,
             coverUrl: video.coverUrl?.toString() ?? '',
+            cover43Url: video.cover43Url,
             author: video.ownerName,
             authorId: UserId.tryParse(video.ownerMid),
             duration: video.duration,
@@ -315,10 +396,9 @@ class ApiFeedRepository
     cancellation: cancellation,
   );
 
-  static RecommendationTarget? _appRecommendationTarget(
+  static RecommendationTarget _appRecommendationTarget(
     ApiAppRecommendation item,
   ) {
-    if (item.cardGoto == 'av') return null;
     if (item.cardGoto == 'bangumi') {
       return RecommendationTarget(
         kind: RecommendationTargetKind.episode,
@@ -586,6 +666,7 @@ class ApiFeedRepository
             previewCid: item.previewCid,
             title: item.title,
             coverUrl: item.coverUrl?.toString() ?? '',
+            cover43Url: item.cover43Url,
             author: item.ownerName,
             authorAvatarUrl: item.ownerAvatarUrl,
             authorId: UserId.tryParse(item.ownerMid),
@@ -597,6 +678,15 @@ class ApiFeedRepository
             danmakuCount: item.danmakuCount,
             publishedAt: item.publishedAt,
             recommendationReason: item.recommendationReason,
+            recommendationPlayback: switch (item.featuredTrackId) {
+              final trackId? => RecommendationPlaybackContext(
+                videoId: item.bvid,
+                trackId: trackId,
+                sessionEpoch: requests.sessionEpoch,
+                fromSpmid: null,
+              ),
+              null => null,
+            },
             recommendationCard: switch (item.recommendationFeedback) {
               final feedback? when source != null && epoch != null =>
                 RecommendationCard(

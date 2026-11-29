@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:bilisail/app/platform_defaults.dart';
 import 'package:bilisail/core/storage/app_database.dart';
+import 'package:bilisail/domain/recommendation_source.dart';
+import 'package:bilisail/domain/responsive_layout_settings.dart';
 import 'package:bilisail/features/settings/application/settings_controller.dart';
 import 'package:bilisail/features/settings/data/sqlite_settings_repository.dart';
 import 'package:bilisail/features/settings/domain/app_settings.dart';
@@ -24,6 +26,7 @@ void main() {
       final repository = SqliteSettingsRepository(
         database,
         defaultNavigationMode: workspaceNavigationModeForPlatform(platform),
+        defaultRecommendationSource: recommendationSourceForPlatform(platform),
         defaultShortcuts: shortcutSettingsForPlatform(platform),
         defaultHighEnergyProgressEnabled: highEnergyProgressEnabledForPlatform(
           platform,
@@ -47,6 +50,15 @@ void main() {
           orientation: AppOrientationPreference.landscape,
           defaultDynamicTab: DynamicPageTab.videoDynamic,
           navigationMode: WorkspaceNavigationMode.multipleTabs,
+          recommendations: defaults.recommendations.copyWith(
+            source: RecommendationSource.desktop,
+          ),
+          responsiveLayout: defaults.responsiveLayout.copyWith(
+            cardCoverRatios: {
+              for (final group in CardCoverGroup.values)
+                group: CardCoverRatio.standard,
+            },
+          ),
           closeTabOnMiddleClick: true,
           closeTabOnRightClick: true,
           closeTabOnDoubleClick: true,
@@ -61,6 +73,15 @@ void main() {
           wheelScrollDistanceMultiplier: 4,
           wheelScrollDurationMultiplier: 3,
           autoPlay: false,
+          androidAudioOutput: (
+            driver: AndroidAudioDriver.audiotrack,
+            mode: OpenSlPerformanceMode.none,
+          ),
+          playbackCache: (
+            videoForwardMiB: 32,
+            videoBackwardMiB: 0,
+            liveForwardMiB: 24,
+          ),
           autoCollapsePlaybackSidebar: true,
           videoCardHoverPlayback: !defaults.videoCardHoverPlayback,
           continuousPlayback: true,
@@ -117,11 +138,22 @@ void main() {
           defaults.shortcuts.keysFor(ShortcutAction.nextTab),
         );
         expect(settings.theme, AppThemePreference.system);
+        expect(settings.font, AppFontPreference.douyinSans);
         expect(settings.autoCollapsePlaybackSidebar, isFalse);
         expect(settings.rememberPlaybackRate, isTrue);
         expect(settings.defaultDynamicTab, DynamicPageTab.dynamic);
         expect(settings.checkPrereleaseUpdates, isFalse);
         expect(settings.navigationMode, defaults.navigationMode);
+        expect(
+          settings.recommendations.source,
+          defaults.recommendations.source,
+        );
+        expect(
+          CardCoverGroup.values.map(
+            settings.responsiveLayout.cardCoverRatioFor,
+          ),
+          everyElement(CardCoverRatio.widescreen),
+        );
         expect(settings.closeTabOnMiddleClick, isFalse);
         expect(settings.closeTabOnRightClick, isFalse);
         expect(settings.closeTabOnDoubleClick, isFalse);
@@ -129,6 +161,7 @@ void main() {
         expect(settings.danmakuFontScale, defaults.danmakuFontScale);
         expect(settings.danmakuFont, DanmakuFontPreference.harmonyOsSans);
         expect(settings.danmakuFontFamily, 'HarmonyOS Sans');
+        expect(settings.androidAudioOutput, defaultAndroidAudioOutput);
         expect(settings.playerControlsMode, defaults.playerControlsMode);
         expect(
           settings.videoCardHoverPlayback,

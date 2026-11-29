@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'video_card_menu_sheet.dart';
 
-/// Compact overflow action for a card's metadata row.
+/// Compact overflow action for a card.
 class CardMenuButton extends StatelessWidget {
   const CardMenuButton({
     super.key,
@@ -20,8 +20,7 @@ class CardMenuButton extends StatelessWidget {
   final GlobalKey anchorKey;
   final Key buttonKey;
   final double cardWidth;
-  final bool visible, busy;
-  final bool placeholder;
+  final bool visible, busy, placeholder;
   final ValueChanged<bool> onFocusChange;
   final VoidCallback? onPressed;
   final String? tooltip;

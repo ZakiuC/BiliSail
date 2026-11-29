@@ -152,6 +152,62 @@ void main() {
     expect((pc.source, pc.freshType), (RecommendationSource.desktop, 0));
   });
   test(
+    'inline AV cards open as videos and retain their feed identity',
+    () async {
+      transport.entries = [
+        {
+          ..._entry('inline_av_v2'),
+          'args': {'up_id': 7},
+          'up_args': {'up_name': '列表作者'},
+          'track_id': 'inline-track',
+        },
+      ];
+      final page = await repository.loadAppRecommendations(
+        request: const AppRecommendationRequest(),
+        cancellation: RequestCancellation(),
+      );
+      final video = page.items.single;
+      expect(video.author, '列表作者');
+      expect(video.authorId?.value, '7');
+      expect(video.id, const VideoId('BV17x411w7KC'));
+      expect(video.recommendationTarget, isNull);
+      expect(video.recommendationPlayback?.matches(video.id.value, 0), isTrue);
+      expect(video.recommendationPlayback?.trackId, 'inline-track');
+      expect(video.recommendationCard?.cardGoto, 'inline_av_v2');
+      expect(video.recommendationFeedback?.goto, 'inline_av_v2');
+      expect(video.recommendationFeedback?.aid, '42');
+    },
+  );
+
+  test('Web and desktop cards retain their own response profile', () async {
+    transport.webEntries = [
+      {
+        'bvid': 'BV17x411w7KC',
+        'id': 42,
+        'goto': 'av',
+        'cid': 19,
+        'track_id': 'sample',
+        'title': '推荐',
+      },
+    ];
+    final web = await repository.loadFeed(
+      page: 1,
+      categoryId: null,
+      cancellation: RequestCancellation(),
+    );
+    final desktop = await repository.loadDesktopRecommendations(
+      page: 1,
+      cancellation: RequestCancellation(),
+    );
+    final card = web.items.single.recommendationCard!;
+    expect(
+      (card.source, card.freshType, card.id, card.cid, card.trackId),
+      (RecommendationSource.web, 4, '42', '19', 'sample'),
+    );
+    final pc = desktop.items.single.recommendationCard!;
+    expect((pc.source, pc.freshType), (RecommendationSource.desktop, 0));
+  });
+  test(
     'Web and App recommendation mappings preserve publication timestamps',
     () async {
       const seconds = 1793505600;
@@ -270,6 +326,8 @@ void main() {
       RecommendationTargetKind.video,
     );
     expect(page.items[3].recommendationTarget?.id, 'BV17x411w7KC');
+    expect(page.items[3].recommendationTarget?.story, isTrue);
+    expect(page.items[3].recommendationTarget?.storyAid, '170001');
     expect(
       page.items.last.recommendationTarget?.kind,
       RecommendationTargetKind.unsupported,

@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:bilisail/core/storage/app_database.dart';
 import 'package:bilisail/domain/app_failure.dart';
+import 'package:bilisail/domain/audio_quality.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
 import 'package:bilisail/domain/video.dart';
 import 'package:bilisail/domain/video_codec.dart';
@@ -214,10 +215,13 @@ void main() {
           ),
       ];
       await repository.enqueue(batch, const DownloadSelection());
-      expect(active, [true]);
-      expect(sources.resolveCalls, 0);
-      started.complete();
-      await idle.future.timeout(const Duration(seconds: 5));
+      try {
+        expect(active, [true]);
+        expect(sources.resolveCalls, 0);
+      } finally {
+        started.complete();
+      }
+      await idle.future;
       expect(active, [true, false]);
       expect(
         repository.current.tasks.map((t) => t.status),
@@ -394,12 +398,27 @@ void main() {
       );
       final downloadRoot = '${documents.path}/BiliSail/offline';
       await openRepository(files: files, directory: downloadRoot);
-      slow = true;
-      await repository.enqueue([item], const DownloadSelection());
-      await _waitFor(repository, DownloadStatus.downloading);
-      final id = repository.current.tasks.single.id;
-      final directory = repository.current.tasks.single.directory;
-      await repository.close();
+      final requested = Completer<void>();
+      final releaseResponse = Completer<void>();
+      // Keep the first transfer in flight until the repository has closed.
+      streamVideo = (response) async {
+        if (!requested.isCompleted) requested.complete();
+        await releaseResponse.future;
+        response.add(media);
+      };
+      final DownloadTask task;
+      try {
+        await repository.enqueue([item], const DownloadSelection());
+        await requested.future.timeout(const Duration(seconds: 20));
+        task = repository.current.tasks.single;
+        expect(task.status, DownloadStatus.downloading);
+        await repository.close();
+      } finally {
+        streamVideo = null;
+        releaseResponse.complete();
+      }
+      final id = task.id;
+      final directory = task.directory;
       final row = await db
           .customSelect('SELECT record_json FROM download_tasks')
           .getSingle();
@@ -414,7 +433,6 @@ void main() {
       await openRepository(files: files, directory: downloadRoot);
       expect(repository.current.tasks.single.status, DownloadStatus.paused);
       expect(repository.current.tasks.single.directory, legacyPath);
-      slow = false;
       await repository.resume(id);
       await _waitFor(repository, DownloadStatus.completed);
       expect((await repository.offlineTask(id)).directory, legacyPath);
@@ -725,6 +743,54 @@ void main() {
     await openRepository();
     return value;
   }
+
+  test('audio quality differentiates versions and survives restart', () async {
+    const low = DownloadSelection(audioQuality: AudioQualityPreference.aac64);
+    await repository.enqueue([item], const DownloadSelection());
+    await _waitFor(repository, DownloadStatus.completed);
+    await repository.enqueue([item], low);
+    await repository.enqueue([item], low);
+    await repository.enqueue([
+      item,
+    ], const DownloadSelection(audioQuality: AudioQualityPreference.lossless));
+    await repository.close();
+    await db.close();
+    await openRepository();
+    expect(
+      repository.current.tasks.map((task) => task.selection.audioQuality),
+      unorderedEquals([
+        null,
+        AudioQualityPreference.aac64,
+        AudioQualityPreference.lossless,
+      ]),
+    );
+    await repository.enqueue([item], low);
+    expect(repository.current.tasks, hasLength(3));
+  });
+
+  test(
+    'merged download persists both the requested and actual audio tiers',
+    () async {
+      await useMuxer();
+      sources.audioQuality = AudioQualityPreference.aac132;
+      await repository.enqueue(
+        [item],
+        const DownloadSelection(
+          audioQuality: AudioQualityPreference.dolby,
+          output: DownloadOutput.mp4,
+        ),
+      );
+      await _waitFor(repository, DownloadStatus.completed);
+      final id = repository.current.tasks.single.id;
+      await repository.close();
+      await db.close();
+      await openRepository();
+      final task = await repository.offlineTask(id);
+      expect(task.selection.audioQuality, AudioQualityPreference.dolby);
+      expect(task.audioQuality, AudioQualityPreference.aac132);
+      expect(task.mergedMedia?.output, DownloadOutput.mp4);
+    },
+  );
 
   test('separate downloads bypass permission and Photos import', () async {
     await repository.close();
@@ -1163,15 +1229,19 @@ final class _Sources implements DownloadSourceRepository {
   int epoch = 0;
   int resolveCalls = 0;
   bool changeIdentityOnRefresh = false;
+  AudioQualityPreference? audioQuality;
   @override
   String get accountScope => scope;
   @override
   int get sessionEpoch => epoch;
   @override
-  Future<Set<DownloadVideoOption>> videoOptions(
+  Future<DownloadOptions> options(
     DownloadItem item, {
     required RequestCancellation cancellation,
-  }) async => {(quality: 80, codec: VideoCodecPreference.h264)};
+  }) async => (
+    video: {(quality: 80, codec: VideoCodecPreference.h264)},
+    audio: {AudioQualityPreference.aac192},
+  );
   @override
   Future<DownloadResolvedSource> resolve(
     DownloadItem item,
@@ -1194,6 +1264,7 @@ final class _Sources implements DownloadSourceRepository {
         urls: [base.resolve(revision == 1 ? '/audio' : '/audio2')],
         codec: 'mp4a',
         bandwidth: 128,
+        audioQuality: audioQuality,
       ),
       quality: 80,
       duration: const Duration(seconds: 3),

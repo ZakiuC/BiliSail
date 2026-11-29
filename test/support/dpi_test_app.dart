@@ -24,6 +24,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'douyin_sans_test_font.dart';
 import 'input_test_app.dart';
 
 const dpiDetailTitle =
@@ -48,6 +49,7 @@ final dpiVideos = [
 ];
 
 Future<void> loadDpiTestFonts() async {
+  await loadDouyinSansTestFont();
   final fonts = FontLoader('HarmonyOS Sans');
   for (final weight in ['Regular', 'Medium', 'Bold']) {
     fonts.addFont(
@@ -183,10 +185,10 @@ void expectDpiBottomNavigation(WidgetTester tester) {
     navigation.destinations.whereType<NavigationDestination>().map(
       (d) => d.label,
     ),
-    ['首页', '动态', '我的', '设置'],
+    ['首页', '精选', '动态', '我的'],
   );
   final bounds = tester.getRect(finder);
-  for (final label in ['首页', '动态', '我的', '设置']) {
+  for (final label in ['首页', '精选', '动态', '我的']) {
     final text = find.descendant(of: finder, matching: find.text(label));
     final rect = tester.getRect(text);
     expect(rect.left, greaterThanOrEqualTo(bounds.left));

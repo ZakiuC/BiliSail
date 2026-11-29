@@ -13,12 +13,12 @@ dependencies:
     git:
       url: https://github.com/CKopoer/media-kit.git
       path: media_kit
-      ref: 4055fd1a0d3dc0d54502c0747c5ca65be704c551
+      ref: ccf5fafaa1c78c8c1ab65d4ce62728c2a5d1eb5b
   media_kit_video:
     git:
       url: https://github.com/CKopoer/media-kit.git
       path: media_kit_video
-      ref: 4055fd1a0d3dc0d54502c0747c5ca65be704c551
+      ref: ccf5fafaa1c78c8c1ab65d4ce62728c2a5d1eb5b
 
 # Pub ignores overrides from transitive packages; repeat these in the app.
 dependency_overrides:
@@ -27,12 +27,12 @@ dependency_overrides:
     git:
       url: https://github.com/CKopoer/media-kit.git
       path: media_kit
-      ref: 4055fd1a0d3dc0d54502c0747c5ca65be704c551
+      ref: ccf5fafaa1c78c8c1ab65d4ce62728c2a5d1eb5b
   media_kit_video:
     git:
       url: https://github.com/CKopoer/media-kit.git
       path: media_kit_video
-      ref: 4055fd1a0d3dc0d54502c0747c5ca65be704c551
+      ref: ccf5fafaa1c78c8c1ab65d4ce62728c2a5d1eb5b
 
 dev_dependencies:
   material_ui: 1.11.0

@@ -5,12 +5,19 @@ import 'package:bili_player/bili_player.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../shared/ui/app_cover_image.dart';
+import '../../../shared/ui/featured_paging_scope.dart';
 import '../../../shared/ui/playback_page_commands.dart';
+import '../../../shared/ui/playback_sidebar_toggle.dart';
 import '../application/playback_session.dart';
 import 'audio_subtitle_lyrics.dart';
 import 'listening_sleep_timer_button.dart';
 import 'playback_snapshot_builder.dart';
 import 'player_control_labels.dart';
+
+const _verticalPadding = 4.0;
+const _audioErrorHeight = 32.0;
+const _audioTimelineHeight = 40.0;
+const _audioToolbarHeight = 48.0;
 
 /// A listening surface with localized timeline and subtitle updates.
 class AudioPlaybackView extends StatelessWidget {
@@ -23,6 +30,9 @@ class AudioPlaybackView extends StatelessWidget {
     required this.navigation,
     this.commands,
     this.completedOverlay,
+    this.infoToggle,
+    this.overlayToggle,
+    this.featuredOverlay,
   });
 
   final PlaybackSession session;
@@ -32,13 +42,16 @@ class AudioPlaybackView extends StatelessWidget {
   final Widget navigation;
   final PlaybackPageCommands? commands;
   final Widget? completedOverlay;
+  final Widget? infoToggle;
+  final Widget? overlayToggle;
+  final Widget? featuredOverlay;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final ready =
         !session.isResolving && session.media != null && session.error == null;
-    return Material(
+    final content = Material(
       key: const ValueKey('audio-playback-view'),
       color: scheme.surfaceContainer,
       child: SafeArea(
@@ -48,7 +61,10 @@ class AudioPlaybackView extends StatelessWidget {
         right: fullScreen,
         child: LayoutBuilder(
           builder: (context, bounds) => Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            padding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: _verticalPadding,
+            ),
             child: Column(
               children: [
                 SizedBox(
@@ -103,7 +119,7 @@ class AudioPlaybackView extends StatelessWidget {
                 ),
                 if (session.error case final error?)
                   SizedBox(
-                    height: 32,
+                    height: _audioErrorHeight,
                     child: Row(
                       children: [
                         Expanded(
@@ -133,9 +149,9 @@ class AudioPlaybackView extends StatelessWidget {
                   ),
                 ),
                 SizedBox(
-                  height: 48,
-                  child: Row(
-                    children: [
+                  height: _audioToolbarHeight,
+                  child: _AudioToolbar(
+                    transport: [
                       IconButton(
                         tooltip: '后退 10 秒',
                         onPressed: ready ? () => _skip(-10) : null,
@@ -173,7 +189,8 @@ class AudioPlaybackView extends StatelessWidget {
                               : null,
                           icon: const Icon(Icons.skip_next_rounded),
                         ),
-                      const Spacer(),
+                    ],
+                    menus: [
                       PopupMenuButton<double>(
                         tooltip: '播放速度',
                         enabled: ready,
@@ -281,6 +298,13 @@ class AudioPlaybackView extends StatelessWidget {
                         ],
                         icon: const Icon(Icons.more_horiz_rounded),
                       ),
+                    ],
+                    trailing: [
+                      ?overlayToggle,
+                      if (infoToggle case final toggle?)
+                        toggle
+                      else if (PlaybackInfoScope.maybeOf(context) != null)
+                        const PlaybackSidebarToggle(),
                       IconButton(
                         tooltip: fullScreen ? '退出全屏' : '全屏',
                         onPressed: onFullScreen,
@@ -298,6 +322,30 @@ class AudioPlaybackView extends StatelessWidget {
           ),
         ),
       ),
+    );
+    final overlay = featuredOverlay;
+    if (overlay == null) return content;
+    final toolbarHeight =
+        _verticalPadding +
+        _audioTimelineHeight +
+        _audioToolbarHeight +
+        (session.error == null ? 0 : _audioErrorHeight);
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        content,
+        LayoutBuilder(
+          builder: (context, bounds) => Align(
+            child: ConstrainedBox(
+              constraints: featuredOverlayConstraints(
+                bounds.biggest,
+                toolbarHeight,
+              ),
+              child: overlay,
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -465,6 +513,59 @@ class _AudioCover extends StatelessWidget {
   }
 }
 
+/// Keep the window controls pinned when the available width is too short for
+/// transport, speed and the options menu to fit beside them.
+class _AudioToolbar extends StatelessWidget {
+  const _AudioToolbar({
+    required this.transport,
+    required this.menus,
+    required this.trailing,
+  });
+
+  final List<Widget> transport;
+  final List<Widget> menus;
+  final List<Widget> trailing;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, bounds) {
+      final compact =
+          bounds.maxWidth <
+          48 * (transport.length + menus.length + trailing.length);
+      return IconButtonTheme(
+        data: IconButtonThemeData(
+          style: IconButton.styleFrom(
+            minimumSize: Size(compact ? 40 : 48, 48),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, remaining) => SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(minWidth: remaining.maxWidth),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Row(children: transport),
+                        Row(children: menus),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            ...trailing,
+          ],
+        ),
+      );
+    },
+  );
+}
+
 class _AudioTimeline extends StatefulWidget {
   const _AudioTimeline({
     super.key,
@@ -502,7 +603,7 @@ class _AudioTimelineState extends State<_AudioTimeline> {
             .clamp(0.0, math.max(1.0, total))
             .toDouble();
     return SizedBox(
-      height: 40,
+      height: _audioTimelineHeight,
       child: Row(
         children: [
           Text(

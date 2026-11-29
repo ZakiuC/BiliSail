@@ -1,5 +1,7 @@
 # API、鉴权与数据边界
 
+2026-11-28 App 首页推荐、统一扫码登录和推荐上报使用 Android 手机版 9.21.0（build 9210300）。GET `app.bilibili.com/x/v2/feed/index` 发送 `mobi_app=android`、`device=phone`，4:3 请求双列，16:9 请求单列。翻页沿用当前比例与服务端首卡游标，切换比例从新列表开始。详见[手机版推荐封面实测](validation/shared-video-cards.md#android-手机版推荐封面)。
+
 2026-11-24 课程（PUGV）以 Web Cookie 读取 `api.bilibili.com` 的 JSON 接口。`GET /pugv/view/web/season` 接受 `ep_id` 或 `season_id`，返回课程、章节及课时目录；`GET /pugv/player/web/playurl` 使用 `ep_id/cid/qn/fnver/fnval/fourk` 获取可播放的 DASH 音视频分轨。两者无 WBI、CSRF 或客户端翻页，沿用 25 秒总期限、账号 epoch、取消与有界读重试。课时时长以秒计，目录保留不可播项。每一课时的评论用 `oid=课时 ID, type=33`。登录账号沿用原有心跳设置和单次 CSRF POST，课程使用 `type=10, aid, cid, epid, sid`。课程与影视详情分开缓存，本地 SQLite v4 为课时新增可空列。
 
 协议对照本地 PiliPlus `217fb54f51f6764176319bbdedab2a7522d75401` 的 `lib/http/search.dart`、`lib/http/video.dart`、`lib/models/common/video/video_type.dart` 和 `lib/pages/video/reply/controller.dart`。本项目独立实现 Web PUGV 接口与页面，复用已有播放器。[公开样本](https://www.bilibili.com/cheese/play/ep20766) 的游客目录含 603 节，其中 3 节可试看。Windows 已验证首节 146 秒源的音视频解码及进度推进。已购账号、线上账号写入和移动设备播放尚未实测。
@@ -38,7 +40,7 @@
 
 2026-11-01 UGC 主播放参考 PiliPlus 补齐 WBI 签名前的 `fnver=0` 和 Web 播放上下文，仓储先请求 `qn=129` 再按实际 DASH 应用画质／编码偏好，必要时有界补取缺失的较低档位。保留语音参数、账号／取消隔离和完整音视频分轨要求；协议对照、在线证据及大会员 1080P60 未验收边界见[专项记录](validation/playurl-quality-2026-11-01.md)。
 
-2026-10-31 App 推荐响应接纳规则与 PiliPlus `c741279080fa90571d59ff9558640beb88861492` 对齐：保留已一致的完整请求参数，排除指定广告类型、有广告信息及不可播放卡片，不再仅接纳 av。原始 card_goto／param 分别用于导航与反馈，非 av 不将 param 当作 AV aid；番剧沿用现有影视路由，动态及允许的内容链接沿用外链端口，未知类型保留卡片并提示。字段有效性、容量限制、用户过滤、账号隔离与单次写入不变，详见[App 推荐设计](app-recommendation-design.md)。
+2026-10-31 App 推荐响应接纳规则与 PiliPlus `c741279080fa90571d59ff9558640beb88861492` 对齐，排除指定广告类型、有广告信息及不可播放卡片。2026-11-28 起，`av` 和 `inline_av_v2` 都按稿件解析，使用 BV 号打开普通视频页。反馈使用列表的原始 `card_goto` 和 `param`。番剧沿用影视路由，动态及允许的内容链接沿用外链端口，未知类型保留卡片并提示。字段有效性、容量限制、用户过滤、账号隔离与单次写入规则见[App 推荐设计](app-recommendation-design.md)。
 
 2026-10-31 App 推荐请求与本机 PiliPlus 固定快照对齐完整 Android HD UA、feed 指纹占位请求头和新设备 buvid 格式；保留已有设备标识及账号凭据，指纹头仅用于首页 App feed，不采集硬件标识。来源、协议字段和兼容边界见[App 推荐设计](app-recommendation-design.md)。
 
@@ -137,7 +139,7 @@ ApiPage<T> { items, nextCursor, hasMore }
 | --- | --- | --- | --- |
 | 扫码登录 M0/M2 | `/x/passport-login/web/qrcode/generate`、`/poll` | U `Models/Requests/Api/AccountApi.cs` | AuthClient；Web 二维码与 Set-Cookie，取消/过期/确认 |
 | 密码/短信登录（提前实现） | 内嵌 `https://passport.bilibili.com/login`；应用调用 `/x/web-interface/nav` 验证 | U AccountApi、LoginVM、LoginDialog；dart_simple_live Web 登录页 | Platform WebView → 会话控制器；保留 Cookie 作用域、账号校验和安全存储；不在 API 包维护官网表单 POST；见 [登录验证](validation/password-sms-login.md) |
-| 统一 Web/App 扫码登录 | `passport.bilibili.com` POST `/x/passport-tv-login/qrcode/auth_code`、`/poll` | PiliPlus `lib/http/login.dart` | HD profile/签名，不带 Cookie；用户点击后有界轮询，成功同时返回 token 和 Cookie，经 nav 验证后一起保存 |
+| 统一 Web/App 扫码登录 | `passport.bilibili.com` POST `/x/passport-tv-login/qrcode/auth_code`、`/poll` | [扫码端点和 Android 密钥配对](https://github.com/Goooler/bilibili-API-collect/blob/c8bb8c9df0992e0db9e2ba2f26b3ec45e96795db/docs/login/login_action/QR.md#appkey-可用列表) | 申请与轮询均用手机版扫码签名和同一 buvid。确认后校验 token 的 MID 与 Web Cookie 的 nav 身份，一起保存。 |
 | 会话与 WBI M0/M2 | `/x/web-interface/nav`、cookie info/refresh/confirm | K `BiliKernel.Abstractions/Bili/BiliApis.cs`、Core Authenticator；U AccountApi | SessionStore；刷新要取得所需 refresh 数据，缺失则重新登录 |
 | 推荐 | Web `/x/web-interface/index/top/feed/rcmd`；桌面端 `/x/web-interface/wbi/index/top/feed/rcmd`；App `app.bilibili.com` GET `/x/v2/feed/index` | K VideoDiscoveryClient；PiliPlus `lib/http/video.dart`、[PR #3463](https://github.com/bggRGjQaUbCoE/PiliPlus/pull/3463) | Web/桌面端为 `api.bilibili.com` GET、可选 Web Cookie、WBI 签名；桌面端 `plat=1`、`feed_version=V1`、`ps=30`、`fresh_type=0/3/4`，从 0 开始的独立采样序号；App 签名、稳定 buvid、可选 access_key，idx 从 0 开始、首请求 pull=true；25 秒总 deadline、读最多三次、2 MiB/100 卡片、双空页预算；失败页显式重试复用采样序号，不重放反馈写入 |
 | App 推荐反馈/撤销 | `app.bilibili.com` GET `/x/feed/dislike`、`/x/feed/dislike/cancel` | PiliPlus `lib/http/video.dart`、`video_popup_menu.dart` | token 必需；使用服务端 three_point_v2 的 reason_id/feedback_id，撤销携带 aid/goto；虽为 GET，仍按单次写入处理，未知结果不重放 |
@@ -147,7 +149,7 @@ ApiPage<T> { items, nextCursor, hasMore }
 | 消息评论定位 | `GET https://api.bilibili.com/x/v2/reply/jump`，`oid/type/rpid`；再按返回 `rt_num` 直接读取 `/x/v2/reply/reply` | PiliPlus `DetailList(root,rpid)` 的交互职责、官方 Web 只读样本（独立实现） | 可选 Web Cookie，无 WBI／CSRF；两次逻辑读取共享 15 秒总期限与账号／epoch；有界读重试，无扫描或 500 条定位限制，见 [消息定位](validation/message-content-navigation-2026-11-14.md) |
 | 评论视频链接 M2 | `GET https://b23.tv/<path>`；`GET https://api.bilibili.com/x/web-interface/view?aid=…` | U `MessageCenter.HandelUrl`、`BiliExtensions.GetShortLinkLocation` | Comments application → CommentVideoLinkRepository；短链无鉴权/签名，读取 Location，不解析正文、不重试；AV 转 BV 为 Web JSON、可选 Cookie、无签名，复用 API 有界读重试（最多 3 次）；均无分页、总解析期限 8 秒，见 [评论验证](validation/video-comments.md) |
 | 视频标签 M2 | `/x/tag/archive/tags` | U `Models/Requests/Api/VideoAPI.cs`、VideoDetailPageViewModel | VideoExtrasRepository；独立只读、BV 身份隔离和点击关键词搜索，见 [视频标签与搜索](validation/video-tags.md) |
-| 视频播放 M0/M2 | Web `/x/player/wbi/playurl`；按需 App `api.bilibili.com/x/player/playurl` | K PlayerClient；BBZQ 行为参照 | PlaybackResolver；Web Cookie/WBI 为主，高档/增强时以 HD App 签名读取补充；不复制 Web Cookie，音视频轨道经时长/语音/预览校验后合并；同一 25 秒 deadline、账号 epoch 与 App identity revision 隔离，见 [双源验证](validation/app-playurl-quality-2026-11-23.md) |
+| 视频播放 M0/M2 | `/x/player/playurl`、`GetVideoPlayDetailWithRestAsync` | K PlayerClient | PlaybackResolver；参考调用混有 App 参数，须独立验证 Web profile |
 | CDN 测速样本 | `api.bilibili.com` GET `/x/player/wbi/playurl`（现有 preview profile，`qn=32`） | Web/WBI，复用现有会话／签名；公开视频，无分页 | CdnSpeedTestRepository；既有读重试／25 秒 deadline，关闭与账号 epoch 取消；不创建播放器或上报历史 |
 | CDN 测速片段 | 样本视频轨及所选已知镜像 GET `Range: bytes=0-1048575` | 公开 Referer/User-Agent，无 Cookie/token | 串行、不重试、每地址 1 MiB／5 秒、最多 3 次重定向，脱敏失败；[规则与验证](validation/video-cdn.md) |
 | 字幕/章节附加信息 M2 | `/x/player/wbi/v2` | K `Services/Services.Media/Core/SubtitleClient.cs` 与 PlayerClient；PiliPlus `view_points` 字段 | PlaybackMetadataRepository；合并一次 WBI 读取，字幕/章节故障独立；见 [实现验证](validation/playback-timeline.md) |
@@ -278,7 +280,7 @@ Cookie 由 domain/path/secure/expiry 规则的 CookieStore 维护，持久化整
 - WBI key 更新与会话刷新是不同流程，各自合并并发请求。外部时钟可注入测试，生产使用 UTC 时间戳。
 - CSRF 从当前 Cookie 会话取得，按端点规定放 query/body；Web CSRF 与 App 签名不是替代关系。
 - buvid 等设备上下文由协议模块按需要获取和持久化，保持同一安装内一致；不能每次请求随机生成或全局伪造设备参数。
-- App 推荐/HD 授权通过 `AppProfile` 声明 app key、签名与 token 上下文；静态签名参数是兼容协议参数，不当作能安全保存的秘密。App host 不加入 Web Cookie 目的地白名单；token 仅保存在独立系统安全槽，普通数据库只保存设备标识与撤销标记。
+- `AndroidPhoneProfile` 为扫码和推荐分别选择对应的手机版 appkey。推荐与反馈使用同一推荐签名，App 推荐登录态通过 `access_key` 和对应账号标识传递。App token 保存在系统安全存储。
 
 ## 6. 重试、降级和错误
 
@@ -316,7 +318,7 @@ Protobuf 只引入所需消息及传递依赖，记录源提交、生成器版�
 
 ## 8. 验证方式
 
-下载源沿用既有 Web playurl、字幕索引/正文与弹幕分段端点；解析精确画质/编码和 AAC，PGC `is_preview` 显式拒绝。媒体传输独立使用系统 TLS 的 HttpClient，仅带公开 Referer/User-Agent，不传 API Cookie；任务持久化无签名 URL。协议、容量和恢复验证见 [下载与离线播放](downloads.md)。
+下载源沿用既有 Web playurl、字幕索引／正文与弹幕分段端点，根据当前账号实际返回的 DASH 轨道解析所选画质、视频编码和音质。若首选音质缺失，按音质优先级选取可用音轨。PGC `is_preview` 会拒绝完整剧集下载。媒体传输独立使用系统 TLS 的 HttpClient，仅带公开 Referer／User-Agent。任务记录保存轨道身份及下载选项，签名 URL 只在解析和传输期间使用。协议、容量和恢复验证见 [下载与离线播放](downloads.md)。
 
 单测覆盖：WBI 参数/时间/并发更新、Cookie 作用域、会话刷新单飞、登录退出竞态、DTO 空字段/未知枚举、页码与游标、失败分类、写请求不重试、Protobuf 与压缩边界。
 
@@ -328,6 +330,16 @@ Protobuf 只引入所需消息及传递依赖，记录源提交、生成器版�
 
 直播进入已激活房间后使用 `api.live.bilibili.com` POST `/xlive/web-room/v1/index/roomEntryAction`，Web Cookie、查询参数 CSRF、JSON `room_id/platform`，单次上报不重放。关注直播使用同域 GET `/xlive/web-ucenter/user/following`，按 `totalPage` 显式分页、只展示在播主播。历史列表与搜索增加直播、专栏、文集和课程，保留真实业务身份与删除键；视频统计仅补齐点播条目。协议字段、PiliPlus 固定来源、账号与生命周期边界及未测项见[直播与多类型历史](validation/live-history-types-2026-11-07.md)。
 
+## 视频卡 4:3 封面
+
+共享视频卡按当前比例从列表选图。16:9 使用普通封面。4:3 优先使用该条目的有效 4:3 地址，缺失时直接加载普通封面，等比放大或缩小并居中裁切至 4:3。卡片无需额外的封面元数据请求。
+
+- 稍后再看和热门四个子栏目从视频条目读取 `cover43`，普通封面取 `pic`。稍后再看的「全部」和「未看完」共用同一份列表，进入播放队列时保留两个封面地址。
+- Web 和桌面推荐优先读取 `cover43`，其次读取 `pic_4_3`，普通封面取 `pic`。服务端可以在两个字段返回同一地址。
+- Android 手机版 App 推荐在 4:3 下请求双列（`column=2`），优先读取显式 `cover43`，普通双列小卡 `small_cover_v2` 可以直接使用响应的 `cover`。16:9 请求单列（`column=1`）并使用该次响应的 `cover`。
+
+各栏目直接返回 4:3 地址的覆盖率见[稍后再看与热门的列表实测](validation/shared-video-cards.md#稍后再看与热门的列表封面)。
+
 ## 首页推荐卡片曝光与点击
 
 「设置 → 推荐流 → 上报推荐卡片曝光和点击」默认开启，缺少有效开关值的旧设置也使用此默认值。已保存的开关选择在升级时继续生效，恢复默认会重新开启。设置加载完成且开关开启后，按产生卡片的推荐来源选择协议。
@@ -335,10 +347,14 @@ Protobuf 只引入所需消息及传递依赖，记录源提交、生成器版�
 | 推荐来源 | HTTPS POST | 事件与身份 |
 | --- | --- | --- |
 | Web、桌面端 / PC | `data.bilibili.com/v2/log/web?content_type=pbrequest&logid=021436&disable_compression=true` | 官网 reporter-pb 的二进制请求。曝光合并为 `333.1007.tianma.feed-card.show` 的 `showlist`，每次点击保留独立的 `333.1007.tianma.feed-card.click`。沿用卡片的内容 ID、CID、track_id、对应来源的 feed_version 和 fresh_type，记录实际展示位置。Web 设备标识和用户 ID 取自适用于目标域的 Cookie。 |
-| App | `dataflow.biliapi.com/log/pbmobile/unrealtime?android` | Neuron 异步批量通道，`Neuron-Events` 指明帧数，每个 RDIO 帧包含元数据和一个 AppEvent Protobuf。曝光为 `tm.recommend.feed-card.0.show`，点击为 `tm.recommend.main-card.0.click`。使用拉取推荐的 Android HD 协议身份、设备标识、可用的 MID 和原始响应内序号。 |
+| App | `dataflow.biliapi.com/log/pbmobile/unrealtime?android` | 曝光为 `tm.recommend.feed-card.0.show`，点击为 `tm.recommend.main-card.0.click`。Neuron 的 RDIO 帧头和 AppEvent 均使用手机版 appId 1、平台 3 与相同 build。事件携带推荐设备 buvid、可用的 MID、相应 track ID 和原始响应内序号。 |
 
 两种 POST 都只发送一次，超时上限 3 秒。账号凭据不随请求转发。应用前台、推荐页可见且卡片可见面积达到一半时计一次曝光。点击早于可见性采样时同时记曝光。同一响应的卡片滚回或在刷新后保留时沿用曝光记录。点击、悬停预览和卡片菜单各自独立。
 
 发送器在 300 毫秒窗口内合批，一次只发送一批，内存中最多等待 32 条事件。队列已满时优先保留新点击，失败的批次直接释放。关闭开关、切换来源或 App 推荐身份会清理等待队列并取消在途请求。账号切换沿用会话取消与 epoch 校验。
 
 网页字段与消息结构核对自[首页推荐脚本](https://s1.hdslb.com/bfs/static/shanks/laputa-home/assets/index-a5f8e5ab.js)和[官方 reporter-pb](https://s1.hdslb.com/bfs/seed/jinkela/short/reporter-pb/index.js)。移动端参考[官方下载中心](https://app.bilibili.com/)的 Android 9.21.0（9210200）中 Pegasus、Neuron RemotePoster 和 InfocProto。协议测试通过传输替身解码请求，覆盖批量、位置归因、失败单次发送与取消。线上入库与推荐排序效果未验证。
+
+## 精选视频流
+
+桌面精选使用 Web Cookie 和 WBI 签名，移动端 Story 使用 App 签名，可复用与当前账号匹配的 App 授权。两端分别使用 fresh_idx 和 display_id 计数，应用层在请求成功后推进批号。接口参数、种子字段、返回卡片结构和样本记录见[精选视频流调研与接入](ui-redesign/featured-video-feed-2026-11-28.md)。

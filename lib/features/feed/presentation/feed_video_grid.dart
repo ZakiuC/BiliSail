@@ -8,12 +8,16 @@ import '../application/recommendation_reporter.dart';
 
 import '../../../core/platform/external_links.dart';
 import '../../../core/network/api_requests.dart';
+import '../../../core/presentation/app_foreground.dart';
 import '../../playback/application/recommendation_playback_registry.dart';
 import '../../../core/presentation/workspace_activity.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../../../domain/video.dart';
 import '../../../domain/course_address.dart';
+import '../../../domain/responsive_layout_settings.dart';
+import '../../../shared/application/recommendation_filter_provider.dart';
 import '../../../shared/ui/responsive_card_grid.dart';
+import '../../../shared/ui/responsive_layout_scope.dart';
 import '../../../shared/ui/video_card.dart';
 import '../../../shared/ui/workspace_link.dart';
 import '../application/feed_controller.dart';
@@ -64,7 +68,7 @@ final class FeedVideoGrid extends ConsumerWidget {
             ModalRoute.isCurrentOf(context) != false
         ? ref.watch(recommendationReporterProvider)
         : null;
-    final active = reporter != null && ref.watch(_foregroundProvider);
+    final active = reporter != null && ref.watch(appForegroundProvider);
     final reporting = active ? reporter : null;
     final boundary = previousStartIndex;
     if (boundary == null || boundary < 0 || boundary >= items.length) {
@@ -91,24 +95,6 @@ final class FeedVideoGrid extends ConsumerWidget {
         _grid(boundary, items.length, reporting),
       ],
     );
-  }
-}
-
-final _foregroundProvider = NotifierProvider.autoDispose<_Foreground, bool>(
-  _Foreground.new,
-);
-
-final class _Foreground extends Notifier<bool> {
-  @override
-  bool build() {
-    final listener = AppLifecycleListener(
-      onStateChange: (value) {
-        state = value == AppLifecycleState.resumed;
-      },
-    );
-    ref.onDispose(listener.dispose);
-    final current = WidgetsBinding.instance.lifecycleState;
-    return current == null || current == AppLifecycleState.resumed;
   }
 }
 
@@ -177,7 +163,12 @@ final class _FeedVideoCardState extends ConsumerState<_FeedVideoCard> {
           .read(recommendationPlaybackRegistryProvider)
           .capture(attribution);
       return Uri.parse(route)
-          .replace(queryParameters: {'recommendation': routeId})
+          .replace(
+            queryParameters: {
+              ...Uri.parse(route).queryParameters,
+              'recommendation': routeId,
+            },
+          )
           .toString();
     }
 
@@ -187,7 +178,19 @@ final class _FeedVideoCardState extends ConsumerState<_FeedVideoCard> {
       );
       return;
     }
+    final opensStory =
+        target.story &&
+        (Theme.of(context).platform == TargetPlatform.android ||
+            Theme.of(context).platform == TargetPlatform.iOS) &&
+        ref.read(recommendationSettingsProvider).openStoryCardsInFeed;
     final route = switch (target.kind) {
+      RecommendationTargetKind.video when target.story => Uri(
+        path: opensStory ? '/story/${target.id}' : '/video/${target.id}',
+        queryParameters: {
+          if (opensStory) 'aid': ?target.storyAid,
+          'cid': ?widget.video.previewCid,
+        },
+      ).toString(),
       RecommendationTargetKind.video => '/video/${target.id}',
       RecommendationTargetKind.episode => '/pgc/episode/${target.id}',
       RecommendationTargetKind.season => '/pgc/season/${target.id}',
@@ -237,10 +240,15 @@ final class _FeedVideoCardState extends ConsumerState<_FeedVideoCard> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.recommended &&
-        widget.video.id.isValid &&
-        widget.video.publishedAt == null &&
-        WorkspaceActivity.isActive(context)) {
+    final videoRecommendation = widget.recommended && widget.video.id.isValid;
+    final standardCover =
+        videoRecommendation &&
+        CardCoverScope.ratioOf(context) == CardCoverRatio.standard;
+    final visibleRecommendation =
+        videoRecommendation && WorkspaceActivity.isActive(context);
+    if (visibleRecommendation &&
+        !standardCover &&
+        widget.video.publishedAt == null) {
       final date = ref
           .watch(recommendationPublicationTimeProvider(widget.video.id))
           .asData

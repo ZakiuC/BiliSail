@@ -215,7 +215,20 @@ class _PlayerInformationTabState extends State<PlayerInformationTab>
               ),
               ('声道数', diagnostics?.audioChannels?.toString() ?? '—'),
               ('均衡增益', _number(native?.audioGainDb, ' dB')),
+              if (native?.requestedAudioDriver case final driver?)
+                ('请求音频输出', driver.label),
               ('音频输出', native?.audioOutput ?? '—'),
+              if (native?.requestedOpenSlMode case final mode?) ...[
+                ('OpenSL ES 请求模式', mode.label),
+                (
+                  'OpenSL ES 实际模式',
+                  native?.actualOpenSlMode?.label ??
+                      (native?.audioOutput == null ||
+                              native?.audioOutput == 'opensles'
+                          ? '—'
+                          : '不适用'),
+                ),
+              ],
               if (native case PlayerPlaybackInformation(
                 audioDecoder: final decoder?,
               ))
@@ -225,7 +238,12 @@ class _PlayerInformationTabState extends State<PlayerInformationTab>
               if (native?.audioOutputFormat case final format?)
                 ('音频输出格式', format),
               if (native?.encodedAudioOutput == true)
-                ('音频传输', '压缩码流透传')
+                (
+                  '音频传输',
+                  native?.audioOutput == 'apple-joc'
+                      ? 'Apple 系统渲染 JOC'
+                      : '压缩码流透传',
+                )
               else
                 ('音频已解码', _optionalYes(diagnostics?.hasDecodedAudio)),
             ],

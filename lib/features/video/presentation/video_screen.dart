@@ -326,7 +326,7 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
             final wide =
                 width >=
                 ResponsiveLayoutScope.of(context).playbackSideBySideWidth;
-            final defaultShowInfo = !(wide && widget.autoCollapseSidebar);
+            final defaultShowInfo = !widget.autoCollapseSidebar;
             bool showInfo() => _infoVisibilityOverride.value ?? defaultShowInfo;
             void toggleInfo() => _infoVisibilityOverride.value = !showInfo();
             return PlaybackPageCommands(
@@ -607,13 +607,15 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
                     );
                     return PlaybackLayoutBuilder(
                       builder: (context, constraints, listening) =>
-                          PlaybackVideoDimensions(
-                            builder: (context, dimensions) =>
+                          PlaybackLayoutSnapshot(
+                            allowCollapse: !wide && !listening,
+                            builder: (context, dimensions, collapsedAction) =>
                                 ValueListenableBuilder<bool?>(
                                   valueListenable: _infoVisibilityOverride,
                                   builder: (context, override, _) {
                                     final visible = override ?? defaultShowInfo;
                                     return PlaybackPageLayout(
+                                      collapsedAction: collapsedAction,
                                       splitPage: PlaybackSplitPage.video,
                                       minimumInfoHeight: 480,
                                       summaryIdentity: (
@@ -799,7 +801,7 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
           if (actions != null) ...[
             if (below) const Divider(height: 12),
             measuring
-                ? const SizedBox(height: VideoActionsBar.height)
+                ? SizedBox(height: VideoActionsBar.heightFor(context))
                 : actions,
           ],
           if (!measuring)

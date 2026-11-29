@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import '../android_audio_output.dart';
+import '../playback_cache_limits.dart';
 import 'native_readiness.dart';
 import 'playback_backend.dart';
 import 'playback_startup.dart';
@@ -17,6 +19,9 @@ class SharedPlayerEngine
         PlayerEngine,
         VideoOutputSource,
         AudioGainControl,
+        PlaybackCacheControl,
+        AndroidAudioOutputControl,
+        PlaybackPresentationControl,
         PlayerInformationSource {
   SharedPlayerEngine({
     required this.createBackend,
@@ -54,6 +59,7 @@ class SharedPlayerEngine
   Future<void>? _releaseBarrier;
   Future<PlayerFailure>? _failing;
   PlaybackOperation? _openOperation, _playOperation, _seekOperation;
+  PlaybackOperation? _presentationOperation;
   PlaybackOperation? _nativeSeekOperation;
   int _generation = 0,
       _seekRevision = 0,
@@ -62,6 +68,7 @@ class SharedPlayerEngine
   bool _disposed = false, _opening = false;
   bool _waitingForPair = false, _backendBuffering = false;
   bool _requiresAudio = false, _requiresVideo = false, _audioConfirmed = false;
+  bool _presentationConfirmed = false;
   bool _live = false, _preview = false;
   bool _liveLoadAccepted = false;
   double _gainDb = 0;
@@ -174,6 +181,7 @@ class SharedPlayerEngine
     int generation,
     Future<void> Function(PlaybackBackend) work, {
     bool Function()? allowed,
+    String? nonFatalErrorMessage,
   }) {
     final source = _openOperation;
     final next = _controls.then((_) async {
@@ -194,6 +202,13 @@ class SharedPlayerEngine
         return;
       } on Object catch (error) {
         if (!_current(generation, backend)) return;
+        if (nonFatalErrorMessage != null) {
+          throw PlayerFailure(
+            PlayerFailureKind.nativePlayback,
+            nonFatalErrorMessage,
+            generation,
+          );
+        }
         if (_opening) rethrow;
         throw await _fail(
           error is PlayerFailure
@@ -227,6 +242,7 @@ class SharedPlayerEngine
     _openOperation?.cancel();
     _playOperation?.cancel();
     _seekOperation?.cancel();
+    _presentationOperation?.cancel();
     _seekRetirement = Future.value();
     _pendingSeek?.complete();
     _pendingSeek = null;
@@ -366,6 +382,7 @@ class SharedPlayerEngine
         _live = plan.live;
         _preview = source is DashVideoSource;
         _audioConfirmed = false;
+        _presentationConfirmed = false;
         await _subscription?.cancel();
         _subscription = null;
         final existing = _backend;
@@ -437,7 +454,8 @@ class SharedPlayerEngine
           await _control(generation, (b) => b.setRate(_snapshot.rate));
         }
         Future<void> confirmReady() async {
-          if (_snapshot.desiredPlaying &&
+          final preload = !plan.live && options.preload && !options.play;
+          if ((_snapshot.desiredPlaying || preload) &&
               _pendingSeek == null &&
               _requiresAudio &&
               !_audioConfirmed) {
@@ -453,8 +471,8 @@ class SharedPlayerEngine
               operation.check();
             }
           }
-          if (_requiresVideo) {
-            await operation.wait(backend.confirmPresentation(operation));
+          if (_requiresVideo && (!preload || _snapshot.desiredPlaying)) {
+            await _confirmPresentation(backend, operation);
           }
         }
 
@@ -698,18 +716,17 @@ class SharedPlayerEngine
         });
       case BackendEventKind.failure:
         // A matching network error can be followed immediately by END_FILE.
-        // The open has terminated, so there is no reader left to wait on.
-        final networkEnded =
-            _networkRetry != null &&
-            (_live || (_backendBuffering && backend.buffered?.inSeconds == 0));
-        unawaited(
-          _fail(
-            networkEnded &&
-                    event.failureKind == PlayerFailureKind.nativePlayback
-                ? PlayerFailureKind.networkOpen
-                : event.failureKind,
-          ),
-        );
+        // An active live reader can terminate with either EOF or a native
+        // error. Both must reach the same bounded live recovery decision.
+        var kind = event.failureKind;
+        if (kind == PlayerFailureKind.nativePlayback && _networkRetry != null) {
+          if (_live) {
+            kind = PlayerFailureKind.liveReadTerminated;
+          } else if (_backendBuffering && backend.buffered?.inSeconds == 0) {
+            kind = PlayerFailureKind.networkOpen;
+          }
+        }
+        unawaited(_fail(kind));
     }
   }
 
@@ -727,6 +744,7 @@ class SharedPlayerEngine
     final backend = _backend;
     final failure = PlayerFailure(kind, switch (kind) {
       PlayerFailureKind.unsupportedVideoColor => '当前播放后端无法正确显示此视频色彩',
+      PlayerFailureKind.audioOutput => '无法初始化音频输出，请检查系统声音输出设备后重试',
       PlayerFailureKind.videoInterrupted => '视频加载中断，已暂停播放',
       PlayerFailureKind.invalidSource => '无效的媒体源或播放参数',
       PlayerFailureKind.unsupportedHeaders => '不支持的媒体请求头',
@@ -739,6 +757,7 @@ class SharedPlayerEngine
     }
     _playOperation?.cancel();
     _seekOperation?.cancel();
+    _presentationOperation?.cancel();
     _cancelNetworkRetry();
     unawaited(() async {
       var released = false;
@@ -794,6 +813,32 @@ class SharedPlayerEngine
     allowed: () => _liveLoadAccepted && _snapshot.desiredPlaying,
   );
 
+  Future<void> _confirmPresentation(
+    PlaybackBackend backend,
+    PlaybackOperation operation,
+  ) async {
+    await operation.wait(backend.confirmPresentation(operation));
+    if (_current(operation.generation, backend)) _presentationConfirmed = true;
+  }
+
+  @override
+  Future<void> confirmPreparedPresentation(Duration timeout) async {
+    final backend = _backend;
+    if (_presentationConfirmed || !_requiresVideo || backend == null) return;
+    _presentationOperation?.cancel();
+    final operation = _presentationOperation = PlaybackOperation(
+      _generation,
+      timeout,
+    );
+    try {
+      await _confirmPresentation(backend, operation);
+    } finally {
+      if (identical(_presentationOperation, operation)) {
+        _presentationOperation = null;
+      }
+    }
+  }
+
   @override
   Future<void> play() {
     if (_disposed ||
@@ -830,16 +875,17 @@ class SharedPlayerEngine
           _control(generation, (b) => b.play(), allowed: allowed),
         );
       }
-      if (!_audioConfirmed) {
+      final confirmAudio = !_audioConfirmed;
+      if (confirmAudio || (_requiresVideo && !_presentationConfirmed)) {
         _waitingForPair = true;
         _publish(_snapshot.copyWith(phase: _phase()));
         // A paused open already applied the user settings.
         // A first play only needs the evidence deferred by a paused open.
-        if (_requiresAudio) {
+        if (_requiresAudio && confirmAudio) {
           await operation.wait(backend.confirmAudio(operation));
         }
         if (_requiresVideo) {
-          await operation.wait(backend.confirmPresentation(operation));
+          await _confirmPresentation(backend, operation);
         }
       }
       if (!_live) {
@@ -1033,6 +1079,35 @@ class SharedPlayerEngine
       }
       if (identical(operation, _seekOperation)) _seekOperation = null;
     }
+  }
+
+  @override
+  Future<void> setAndroidAudioOutput(AndroidAudioOutput output) => _control(
+    _generation,
+    (backend) async {
+      if (backend case final AndroidAudioOutputControl control) {
+        await control.setAndroidAudioOutput(output);
+      }
+    },
+    allowed: () => !_opening && !_terminal,
+    nonFatalErrorMessage: '当前播放的音频输出更新失败',
+  );
+
+  @override
+  Future<void> setCacheLimits(PlaybackCacheLimits limits) {
+    if (!isValidPlaybackCacheLimits(limits)) {
+      throw ArgumentError.value(limits, 'limits');
+    }
+    return _control(
+      _generation,
+      (backend) async {
+        if (backend case final PlaybackCacheControl control) {
+          await control.setCacheLimits(limits);
+        }
+      },
+      allowed: () => !_opening && !_terminal,
+      nonFatalErrorMessage: '当前播放的缓存大小更新失败',
+    );
   }
 
   @override

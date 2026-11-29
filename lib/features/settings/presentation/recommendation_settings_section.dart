@@ -9,10 +9,12 @@ final class RecommendationSettingsSection extends StatefulWidget {
   const RecommendationSettingsSection({
     super.key,
     required this.settings,
+    required this.defaultSettings,
     required this.save,
   });
 
   final RecommendationSettings settings;
+  final RecommendationSettings defaultSettings;
   final Future<void> Function(
     RecommendationSettings Function(RecommendationSettings) change,
   )
@@ -141,6 +143,32 @@ final class _RecommendationSettingsSectionState
               ),
           ],
         ),
+        const SizedBox(height: 12),
+        const Text('精选视频流来源'),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final source in FeaturedSource.values)
+              ChoiceChip(
+                label: Text(switch (source) {
+                  FeaturedSource.automatic => '跟随平台',
+                  FeaturedSource.desktop => '桌面端精选接口',
+                  FeaturedSource.mobile => '移动端 Story 接口',
+                }),
+                selected: s.featuredSource == source,
+                onSelected: (_) => _save(
+                  (current) => current.copyWith(featuredSource: source),
+                ),
+              ),
+          ],
+        ),
+        _toggle(
+          '首页 Story 卡进入上下滑模式',
+          '在 Android 和 iOS 上，关闭后点击首页 Story 卡会打开普通视频详情。',
+          s.openStoryCardsInFeed,
+          (current, value) => current.copyWith(openStoryCardsInFeed: value),
+        ),
         _toggle(
           '上报推荐卡片曝光和点击',
           '向哔哩哔哩发送首页推荐中实际看到和点击的卡片，用于推荐反馈。',
@@ -235,8 +263,7 @@ final class _RecommendationSettingsSectionState
         Align(
           alignment: Alignment.centerLeft,
           child: TextButton(
-            onPressed: () =>
-                _save((_) => const RecommendationSettings.defaults()),
+            onPressed: () => _save((_) => widget.defaultSettings),
             child: const Text('恢复推荐流默认设置'),
           ),
         ),

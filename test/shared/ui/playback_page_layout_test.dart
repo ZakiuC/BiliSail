@@ -207,6 +207,7 @@ void main() {
     VideoDimensions? dimensions = const VideoDimensions(1080, 1920),
     bool listening = false,
     bool showInfo = true,
+    double minimumInfoHeight = 0,
     Object contentKey = 'one',
     int items = 50,
     ScrollController? nested,
@@ -226,6 +227,7 @@ void main() {
             listening: listening,
             dimensions: dimensions,
             collapsedHeight: listening ? size.height / 2 : size.width * 9 / 16,
+            minimumInfoHeight: minimumInfoHeight,
             contentKey: contentKey,
             toggleInfo: () {},
             toggleTooltip: '信息',
@@ -402,6 +404,18 @@ void main() {
     expect(height(tester), closeTo(429, .01));
     await show(tester, size: const Size(700, 600));
     expect(height(tester), 700 * 9 / 16);
+  });
+
+  testWidgets('stacked player controls fit inside a short window', (
+    tester,
+  ) async {
+    await show(
+      tester,
+      size: const Size(844, 390),
+      dimensions: null,
+      minimumInfoHeight: 480,
+    );
+    expect(height(tester), 390);
   });
 
   testWidgets('square expansion respects available space and player modes', (

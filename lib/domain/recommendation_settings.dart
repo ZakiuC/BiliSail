@@ -2,11 +2,15 @@ import 'video.dart';
 import 'recommendation_source.dart';
 export 'recommendation_source.dart';
 
+enum FeaturedSource { automatic, desktop, mobile }
+
 enum RecommendationSurface { recommended, discovery, related }
 
 final class RecommendationSettings {
   RecommendationSettings({
     this.source = RecommendationSource.web,
+    this.featuredSource = FeaturedSource.automatic,
+    this.openStoryCardsInFeed = _defaultOpenStoryCardsInFeed,
     this.reportInteractions = _defaultReportInteractions,
     this.keepPrevious = false,
     this.showPreviousMarker = true,
@@ -33,19 +37,22 @@ final class RecommendationSettings {
        titleKeywords = _keywords(titleKeywords),
        categoryKeywords = _keywords(categoryKeywords);
 
-  const RecommendationSettings.defaults()
-    : source = RecommendationSource.web,
-      reportInteractions = _defaultReportInteractions,
-      keepPrevious = false,
-      showPreviousMarker = true,
-      minimumLikeRatio = 0,
-      minimumDurationSeconds = 0,
-      minimumPlayCount = 0,
-      titleKeywords = const [],
-      categoryKeywords = const [],
-      exemptFollowed = true,
-      filterRelated = true;
+  const RecommendationSettings.defaults({
+    this.source = RecommendationSource.web,
+    this.featuredSource = FeaturedSource.automatic,
+  }) : openStoryCardsInFeed = _defaultOpenStoryCardsInFeed,
+       reportInteractions = _defaultReportInteractions,
+       keepPrevious = false,
+       showPreviousMarker = true,
+       minimumLikeRatio = 0,
+       minimumDurationSeconds = 0,
+       minimumPlayCount = 0,
+       titleKeywords = const [],
+       categoryKeywords = const [],
+       exemptFollowed = true,
+       filterRelated = true;
 
+  static const _defaultOpenStoryCardsInFeed = true;
   static const _defaultReportInteractions = true;
   static const likeRatios = [0, 1, 2, 3, 4];
   static const durations = [0, 30, 60, 90, 120];
@@ -56,9 +63,10 @@ final class RecommendationSettings {
   static const maximumDurationSeconds = 604800;
   static const maximumPlayCount = 2147483647;
 
-  final bool reportInteractions;
+  final bool openStoryCardsInFeed, reportInteractions;
   final bool keepPrevious, showPreviousMarker, exemptFollowed, filterRelated;
   final RecommendationSource source;
+  final FeaturedSource featuredSource;
   final int minimumLikeRatio, minimumDurationSeconds, minimumPlayCount;
   final List<String> titleKeywords, categoryKeywords;
 
@@ -85,9 +93,12 @@ final class RecommendationSettings {
         .toSet(),
   );
 
-  factory RecommendationSettings.fromJson(Object? value) {
+  factory RecommendationSettings.fromJson(
+    Object? value, {
+    RecommendationSource defaultSource = RecommendationSource.web,
+  }) {
     if (value is! Map<String, Object?>) {
-      return const RecommendationSettings.defaults();
+      return RecommendationSettings.defaults(source: defaultSource);
     }
     bool flag(String key, bool fallback) =>
         value[key] is bool ? value[key] as bool : fallback;
@@ -103,7 +114,16 @@ final class RecommendationSettings {
           RecommendationSource.values
               .where((item) => item.name == value['source'])
               .firstOrNull ??
-          RecommendationSource.web,
+          defaultSource,
+      featuredSource:
+          FeaturedSource.values
+              .where((s) => s.name == value['featuredSource'])
+              .firstOrNull ??
+          FeaturedSource.automatic,
+      openStoryCardsInFeed: flag(
+        'openStoryCardsInFeed',
+        _defaultOpenStoryCardsInFeed,
+      ),
       reportInteractions: flag(
         'reportInteractions',
         _defaultReportInteractions,
@@ -122,6 +142,8 @@ final class RecommendationSettings {
 
   Map<String, Object?> toJson() => {
     'source': source.name,
+    'featuredSource': featuredSource.name,
+    'openStoryCardsInFeed': openStoryCardsInFeed,
     'reportInteractions': reportInteractions,
     'keepPrevious': keepPrevious,
     'showPreviousMarker': showPreviousMarker,
@@ -136,6 +158,8 @@ final class RecommendationSettings {
 
   RecommendationSettings copyWith({
     RecommendationSource? source,
+    FeaturedSource? featuredSource,
+    bool? openStoryCardsInFeed,
     bool? reportInteractions,
     bool? keepPrevious,
     bool? showPreviousMarker,
@@ -148,6 +172,8 @@ final class RecommendationSettings {
     bool? filterRelated,
   }) => RecommendationSettings(
     source: source ?? this.source,
+    featuredSource: featuredSource ?? this.featuredSource,
+    openStoryCardsInFeed: openStoryCardsInFeed ?? this.openStoryCardsInFeed,
     reportInteractions: reportInteractions ?? this.reportInteractions,
     keepPrevious: keepPrevious ?? this.keepPrevious,
     showPreviousMarker: showPreviousMarker ?? this.showPreviousMarker,

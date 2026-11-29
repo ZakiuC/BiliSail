@@ -1,7 +1,3 @@
-import '../../../shared/ui/playback_split_layout.dart';
-import '../../../shared/ui/bili_icons.dart';
-import '../../../shared/ui/bili_coin_icon.dart';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -17,6 +13,7 @@ import '../../../core/platform/external_links.dart';
 import '../../../domain/app_failure.dart';
 import '../../../domain/video.dart';
 import '../../../shared/ui/app_notice.dart';
+import '../../../shared/ui/interaction_icon.dart';
 import '../../../shared/ui/video_card.dart';
 import '../application/video_actions_controller.dart';
 import '../domain/video_actions_repository.dart';
@@ -319,10 +316,20 @@ class VideoActionsBar extends StatelessWidget {
     super.key,
     this.menuOnly = false,
     this.onReload,
+    this.onOpenStory,
+    this.menuIconColor,
     this.onDownload,
   });
-  static const height = 36.0;
+  static const _captionStyle = TextStyle(fontSize: 12, height: 1.15);
+
+  static double heightFor(BuildContext context) =>
+      (32 + MediaQuery.textScalerOf(context).scale(12) * 1.15).clamp(
+        48,
+        double.infinity,
+      );
   final bool menuOnly;
+  final Color? menuIconColor;
+  final VoidCallback? onOpenStory;
   final VoidCallback? onReload;
   final VoidCallback? onDownload;
 
@@ -338,7 +345,9 @@ class VideoActionsBar extends StatelessWidget {
     if (menuOnly) {
       return PopupMenuButton<String>(
         tooltip: '更多',
+        iconColor: menuIconColor,
         onSelected: (value) {
+          if (value == 'story') onOpenStory?.call();
           if (value == 'download') onDownload?.call();
           if (value == 'watchLater') {
             owner._run((c) => c.watchLater());
@@ -349,6 +358,8 @@ class VideoActionsBar extends StatelessWidget {
           }
         },
         itemBuilder: (_) => [
+          if (onOpenStory != null)
+            const PopupMenuItem(value: 'story', child: Text('上下滑观看')),
           if (onDownload != null)
             const PopupMenuItem(value: 'download', child: Text('下载视频')),
           PopupMenuItem(
@@ -360,97 +371,110 @@ class VideoActionsBar extends StatelessWidget {
         ],
       );
     }
-    final below = PlaybackSplitLayout.infoBelowOf(context);
     Widget action(
       Widget icon,
       String label,
+      String caption,
       VoidCallback? onTap, {
       bool selected = false,
-      String? caption,
     }) {
-      final color = selected
-          ? Theme.of(context).colorScheme.primary
-          : Theme.of(context).colorScheme.onSurfaceVariant;
-      if (below) {
-        return Tooltip(
-          message: label,
-          child: TextButton.icon(
-            onPressed: onTap,
-            icon: icon,
-            label: Text(caption ?? label),
-            style: TextButton.styleFrom(
-              foregroundColor: color,
-              iconSize: 18,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-            ),
+      final colors = Theme.of(context).colorScheme;
+      return Tooltip(
+        message: label,
+        child: TextButton(
+          onPressed: onTap,
+          style: TextButton.styleFrom(
+            foregroundColor: selected
+                ? colors.primary
+                : colors.onSurfaceVariant,
+            iconSize: 22,
+            minimumSize: const Size(48, 48),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
-        );
-      }
-      return IconButton(
-        tooltip: label,
-        onPressed: onTap,
-        color: color,
-        iconSize: 22,
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        icon: icon,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              icon,
+              const SizedBox(height: 2),
+              Text(caption, style: _captionStyle, maxLines: 1, softWrap: false),
+            ],
+          ),
+        ),
       );
     }
 
+    final detail = view.detail;
+    final selectionKey = ValueKey((detail.summary.id, state.loaded));
+    final likes = compactCount(detail.likeCount ?? detail.summary.likeCount);
+    final coins = compactCount(detail.coinCount);
+    final favorites = compactCount(detail.favoriteCount);
     return SizedBox(
-      height: height,
+      height: heightFor(context),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         child: Row(
           children: [
             action(
-              Icon(
-                state.interaction.liked
-                    ? Icons.thumb_up_alt
-                    : Icons.thumb_up_alt_outlined,
+              InteractionIcon(
+                InteractionGlyph.like,
+                key: selectionKey,
+                selected: state.interaction.liked,
               ),
-              state.interaction.liked
-                  ? '已点赞'
-                  : '点赞 ${compactCount(view.detail.likeCount)}',
+              state.interaction.liked ? '已点赞' : '点赞 $likes',
+              likes,
               enabled('like', needsState: true)
                   ? () => owner._invoke(ShortcutAction.likeVideo)
                   : null,
-              caption: '点赞',
               selected: state.interaction.liked,
             ),
             action(
-              BiliCoinIcon(filled: state.interaction.coins > 0),
+              InteractionIcon(
+                InteractionGlyph.coin,
+                key: selectionKey,
+                selected: state.interaction.coins > 0,
+              ),
               state.interaction.coins > 0
                   ? '已投 ${state.interaction.coins} 枚'
-                  : '投币 ${compactCount(view.detail.coinCount)}',
+                  : '投币 $coins',
+              coins,
               enabled('coin', needsState: true)
                   ? () => owner._invoke(ShortcutAction.coinVideo)
                   : null,
-              caption: '投币',
               selected: state.interaction.coins > 0,
             ),
             action(
-              Icon(
-                state.interaction.favorited
-                    ? BiliIcons.favoriteFilled
-                    : BiliIcons.favorite,
+              InteractionIcon(
+                InteractionGlyph.favorite,
+                key: selectionKey,
+                selected: state.interaction.favorited,
               ),
-              state.interaction.favorited
-                  ? '已收藏'
-                  : '收藏 ${compactCount(view.detail.favoriteCount)}',
+              state.interaction.favorited ? '已收藏' : '收藏 $favorites',
+              favorites,
               enabled('favorite')
                   ? () => owner._invoke(ShortcutAction.favoriteVideo)
                   : null,
-              caption: '收藏',
               selected: state.interaction.favorited,
             ),
             action(
-              const Icon(BiliIcons.share),
+              const InteractionIcon(InteractionGlyph.share),
               '分享',
+              compactCount(detail.shareCount),
               () => owner._invoke(ShortcutAction.shareVideo),
             ),
-            action(const Icon(Icons.open_in_new), '官方页面', owner._openOfficial),
+            action(
+              const InteractionIcon(InteractionGlyph.external),
+              '官方页面',
+              '官网',
+              owner._openOfficial,
+            ),
             if (onDownload != null)
-              action(const Icon(Icons.download_outlined), '下载视频', onDownload),
+              action(
+                const InteractionIcon(InteractionGlyph.download),
+                '下载视频',
+                '下载',
+                onDownload,
+              ),
             if (state.message case final String message when !state.busy)
               Tooltip(
                 message: message,
@@ -464,6 +488,180 @@ class VideoActionsBar extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class FeaturedVideoActions extends StatelessWidget {
+  const FeaturedVideoActions({
+    super.key,
+    required this.onShowComments,
+    required this.horizontal,
+  });
+
+  final VoidCallback onShowComments;
+  final bool horizontal;
+
+  static const width = 56.0;
+  static const _horizontalButtonWidth = 48.0;
+  static const _countedActions = 5;
+  static const horizontalWidth = _horizontalButtonWidth * (_countedActions + 1);
+  static const _menuHeight = 44.0;
+
+  static double verticalHeight(BuildContext context) =>
+      actionHeight(context) * _countedActions + _menuHeight;
+
+  static double actionHeight(BuildContext context) =>
+      (34 + MediaQuery.textScalerOf(context).scale(11)).clamp(
+        48,
+        double.infinity,
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final view = context
+        .dependOnInheritedWidgetOfExactType<_VideoActionsView>();
+    if (view == null) return const SizedBox.shrink();
+    final interaction = view.state.interaction;
+    final detail = view.detail;
+    final selectionKey = ValueKey((detail.summary.id, view.state.loaded));
+    final owner = view.owner;
+    final height = actionHeight(context);
+    final buttonWidth = horizontal ? _horizontalButtonWidth : width;
+
+    VoidCallback? onAction(
+      ShortcutAction action,
+      String name, {
+      bool needsState = false,
+    }) => owner._enabled(view.state, name, needsState: needsState)
+        ? () => owner._invoke(action)
+        : null;
+
+    Widget action({
+      required Widget icon,
+      required String label,
+      required int? count,
+      required VoidCallback? onPressed,
+      bool selected = false,
+    }) => SizedBox(
+      width: buttonWidth,
+      height: height,
+      child: Semantics(
+        label: label,
+        selected: selected ? true : null,
+        child: Tooltip(
+          message: label,
+          excludeFromSemantics: true,
+          child: TextButton(
+            onPressed: onPressed,
+            style: TextButton.styleFrom(
+              foregroundColor: selected
+                  ? const Color(0xffff81a9)
+                  : Colors.white,
+              disabledForegroundColor: Colors.white60,
+              padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 4),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconTheme.merge(
+                  data: const IconThemeData(size: 24),
+                  child: icon,
+                ),
+                const SizedBox(height: 2),
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      compactCount(count),
+                      style: const TextStyle(fontSize: 11, height: 1),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final buttons = Flex(
+      direction: horizontal ? Axis.horizontal : Axis.vertical,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        action(
+          icon: InteractionIcon(
+            InteractionGlyph.like,
+            key: selectionKey,
+            selected: interaction.liked,
+          ),
+          label: interaction.liked ? '已点赞' : '点赞',
+          count: detail.likeCount ?? detail.summary.likeCount,
+          onPressed: onAction(
+            ShortcutAction.likeVideo,
+            'like',
+            needsState: true,
+          ),
+          selected: interaction.liked,
+        ),
+        action(
+          icon: InteractionIcon(
+            InteractionGlyph.coin,
+            key: selectionKey,
+            selected: interaction.coins > 0,
+          ),
+          label: interaction.coins > 0 ? '已投 ${interaction.coins} 枚' : '投币',
+          count: detail.coinCount,
+          onPressed: onAction(
+            ShortcutAction.coinVideo,
+            'coin',
+            needsState: true,
+          ),
+          selected: interaction.coins > 0,
+        ),
+        action(
+          icon: InteractionIcon(
+            InteractionGlyph.favorite,
+            key: selectionKey,
+            selected: interaction.favorited,
+          ),
+          label: interaction.favorited ? '已收藏' : '收藏',
+          count: detail.favoriteCount,
+          onPressed: onAction(ShortcutAction.favoriteVideo, 'favorite'),
+          selected: interaction.favorited,
+        ),
+        action(
+          icon: const InteractionIcon(InteractionGlyph.comment),
+          label: '评论',
+          count: detail.replyCount,
+          onPressed: onShowComments,
+        ),
+        action(
+          icon: const InteractionIcon(InteractionGlyph.share),
+          label: '分享',
+          count: detail.shareCount,
+          onPressed: () => owner._invoke(ShortcutAction.shareVideo),
+        ),
+        SizedBox(
+          width: buttonWidth,
+          height: horizontal ? height : _menuHeight,
+          child: const VideoActionsBar(
+            menuOnly: true,
+            menuIconColor: Colors.white,
+          ),
+        ),
+      ],
+    );
+    return Material(
+      color: Colors.black54,
+      borderRadius: BorderRadius.circular(18),
+      child: horizontal
+          ? SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: buttons,
+            )
+          : buttons,
     );
   }
 }

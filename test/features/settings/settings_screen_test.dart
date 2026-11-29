@@ -10,12 +10,195 @@ import 'package:bilisail/features/settings/domain/settings_repository.dart';
 import 'package:bilisail/features/settings/domain/shortcut_settings.dart';
 import 'package:bilisail/features/settings/presentation/settings_screen.dart';
 import 'package:bilisail/shared/ui/app_notice.dart';
+import 'package:bilisail/shared/ui/android_audio_output_settings.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets(
+    'Android player settings persist the chosen driver and OpenSL mode',
+    (tester) async {
+      final repository = _SettingsRepository();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [settingsRepositoryProvider.overrideWithValue(repository)],
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showPlayerSettings(context),
+                child: const Text('配置'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('配置'));
+      await tester.pumpAndSettle();
+      final driver = find.byType(DropdownButton<AndroidAudioDriver>);
+      final mode = find.byType(DropdownButton<OpenSlPerformanceMode>);
+      final scroll = find
+          .descendant(
+            of: find.byType(ListView).first,
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(mode, 220, scrollable: scroll);
+      expect(
+        tester.widget<DropdownButton<AndroidAudioDriver>>(driver).value,
+        AndroidAudioDriver.auto,
+      );
+      expect(
+        tester.widget<DropdownButton<OpenSlPerformanceMode>>(mode).value,
+        OpenSlPerformanceMode.latency,
+      );
+      Future<void> pick(Finder widget, String label) async {
+        await tester.ensureVisible(widget);
+        await tester.pumpAndSettle();
+        await tester.tap(widget);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label).last);
+        await tester.pumpAndSettle();
+      }
+
+      await pick(mode, 'NONE');
+      await pick(driver, 'AudioTrack');
+      expect(
+        tester.widget<DropdownButton<OpenSlPerformanceMode>>(mode).onChanged,
+        isNull,
+      );
+      expect(repository.settings.androidAudioOutput, (
+        driver: AndroidAudioDriver.audiotrack,
+        mode: OpenSlPerformanceMode.none,
+      ));
+      await pick(driver, 'OpenSL ES');
+      expect(
+        tester.widget<DropdownButton<OpenSlPerformanceMode>>(mode).value,
+        OpenSlPerformanceMode.none,
+      );
+      expect(
+        tester.widget<DropdownButton<OpenSlPerformanceMode>>(mode).onChanged,
+        isNotNull,
+      );
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
+    'Android audio choices align with neighbouring playback settings on narrow screens',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(393, 800);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final repository = _SettingsRepository();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [settingsRepositoryProvider.overrideWithValue(repository)],
+          child: const MaterialApp(
+            home: Scaffold(
+              body: SettingsScreen(category: SettingsCategory.playback),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final scroll = find
+          .descendant(
+            of: find.byType(ListView).first,
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.text('音频输出'),
+        250,
+        scrollable: scroll,
+      );
+      final left = tester.getTopLeft(find.text('播放缓存大小')).dx;
+      for (final label in [
+        '卡片悬停播放',
+        '音频输出',
+        'OpenSL ES 性能模式',
+        defaultAndroidAudioOutput.driverHint,
+        defaultAndroidAudioOutput.modeHint,
+      ]) {
+        expect(tester.getTopLeft(find.text(label)).dx, left, reason: label);
+      }
+      Finder chip(String label) => find.widgetWithText(ChoiceChip, label);
+      final none = chip('NONE');
+      await tester.ensureVisible(none);
+      await tester.pumpAndSettle();
+      await tester.tap(none);
+      await tester.pumpAndSettle();
+      expect(tester.widget<ChoiceChip>(none).selected, isTrue);
+      final track = chip('AudioTrack');
+      await tester.ensureVisible(track);
+      await tester.pumpAndSettle();
+      await tester.tap(track);
+      await tester.pumpAndSettle();
+      expect(tester.widget<ChoiceChip>(none).onSelected, isNull);
+      expect(repository.settings.androidAudioOutput, (
+        driver: AndroidAudioDriver.audiotrack,
+        mode: OpenSlPerformanceMode.none,
+      ));
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets('playback cache validates and saves three independent sizes', (
+    tester,
+  ) async {
+    final repository = _SettingsRepository();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [settingsRepositoryProvider.overrideWithValue(repository)],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: SettingsScreen(category: SettingsCategory.playback),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final tile = find.widgetWithText(ListTile, '播放缓存大小');
+    await tester.scrollUntilVisible(
+      tile,
+      100,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView).first,
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.ensureVisible(tile);
+    await tester.pumpAndSettle();
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextFormField);
+    final save = find.widgetWithText(FilledButton, '保存');
+    expect(fields, findsNWidgets(3));
+    await tester.enterText(fields.at(0), '0');
+    await tester.enterText(fields.at(1), '0');
+    await tester.enterText(fields.at(2), '24');
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(find.text('请输入 1～128 的整数'), findsOneWidget);
+    expect(repository.settings.playbackCache, AppSettings.defaultPlaybackCache);
+
+    await tester.enterText(fields.at(0), '32');
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(repository.settings.playbackCache, (
+      videoForwardMiB: 32,
+      videoBackwardMiB: 0,
+      liveForwardMiB: 24,
+    ));
+    expect(find.text('点播前向 32 MiB · 后向 0 MiB\n直播前向 24 MiB'), findsOneWidget);
+  });
+
   for (final inPlayer in [false, true]) {
     testWidgets(
       'official PGC auto skip persists from settings entry: $inPlayer',
@@ -281,6 +464,18 @@ void main() {
         await tester.pumpAndSettle();
         expect(repository.settings.defaultPlaybackRate, 1.75);
         final remove = findMaterialTooltip('删除 1.75x');
+        if (player) {
+          await tester.scrollUntilVisible(
+            remove,
+            -200,
+            scrollable: find
+                .descendant(
+                  of: find.byType(ListView).first,
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          );
+        }
         await tester.ensureVisible(remove);
         await tester.pumpAndSettle();
         await tester.tap(remove);
@@ -320,6 +515,7 @@ void main() {
         final dropdown = find.byType(DropdownButton<PlaybackMode>);
         await tester.ensureVisible(dropdown);
         await tester.pumpAndSettle();
+        expect(find.text('精选页始终单集循环。'), findsOneWidget);
         await tester.tap(dropdown);
         await tester.pumpAndSettle();
         await tester.tap(find.text('列表循环').last);
@@ -1327,6 +1523,7 @@ void main() {
     );
     await tester.ensureVisible(toggle);
     await tester.pumpAndSettle();
+    expect(find.textContaining('精选页始终单集循环'), findsOneWidget);
     for (final mode in PlaybackMode.values) {
       await tester.tap(toggle);
       await tester.pumpAndSettle();
@@ -1456,6 +1653,51 @@ void main() {
     }
     expect(tester.takeException(), isNull);
   });
+  testWidgets('appearance saves independent card cover ratios', (tester) async {
+    final repository = _SettingsRepository();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [settingsRepositoryProvider.overrideWithValue(repository)],
+        child: const MaterialApp(home: Scaffold(body: SettingsScreen())),
+      ),
+    );
+    await tester.pumpAndSettle();
+    const labels = {
+      CardCoverGroup.home: '首页卡片封面比例',
+      CardCoverGroup.videoDynamic: '动态卡片封面比例',
+      CardCoverGroup.mine: '我的卡片封面比例',
+    };
+    Finder choice(CardCoverGroup group, String label) => find.descendant(
+      of: find
+          .ancestor(
+            of: find.text(labels[group]!),
+            matching: find.byType(Column),
+          )
+          .first,
+      matching: find.widgetWithText(ChoiceChip, label),
+    );
+    for (final group in labels.keys) {
+      expect(tester.widget<ChoiceChip>(choice(group, '16:9')).selected, isTrue);
+      for (final (label, ratio) in [
+        ('4:3', CardCoverRatio.standard),
+        ('16:9', CardCoverRatio.widescreen),
+      ]) {
+        final chip = choice(group, label);
+        await tester.ensureVisible(chip);
+        await tester.pumpAndSettle();
+        await tester.tap(chip);
+        await tester.pumpAndSettle();
+        for (final page in labels.keys) {
+          expect(
+            repository.settings.responsiveLayout.cardCoverRatioFor(page),
+            page == group ? ratio : CardCoverRatio.widescreen,
+          );
+        }
+        expect(tester.widget<ChoiceChip>(chip).selected, isTrue);
+      }
+    }
+  });
+
   testWidgets('appearance sets each playback page split style independently', (
     tester,
   ) async {
@@ -1863,9 +2105,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester
-            .widget<ChoiceChip>(
-              find.widgetWithText(ChoiceChip, 'HarmonyOS Sans'),
-            )
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '抖音美好体'))
             .selected,
         isTrue,
       );
@@ -1875,21 +2115,18 @@ void main() {
       await tester.tap(find.widgetWithText(ChoiceChip, '系统默认'));
       await tester.pumpAndSettle();
       expect(repository.settings.font, AppFontPreference.system);
-      expect(
-        BiliTheme.light().textTheme.bodyMedium?.fontFamily,
-        'HarmonyOS Sans',
-      );
-      expect(
-        BiliTheme.dark().textTheme.bodyMedium?.fontFamily,
-        'HarmonyOS Sans',
-      );
+      expect(BiliTheme.light().textTheme.bodyMedium?.fontFamily, 'Douyin Sans');
+      expect(BiliTheme.dark().textTheme.bodyMedium?.fontFamily, 'Douyin Sans');
       expect(
         BiliTheme.light(font: repository.settings.font)
             .textTheme
             .bodyMedium
             ?.fontFamily,
-        isNot('HarmonyOS Sans'),
+        isNot('Douyin Sans'),
       );
+      await tester.tap(find.widgetWithText(ChoiceChip, '抖音美好体'));
+      await tester.pumpAndSettle();
+      expect(repository.settings.font, AppFontPreference.douyinSans);
     },
   );
   testWidgets('default playback speed uses fixed choices including 3.0x', (

@@ -10,6 +10,7 @@ class PlayerSwipeControls extends StatefulWidget {
   const PlayerSwipeControls({
     super.key,
     required this.enabled,
+    this.yieldVerticalDrag = false,
     required this.sourceGeneration,
     required this.volume,
     required this.setVolume,
@@ -20,6 +21,8 @@ class PlayerSwipeControls extends StatefulWidget {
     this.reverseFullScreenGesture = false,
   });
 
+  /// The enclosing pager owns vertical touch drags across the whole picture.
+  final bool yieldVerticalDrag;
   final bool enabled;
   final int sourceGeneration;
   final double volume;
@@ -55,7 +58,9 @@ class _PlayerSwipeControlsState extends State<PlayerSwipeControls>
   Timer? _feedbackTimer;
 
   bool get _enabled =>
-      (widget.enabled || widget.onFullScreen != null) && _foreground;
+      !widget.yieldVerticalDrag &&
+      (widget.enabled || widget.onFullScreen != null) &&
+      _foreground;
 
   @override
   void initState() {
@@ -76,11 +81,15 @@ class _PlayerSwipeControlsState extends State<PlayerSwipeControls>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.sourceGeneration != widget.sourceGeneration ||
         oldWidget.enabled != widget.enabled ||
+        oldWidget.yieldVerticalDrag != widget.yieldVerticalDrag ||
         oldWidget.fullScreen != widget.fullScreen ||
         oldWidget.reverseFullScreenGesture != widget.reverseFullScreenGesture ||
         (oldWidget.onFullScreen == null) != (widget.onFullScreen == null)) {
       _cancel();
-      if (!widget.enabled) _resetBrightness();
+      if (!widget.enabled ||
+          (!oldWidget.yieldVerticalDrag && widget.yieldVerticalDrag)) {
+        _resetBrightness();
+      }
     }
   }
 

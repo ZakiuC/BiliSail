@@ -1,3 +1,7 @@
+import 'package:bili_player/android_audio_output.dart';
+export 'package:bili_player/android_audio_output.dart';
+import 'package:bili_player/playback_cache_limits.dart';
+
 import '../../../domain/playback_rates.dart';
 import '../../../domain/app_orientation.dart';
 export '../../../domain/app_orientation.dart';
@@ -37,7 +41,7 @@ enum DynamicPageTab { dynamic, videoDynamic }
 
 enum PlayerControlsMode { click, dynamic }
 
-enum AppFontPreference { harmonyOsSans, system, installed }
+enum AppFontPreference { douyinSans, harmonyOsSans, system, installed }
 
 enum InterfaceScalePreference {
   automatic(null),
@@ -63,6 +67,7 @@ enum DanmakuFontPreference { system, harmonyOsSans, installed }
 
 extension AppFontFamily on AppFontPreference {
   String? resolveFamily(String installedFamily) => switch (this) {
+    AppFontPreference.douyinSans => 'Douyin Sans',
     AppFontPreference.harmonyOsSans => 'HarmonyOS Sans',
     AppFontPreference.system => null,
     AppFontPreference.installed =>
@@ -87,7 +92,21 @@ enum PlaybackBackendPreference { mediaKit }
 
 enum AndroidVideoOutputPreference { renderedTexture, directTexture }
 
+typedef PlaybackCacheSettings = ({
+  int videoForwardMiB,
+  int videoBackwardMiB,
+  int liveForwardMiB,
+});
+
 final class AppSettings {
+  static const defaultFont = AppFontPreference.douyinSans;
+
+  static const defaultPlaybackCache = (
+    videoForwardMiB: defaultForwardCacheMiB,
+    videoBackwardMiB: defaultVodBackwardCacheMiB,
+    liveForwardMiB: defaultForwardCacheMiB,
+  );
+
   AppSettings({
     this.recommendations = const RecommendationSettings.defaults(),
     this.shortcuts = const ShortcutSettings.defaults(),
@@ -105,7 +124,7 @@ final class AppSettings {
     this.responsiveLayout = const ResponsiveLayoutSettings.defaults(),
     this.defaultDynamicTab = DynamicPageTab.dynamic,
     this.allowConcurrentPlayback = false,
-    this.font = AppFontPreference.harmonyOsSans,
+    this.font = defaultFont,
     this.interfaceScale = InterfaceScalePreference.automatic,
     this.systemFontFamily = '',
     this.cacheImages = true,
@@ -156,6 +175,8 @@ final class AppSettings {
     this.videoDecoding = VideoDecodingPreference.automatic,
     this.playbackBackend = PlaybackBackendPreference.mediaKit,
     this.androidVideoOutput = AndroidVideoOutputPreference.renderedTexture,
+    this.androidAudioOutput = defaultAndroidAudioOutput,
+    this.playbackCache = defaultPlaybackCache,
     this.defaultPlaybackRate = 1.0,
     List<double> playbackRates = PlaybackRates.values,
     this.rememberPlaybackRate = true,
@@ -225,7 +246,7 @@ final class AppSettings {
     this.playerShrinkVideo = true,
   }) : theme = AppThemePreference.system,
        appIcon = AppIconPreference.bilisail,
-       font = AppFontPreference.harmonyOsSans,
+       font = defaultFont,
        interfaceScale = InterfaceScalePreference.automatic,
        systemFontFamily = '',
        cacheImages = true,
@@ -267,6 +288,8 @@ final class AppSettings {
        videoDecoding = VideoDecodingPreference.automatic,
        playbackBackend = PlaybackBackendPreference.mediaKit,
        androidVideoOutput = AndroidVideoOutputPreference.renderedTexture,
+       androidAudioOutput = defaultAndroidAudioOutput,
+       playbackCache = defaultPlaybackCache,
        defaultPlaybackRate = 1.0,
        playbackRates = PlaybackRates.values,
        rememberPlaybackRate = true,
@@ -383,6 +406,16 @@ final class AppSettings {
   final PlaybackBackendPreference playbackBackend;
 
   final AndroidVideoOutputPreference androidVideoOutput;
+  final AndroidAudioOutput androidAudioOutput;
+  final PlaybackCacheSettings playbackCache;
+
+  PlaybackCacheLimits playbackCacheLimits({required bool live}) => live
+      ? (forwardMiB: playbackCache.liveForwardMiB, backwardMiB: 0)
+      : (
+          forwardMiB: playbackCache.videoForwardMiB,
+          backwardMiB: playbackCache.videoBackwardMiB,
+        );
+
   final double defaultPlaybackRate;
   final List<double> playbackRates;
   final bool rememberPlaybackRate;
@@ -497,6 +530,8 @@ final class AppSettings {
     VideoDecodingPreference? videoDecoding,
     PlaybackBackendPreference? playbackBackend,
     AndroidVideoOutputPreference? androidVideoOutput,
+    AndroidAudioOutput? androidAudioOutput,
+    PlaybackCacheSettings? playbackCache,
     double? defaultPlaybackRate,
     List<double>? playbackRates,
     bool? rememberPlaybackRate,
@@ -621,6 +656,8 @@ final class AppSettings {
     videoDecoding: videoDecoding ?? this.videoDecoding,
     playbackBackend: playbackBackend ?? this.playbackBackend,
     androidVideoOutput: androidVideoOutput ?? this.androidVideoOutput,
+    androidAudioOutput: androidAudioOutput ?? this.androidAudioOutput,
+    playbackCache: playbackCache ?? this.playbackCache,
     defaultPlaybackRate: defaultPlaybackRate ?? this.defaultPlaybackRate,
     playbackRates: playbackRates ?? this.playbackRates,
     rememberPlaybackRate: rememberPlaybackRate ?? this.rememberPlaybackRate,
@@ -715,7 +752,26 @@ final class AppSettings {
 
     double bounded(double value, double min, double max, double fallback) =>
         value.isFinite ? value.clamp(min, max) : fallback;
+    int cacheMiB(int value, int min, int fallback) =>
+        value >= min && value <= maximumPlaybackCacheMiB ? value : fallback;
     return copyWith(
+      playbackCache: (
+        videoForwardMiB: cacheMiB(
+          playbackCache.videoForwardMiB,
+          1,
+          defaultPlaybackCache.videoForwardMiB,
+        ),
+        videoBackwardMiB: cacheMiB(
+          playbackCache.videoBackwardMiB,
+          0,
+          defaultPlaybackCache.videoBackwardMiB,
+        ),
+        liveForwardMiB: cacheMiB(
+          playbackCache.liveForwardMiB,
+          1,
+          defaultPlaybackCache.liveForwardMiB,
+        ),
+      ),
       wheelDampingRatio: bounded(wheelDampingRatio, .5, 2, 1.3),
       wheelScrollDistanceMultiplier: bounded(
         wheelScrollDistanceMultiplier,

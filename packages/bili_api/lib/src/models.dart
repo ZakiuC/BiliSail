@@ -101,6 +101,7 @@ final class ApiVideoSummary {
     required this.coverUrl,
     required this.ownerName,
     required this.duration,
+    this.cover43Url,
     this.playCount,
     this.likeCount,
     this.categoryName,
@@ -111,12 +112,14 @@ final class ApiVideoSummary {
     this.ownerMid,
     this.recommendationReason,
     this.recommendationFeedback,
+    this.featuredTrackId,
     this.previewCid,
     this.access = const ApiVideoAccess(),
   });
   final String bvid;
   final String title;
   final Uri? coverUrl;
+  final Uri? cover43Url;
   final String ownerName;
   final Duration duration;
   final int? playCount;
@@ -129,6 +132,7 @@ final class ApiVideoSummary {
   final String? ownerMid;
   final String? recommendationReason;
   final ApiRecommendationFeedback? recommendationFeedback;
+  final String? featuredTrackId;
   final String? previewCid;
   final ApiVideoAccess access;
 }
@@ -307,6 +311,7 @@ final class ApiVideoDetail {
     this.likeCount,
     this.coinCount,
     this.favoriteCount,
+    this.shareCount,
     this.collection,
     this.replyCount,
     this.staff = const [],
@@ -329,6 +334,7 @@ final class ApiVideoDetail {
   final int? likeCount;
   final int? coinCount;
   final int? favoriteCount;
+  final int? shareCount;
   final ApiVideoCollection? collection;
   final int? replyCount;
   final List<ApiVideoStaffMember> staff;

@@ -11,6 +11,7 @@ import '../../../shared/ui/state_view.dart';
 import '../../../shared/ui/retained_tab_view.dart';
 import '../../../shared/ui/system_font_picker.dart';
 import '../../../shared/ui/danmaku_settings_controls.dart';
+import '../../../shared/ui/android_audio_output_settings.dart';
 import '../../../shared/ui/player_controls_mode_setting.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../../../shared/ui/app_dialog.dart';
@@ -28,6 +29,7 @@ import 'recommendation_settings_section.dart';
 import 'responsive_layout_settings_controls.dart';
 import 'cdn_settings_tile.dart';
 import 'pgc_resolver_settings_section.dart';
+import 'playback_cache_settings_tile.dart';
 import 'log_export_button.dart';
 
 const _usageNotice = <Widget>[
@@ -411,7 +413,7 @@ final class _SettingsCategoryPageState
                               ),
                             ),
                           const Text(
-                            'Android 默认单标签页，按访问顺序返回；从播放页进入 UP 主空间等页面后，返回原播放页并保留状态。其他平台默认双标签页：Windows 和 macOS 使用独立播放窗口；Android 在应用内切换浏览与播放页面。多标签页可分别保留多个页面。切换模式保留未关闭页面。macOS 切换到双标签页模式后，需要重启应用。',
+                            'Android 和 iOS 默认单标签页，其他平台默认双标签页。单标签页按访问顺序返回，回到播放页时保留状态。双标签页在 Windows 和 macOS 使用独立播放窗口，在 Android 和 iOS 应用内切换浏览与播放。多标签页可保留多个页面。切换模式保留未关闭页面。macOS 切换到双标签页后需重启应用。',
                             style: TextStyle(fontSize: 12),
                           ),
                           _choices('导航栏模式', s.navigationBarMode, const {
@@ -432,6 +434,38 @@ final class _SettingsCategoryPageState
                             '使用侧边栏时生效；随窗口宽度模式按下方导航栏阈值展开。可用左上角按钮完全收起或展开，保留当前页面和侧栏样式。',
                             style: TextStyle(fontSize: 12),
                           ),
+                          for (final (group, label, description) in const [
+                            (
+                              CardCoverGroup.home,
+                              '首页卡片封面比例',
+                              '用于首页各子标签、直播和搜索结果中的视频卡与直播卡。',
+                            ),
+                            (
+                              CardCoverGroup.videoDynamic,
+                              '动态卡片封面比例',
+                              '用于「视频动态」的视频卡网格。',
+                            ),
+                            (
+                              CardCoverGroup.mine,
+                              '我的卡片封面比例',
+                              '用于稍后再看、我的收藏、历史记录，以及个人空间和 UP 主空间收藏夹里的视频。',
+                            ),
+                          ]) ...[
+                            _choices(
+                              label,
+                              s.responsiveLayout.cardCoverRatioFor(group),
+                              const {
+                                CardCoverRatio.widescreen: '16:9',
+                                CardCoverRatio.standard: '4:3',
+                              },
+                              (ratio) =>
+                                  controller.setCardCoverRatio(group, ratio),
+                            ),
+                            Text(
+                              description,
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ],
                           ResponsiveLayoutSettingsControls(
                             settings: s.responsiveLayout,
                             onVideoGridChanged:
@@ -486,6 +520,7 @@ final class _SettingsCategoryPageState
                             style: TextStyle(fontSize: 12),
                           ),
                           _choices('界面字体', s.font, const {
+                            AppFontPreference.douyinSans: '抖音美好体',
                             AppFontPreference.harmonyOsSans: 'HarmonyOS Sans',
                             AppFontPreference.system: '系统默认',
                           }, controller.setFont),
@@ -605,6 +640,9 @@ final class _SettingsCategoryPageState
                         _section('推荐流设置', [
                           RecommendationSettingsSection(
                             settings: s.recommendations,
+                            defaultSettings: ref
+                                .watch(settingsDefaultsProvider)
+                                .recommendations,
                             save: (change) => controller.update(
                               (current) => current.copyWith(
                                 recommendations: change(
@@ -680,7 +718,7 @@ final class _SettingsCategoryPageState
                             '自动收起播放页侧边栏',
                             s.autoCollapsePlaybackSidebar,
                             controller.setAutoCollapsePlaybackSidebar,
-                            '视频、影视、直播和课程使用分栏布局时默认收起右侧信息，可手动展开',
+                            '进入播放页时默认收起右侧或画面下方的信息，可手动展开',
                           ),
                           _toggle(
                             '自动播放',
@@ -706,6 +744,59 @@ final class _SettingsCategoryPageState
                             controller.setVideoCardHoverPlayback,
                             '鼠标停留在视频卡或直播卡上时静音播放预览，关闭可减少资源和流量占用',
                           ),
+                          if (defaultTargetPlatform ==
+                              TargetPlatform.android) ...[
+                            _choices(
+                              '音频输出',
+                              s.androidAudioOutput.driver,
+                              {
+                                for (final driver in AndroidAudioDriver.values)
+                                  driver: driver.label,
+                              },
+                              (driver) => controller.update(
+                                (c) => c.copyWith(
+                                  androidAudioOutput: (
+                                    driver: driver,
+                                    mode: c.androidAudioOutput.mode,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            Text(
+                              s.androidAudioOutput.driverHint,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                            _choices(
+                              'OpenSL ES 性能模式',
+                              s.androidAudioOutput.mode,
+                              {
+                                for (final mode in OpenSlPerformanceMode.values)
+                                  mode: mode.label,
+                              },
+                              (mode) => controller.update(
+                                (c) => c.copyWith(
+                                  androidAudioOutput: (
+                                    driver: c.androidAudioOutput.driver,
+                                    mode: mode,
+                                  ),
+                                ),
+                              ),
+                              enabled: s.androidAudioOutput.driver.mayUseOpenSl,
+                            ),
+                            Text(
+                              s.androidAudioOutput.modeHint,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                          PlaybackCacheSettingsTile(
+                            value: s.playbackCache,
+                            save: (value) => _save(
+                              () => controller.update(
+                                (current) =>
+                                    current.copyWith(playbackCache: value),
+                              ),
+                            ),
+                          ),
                           _toggle(
                             '高能进度条',
                             s.highEnergyProgressEnabled,
@@ -716,7 +807,7 @@ final class _SettingsCategoryPageState
                             contentPadding: EdgeInsets.zero,
                             title: const Text('播放模式'),
                             subtitle: const Text(
-                              '列表循环按分 P、播放队列、合集或当前影视分组的原始顺序播放',
+                              '列表循环按分 P、播放队列、合集或当前影视分组的原始顺序播放。精选页始终单集循环。',
                             ),
                             trailing: DropdownButton<PlaybackMode>(
                               value: s.playbackMode,

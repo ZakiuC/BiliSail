@@ -1,10 +1,31 @@
 import 'package:bilisail/app/platform_defaults.dart';
+import 'package:bilisail/domain/recommendation_settings.dart';
 import 'package:bilisail/features/settings/domain/app_settings.dart';
 import 'package:bilisail/features/settings/domain/shortcut_settings.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('only Android and iOS default to App recommendations', () {
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    for (final platform in TargetPlatform.values) {
+      debugDefaultTargetPlatformOverride = platform;
+      final mobile =
+          platform == TargetPlatform.android || platform == TargetPlatform.iOS;
+      expect(
+        featuredSourceForPlatform(FeaturedSource.automatic, platform),
+        mobile ? FeaturedSource.mobile : FeaturedSource.desktop,
+      );
+      for (final explicit in [FeaturedSource.desktop, FeaturedSource.mobile]) {
+        expect(featuredSourceForPlatform(explicit, platform), explicit);
+      }
+      expect(
+        defaultRecommendationSource,
+        mobile ? RecommendationSource.app : RecommendationSource.web,
+      );
+    }
+  });
+
   test(
     'macOS and iOS use Command defaults while other platforms retain Ctrl',
     () {
@@ -86,15 +107,19 @@ void main() {
       }
     },
   );
-  test('Android defaults to single page and other platforms to dual tabs', () {
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
-    for (final platform in TargetPlatform.values) {
-      debugDefaultTargetPlatformOverride = platform;
-      final expected = platform == TargetPlatform.android
-          ? WorkspaceNavigationMode.singlePage
-          : WorkspaceNavigationMode.dualTabs;
-      expect(workspaceNavigationModeForPlatform(platform), expected);
-      expect(defaultWorkspaceNavigationMode, expected);
-    }
-  });
+  test(
+    'Android and iOS default to single page and other platforms to dual tabs',
+    () {
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      for (final platform in TargetPlatform.values) {
+        debugDefaultTargetPlatformOverride = platform;
+        final expected =
+            platform == TargetPlatform.android || platform == TargetPlatform.iOS
+            ? WorkspaceNavigationMode.singlePage
+            : WorkspaceNavigationMode.dualTabs;
+        expect(workspaceNavigationModeForPlatform(platform), expected);
+        expect(defaultWorkspaceNavigationMode, expected);
+      }
+    },
+  );
 }

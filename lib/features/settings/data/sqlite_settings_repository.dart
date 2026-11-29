@@ -14,6 +14,7 @@ class SqliteSettingsRepository implements SettingsRepository {
   SqliteSettingsRepository(
     this.database, {
     this.defaultNavigationMode = WorkspaceNavigationMode.dualTabs,
+    this.defaultRecommendationSource = RecommendationSource.web,
     this.defaultHighEnergyProgressEnabled = false,
     this.defaultDanmakuArea = 0.75,
     this.defaultDanmakuFontScale = 1.0,
@@ -23,6 +24,7 @@ class SqliteSettingsRepository implements SettingsRepository {
   });
   final AppDatabase database;
   final WorkspaceNavigationMode defaultNavigationMode;
+  final RecommendationSource defaultRecommendationSource;
   final bool defaultHighEnergyProgressEnabled;
   final double defaultDanmakuArea;
   final double defaultDanmakuFontScale;
@@ -32,6 +34,9 @@ class SqliteSettingsRepository implements SettingsRepository {
 
   AppSettings get defaults => AppSettings.defaults(
     shortcuts: defaultShortcuts,
+    recommendations: RecommendationSettings.defaults(
+      source: defaultRecommendationSource,
+    ),
     navigationMode: defaultNavigationMode,
     highEnergyProgressEnabled: defaultHighEnergyProgressEnabled,
     danmakuArea: defaultDanmakuArea,
@@ -54,6 +59,8 @@ class SqliteSettingsRepository implements SettingsRepository {
         decoded[key] is bool ? decoded[key] as bool : fallback;
     String text(String key) =>
         decoded[key] is String ? decoded[key] as String : '';
+    int integer(String key, int fallback) =>
+        decoded[key] is int ? decoded[key] as int : fallback;
     double number(String key, double fallback) {
       final value = decoded[key];
       return value is num ? value.toDouble() : fallback;
@@ -72,6 +79,7 @@ class SqliteSettingsRepository implements SettingsRepository {
     return AppSettings(
       recommendations: RecommendationSettings.fromJson(
         decoded['recommendations'],
+        defaultSource: defaultRecommendationSource,
       ),
       navigationMode:
           WorkspaceNavigationMode.values
@@ -137,7 +145,7 @@ class SqliteSettingsRepository implements SettingsRepository {
           AppFontPreference.values
               .where((item) => item.name == decoded['font'])
               .firstOrNull ??
-          AppFontPreference.harmonyOsSans,
+          AppSettings.defaultFont,
       theme:
           AppThemePreference.values
               .where((item) => item.name == decoded['theme'])
@@ -246,11 +254,37 @@ class SqliteSettingsRepository implements SettingsRepository {
               .where((item) => item.name == decoded['playbackBackend'])
               .firstOrNull ??
           PlaybackBackendPreference.mediaKit,
+      androidAudioOutput: (
+        driver:
+            AndroidAudioDriver.values
+                .where((v) => v.name == decoded['androidAudioDriver'])
+                .firstOrNull ??
+            defaultAndroidAudioOutput.driver,
+        mode:
+            OpenSlPerformanceMode.values
+                .where((v) => v.name == decoded['openSlPerformanceMode'])
+                .firstOrNull ??
+            defaultAndroidAudioOutput.mode,
+      ),
       androidVideoOutput:
           AndroidVideoOutputPreference.values
               .where((item) => item.name == decoded['androidVideoOutput'])
               .firstOrNull ??
           AndroidVideoOutputPreference.renderedTexture,
+      playbackCache: (
+        videoForwardMiB: integer(
+          'videoForwardCacheMiB',
+          AppSettings.defaultPlaybackCache.videoForwardMiB,
+        ),
+        videoBackwardMiB: integer(
+          'videoBackwardCacheMiB',
+          AppSettings.defaultPlaybackCache.videoBackwardMiB,
+        ),
+        liveForwardMiB: integer(
+          'liveForwardCacheMiB',
+          AppSettings.defaultPlaybackCache.liveForwardMiB,
+        ),
+      ),
       defaultPlaybackRate: number('defaultPlaybackRate', 1.0),
       playbackRates: PlaybackRates.fromJson(decoded['playbackRates']),
       rememberPlaybackRate: boolean('rememberPlaybackRate', true),
@@ -333,7 +367,7 @@ class SqliteSettingsRepository implements SettingsRepository {
     return database.writeSetting(
       'preferences.v1',
       jsonEncode({
-        'schemaVersion': 57,
+        'schemaVersion': 62,
         'appIcon': value.appIcon.name,
         'recommendations': value.recommendations.toJson(),
         'navigationBarMode': value.navigationBarMode.name,
@@ -341,6 +375,10 @@ class SqliteSettingsRepository implements SettingsRepository {
         'sidebarCollapsed': value.sidebarCollapsed,
         'responsiveLayout': {
           'videoGridMinWidths': value.responsiveLayout.videoGridMinWidths,
+          'cardCoverRatios': {
+            for (final group in CardCoverGroup.values)
+              group.name: value.responsiveLayout.cardCoverRatioFor(group).name,
+          },
           'navigationBarBreakpoint':
               value.responsiveLayout.navigationBarBreakpoint,
           'sidebarExpandedWidth': value.responsiveLayout.sidebarExpandedWidth,
@@ -415,7 +453,12 @@ class SqliteSettingsRepository implements SettingsRepository {
         'pgcResolverDefaultRegion': value.pgcResolverDefaultRegion,
         'mediaCdn': value.mediaCdn.name,
         'videoDecoding': value.videoDecoding.name,
+        'androidAudioDriver': value.androidAudioOutput.driver.name,
+        'openSlPerformanceMode': value.androidAudioOutput.mode.name,
         'androidVideoOutput': value.androidVideoOutput.name,
+        'videoForwardCacheMiB': value.playbackCache.videoForwardMiB,
+        'videoBackwardCacheMiB': value.playbackCache.videoBackwardMiB,
+        'liveForwardCacheMiB': value.playbackCache.liveForwardMiB,
         'playbackBackend': value.playbackBackend.name,
         'defaultPlaybackRate': value.defaultPlaybackRate,
         'playbackRates': value.playbackRates,
@@ -452,10 +495,13 @@ class SqliteSettingsRepository implements SettingsRepository {
     );
   }
 
-  static ResponsiveLayoutSettings _responsiveLayout(Object? value) {
+  ResponsiveLayoutSettings _responsiveLayout(Object? value) {
     if (value is! Map<String, Object?>) {
       return const ResponsiveLayoutSettings.defaults();
     }
+    final ratios = value['cardCoverRatios'];
+    final ratiosByName = CardCoverRatio.values.asNameMap();
+    final legacyRatio = ratiosByName[value['cardCoverRatio']];
     final widths = value['videoGridMinWidths'];
     final splitStyles = value['playbackSplitStyles'];
     final stylesByName = PlaybackSplitStyle.values.asNameMap();
@@ -464,6 +510,12 @@ class SqliteSettingsRepository implements SettingsRepository {
       videoGridMinWidths: widths is List && widths.every((item) => item is int)
           ? widths.cast<int>()
           : null,
+      cardCoverRatios: {
+        for (final group in CardCoverGroup.values)
+          group: ?(ratios is Map<String, Object?>
+              ? ratiosByName[ratios[group.name]]
+              : legacyRatio),
+      },
       navigationBarBreakpoint: value['navigationBarBreakpoint'] is int
           ? value['navigationBarBreakpoint'] as int
           : 600,

@@ -29,7 +29,10 @@ import 'package:bilisail/app/router.dart';
 import 'package:bilisail/app/theme.dart';
 import 'package:bilisail/shared/ui/app_notice.dart';
 import 'package:bilisail/shared/ui/danmaku_composer_draft.dart';
+import 'package:bilisail/shared/ui/featured_navigation_scope.dart';
+import 'package:bilisail/shared/ui/featured_paging_scope.dart';
 import 'package:bilisail/features/auth/application/auth_controller.dart';
+import 'package:bilisail/features/video/presentation/featured_video_overlay.dart';
 import 'package:bilisail/features/video/application/video_actions_controller.dart';
 import 'package:bilisail/features/video/presentation/video_danmaku_composer.dart';
 import 'package:bilisail/features/video/presentation/video_actions_bar.dart';
@@ -48,6 +51,7 @@ import 'package:bilisail/domain/video.dart';
 import 'package:bilisail/features/playback/application/playback_session.dart';
 import 'package:bilisail/features/playback/application/playback_manager.dart';
 import 'package:bilisail/features/playback/domain/playback_repository.dart';
+import 'package:bilisail/features/playback/domain/high_energy_trend.dart';
 import 'package:bilisail/features/playback/domain/sponsor_repository.dart';
 import 'package:bilisail/features/playback/domain/content_playback.dart';
 import 'package:bilisail/features/playback/presentation/playback_panel.dart';
@@ -73,6 +77,135 @@ import 'package:flutter_test/flutter_test.dart';
 final _composerScopeProvider = Provider<String>((ref) => 'root');
 
 void main() {
+  for (final mobileNavigation in [true, false]) {
+    testWidgets(
+      'narrow video collapses and resumes the same player, navigation=$mobileNavigation',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(390, 800);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final engine = _FakeEngine();
+        final session = _session(engine);
+        final settings = AppSettings(autoPlay: false);
+        final window = _FakeWindowService(desktop: !mobileNavigation);
+        addTearDown(session.close);
+        var backs = 0, homes = 0;
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              playbackSessionProvider.overrideWithValue(session),
+              settingsRepositoryProvider.overrideWithValue(
+                _Settings()..value = settings,
+              ),
+              videoDetailProvider(_detail.summary.id)
+                  .overrideWith((_) => _detail),
+              relatedVideosProvider(_detail.summary.id)
+                  .overrideWith((_) => const []),
+              videoTagsProvider(_detail.summary.id)
+                  .overrideWith((_) => const []),
+            ],
+            child: InputTestApp(
+              home: Scaffold(
+                body: PlaybackNavigation(
+                  showInPlayer: mobileNavigation,
+                  onBack: () => backs++,
+                  onHome: () => homes++,
+                  child: VideoScreen(
+                    id: _detail.summary.id,
+                    playerBuilder: (_, detail, part) => PlaybackPanel(
+                      detail: detail,
+                      part: part,
+                      settings: settings,
+                      onToggleComments: () {},
+                      window: window,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final surface = find.byType(VideoSurface);
+        double height() => tester.getBottomLeft(surface).dy;
+        final expanded = height();
+        final gesture = await tester.startGesture(const Offset(150, 600));
+        await gesture.moveBy(const Offset(0, -24));
+        await tester.pump();
+        await gesture.moveBy(const Offset(0, -85));
+        await tester.pump();
+        expect(height(), inExclusiveRange(kToolbarHeight, expanded));
+        await gesture.moveBy(const Offset(0, -170));
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(height(), kToolbarHeight);
+        final header = find.byType(NavigationToolbar);
+        Finder inHeader(String tooltip) => find
+            .descendant(of: header, matching: findMaterialTooltip(tooltip))
+            .hitTestable();
+        if (mobileNavigation) {
+          await tester.tap(inHeader('返回'));
+          await tester.tap(inHeader('回到主页'));
+          expect((backs, homes), (1, 1));
+        } else {
+          expect(inHeader('返回'), findsNothing);
+          expect(inHeader('回到主页'), findsNothing);
+        }
+        await tester.tap(inHeader('更多播放选项'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('player-more-dialog')),
+          findsOneWidget,
+        );
+        await tester.tap(findMaterialTooltip('关闭更多播放选项'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('立即播放'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(height(), inExclusiveRange(kToolbarHeight, expanded));
+        await tester.pumpAndSettle();
+        expect(height(), expanded);
+        expect(engine.currentSnapshot.phase, PlaybackPhase.playing);
+        Future<void> scrollUp() async {
+          await tester.dragFrom(const Offset(150, 620), const Offset(0, -380));
+          await tester.pumpAndSettle();
+        }
+
+        await scrollUp();
+        expect(height(), expanded);
+        final position = const Duration(seconds: 12);
+        await session.seek(position);
+        await session.pause();
+        await tester.pumpAndSettle();
+        await scrollUp();
+        expect(find.text('继续播放').hitTestable(), findsOneWidget);
+        await tester.dragFrom(const Offset(150, 300), const Offset(0, 600));
+        await tester.pumpAndSettle();
+        expect(height(), expanded);
+        await scrollUp();
+        await tester.tap(find.text('继续播放'));
+        await tester.pumpAndSettle();
+        expect(engine.currentSnapshot.position, position);
+        engine._emit(
+          engine.currentSnapshot.copyWith(
+            phase: PlaybackPhase.ended,
+            desiredPlaying: false,
+          ),
+        );
+        await tester.pumpAndSettle();
+        await scrollUp();
+        await tester.tap(find.text('重新播放'));
+        await tester.pumpAndSettle();
+        expect(engine.currentSnapshot.position, Duration.zero);
+        expect(engine.currentSnapshot.phase, PlaybackPhase.playing);
+        expect(engine.opens, 1);
+        expect(engine.maxSurfaces, 1);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
   for (final desktop in [false, true]) {
     testWidgets(
       'PGC exposes sponsor configuration in more menu: desktop=$desktop',
@@ -1890,27 +2023,33 @@ void main() {
           var settings = AppSettings(playerControlsMode: mode);
           var toggles = 0;
           var nextCalls = 0;
+          var infoToggles = 0;
           await tester.pumpWidget(
-            StatefulBuilder(
-              builder: (context, setState) => _app(
-                session,
-                window,
-                settings,
-                width: 320,
-                textScale: 2,
-                target: target,
-                onBack: () {},
-                onHome: () {},
-                showNavigationInPlayer: true,
-                nextPart: () => nextCalls++,
-                composer: (_) => const TextField(key: Key('small-editor')),
-                overlay: (_) => const Text('画面弹幕'),
-                onToggleComments: () => setState(() {
-                  toggles++;
-                  settings = settings.copyWith(
-                    danmakuEnabled: !settings.danmakuEnabled,
-                  );
-                }),
+            PlaybackInfoScope(
+              showInfo: true,
+              tooltip: '收起播放信息',
+              onToggle: () => infoToggles++,
+              child: StatefulBuilder(
+                builder: (context, setState) => _app(
+                  session,
+                  window,
+                  settings,
+                  width: 320,
+                  textScale: 2,
+                  target: target,
+                  onBack: () {},
+                  onHome: () {},
+                  showNavigationInPlayer: true,
+                  nextPart: () => nextCalls++,
+                  composer: (_) => const TextField(key: Key('small-editor')),
+                  overlay: (_) => const Text('画面弹幕'),
+                  onToggleComments: () => setState(() {
+                    toggles++;
+                    settings = settings.copyWith(
+                      danmakuEnabled: !settings.danmakuEnabled,
+                    );
+                  }),
+                ),
               ),
             ),
           );
@@ -1926,7 +2065,7 @@ void main() {
                 of: find.byKey(const ValueKey('player-controls')),
                 matching: find.byType(IconButton),
               ),
-              findsNWidgets(target is OfflinePlaybackTarget ? 4 : 5),
+              findsNWidgets(target is OfflinePlaybackTarget ? 5 : 6),
             );
             expect(
               findMaterialTooltip('重新加载直播').hitTestable(),
@@ -2302,8 +2441,8 @@ void main() {
     );
   }
 
-  for (final width in [390.0, 999.0, 1000.0]) {
-    testWidgets('video sidebar toggle stays outside fullscreen at $width', (
+  for (final width in [320.0, 999.0, 1440.0]) {
+    testWidgets('video info button stays left of fullscreen at $width', (
       tester,
     ) async {
       tester.view.devicePixelRatio = 1;
@@ -2347,20 +2486,77 @@ void main() {
       await session.pause();
       final generation = session.sourceGeneration;
       final sidebar = find.byType(PlaybackSidebarToggle);
-      expect(sidebar, width >= 1000 ? findsOneWidget : findsNothing);
+      final fullscreen = findMaterialTooltip('全屏（F）');
+      final collapseEdge = findMaterialTooltip('收起右侧信息栏');
+      final expandEdge = findMaterialTooltip('展开右侧信息栏');
+      void expectAdjacent(Finder button) {
+        expect(sidebar.hitTestable(), findsOneWidget);
+        expect(tester.getCenter(sidebar).dy, tester.getCenter(button).dy);
+        expect(tester.getTopRight(sidebar).dx, tester.getTopLeft(button).dx);
+      }
+
       await _showControls(tester);
-      await tester.tap(findMaterialTooltip('全屏（F）'));
+      expectAdjacent(fullscreen);
+      if (width >= 1000) {
+        final player = tester.getRect(find.byType(PlaybackPanel));
+        expect(tester.getRect(collapseEdge).centerRight, player.centerRight);
+        expect(tester.getSize(collapseEdge), const Size(36, 56));
+      } else {
+        expect(collapseEdge, findsNothing);
+      }
+      expect(
+        find.descendant(
+          of: sidebar,
+          matching: find.byIcon(Icons.zoom_out_map_rounded),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(findMaterialTooltip('收起视频信息'));
+      await _pumpFrames(tester);
+      expect(find.byType(PlaybackInfoTabs), findsNothing);
+      if (width >= 1000) {
+        await _showControls(tester);
+        await tester.tapAt(_surfacePoint(tester));
+        await _pumpSurfaceTap(tester);
+        expect(sidebar.hitTestable(), findsNothing);
+        await tester.tap(expandEdge);
+        await _pumpFrames(tester);
+        expect(find.byType(PlaybackInfoTabs), findsOneWidget);
+        await _showControls(tester);
+        expect(findMaterialTooltip('收起视频信息').hitTestable(), findsOneWidget);
+        await tester.tap(collapseEdge);
+        await _pumpFrames(tester);
+      } else {
+        expect(expandEdge, findsNothing);
+      }
+      await _showControls(tester);
+      expectAdjacent(fullscreen);
+      expect(
+        find.descendant(
+          of: sidebar,
+          matching: find.byIcon(Icons.zoom_in_map_rounded),
+        ),
+        findsOneWidget,
+      );
+      if (width < 600) {
+        await tester.tap(findMaterialTooltip('更多播放选项'));
+        await tester.pumpAndSettle();
+        final close = findMaterialTooltip('关闭更多播放选项');
+        expect(close.hitTestable(), findsOneWidget);
+        expect(find.text('重新加载').hitTestable(), findsOneWidget);
+        await tester.tap(close);
+        await tester.pumpAndSettle();
+        expect(find.byType(PlaybackInfoTabs), findsNothing);
+      }
+      await tester.tap(fullscreen);
       await _pumpFrames(tester);
       expect(window.fullScreen, isTrue);
-      expect(sidebar.hitTestable(), findsNothing);
-      expect(
-        find.descendant(of: find.byType(Dialog), matching: sidebar),
-        findsNothing,
-      );
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _showControls(tester);
+      expect(expandEdge.hitTestable(), findsNothing);
+      expectAdjacent(find.widgetWithIcon(IconButton, Icons.fullscreen_exit));
+      await tester.tap(findMaterialTooltip('返回播放页并展开信息'));
       await _pumpFrames(tester);
       expect(window.fullScreen, isFalse);
-      expect(sidebar, width >= 1000 ? findsOneWidget : findsNothing);
       expect(
         tester.widget<PlaybackInfoTabs>(find.byType(PlaybackInfoTabs)).value,
         1,
@@ -5055,6 +5251,427 @@ void main() {
     expect(engine.opens, 1);
     expect(engine.maxSurfaces, 1);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await _pumpFrames(tester);
+  });
+
+  for (final placement in FeaturedNavigationPlacement.values) {
+    testWidgets(
+      '${placement.name}-navigation featured uses the playback info icons',
+      (tester) async {
+        final engine = _FakeEngine();
+        final session = _session(engine);
+        addTearDown(session.close);
+        await tester.pumpWidget(
+          _app(
+            session,
+            _FakeWindowService(),
+            const AppSettings.defaults(),
+            width: 360,
+            playerHeight: 440,
+            onBack: () {},
+            onHome: () {},
+            showNavigationInPlayer: true,
+            featured: true,
+            featuredNavigationPlacement: placement,
+          ),
+        );
+        await _pumpFrames(tester);
+        await tester.tapAt(_surfacePoint(tester));
+        await _pumpSurfaceTap(tester);
+        final hide = findMaterialTooltip('收起${placement.label}');
+        final show = findMaterialTooltip('展开${placement.label}');
+        final hideOverlays = findMaterialTooltip('隐藏视频信息和互动按钮');
+        final back = find.byKey(const ValueKey('player-back'));
+        final home = find.byKey(const ValueKey('player-home'));
+        Finder icon(Finder button, IconData icon) =>
+            find.descendant(of: button, matching: find.byIcon(icon));
+
+        final workspaceNavigation =
+            placement == FeaturedNavigationPlacement.bottom
+            ? findsNothing
+            : findsOneWidget;
+        expect(back.hitTestable(), findsNothing);
+        expect(home.hitTestable(), workspaceNavigation);
+        expect(hide.hitTestable(), findsOneWidget);
+        expect(icon(hide, Icons.zoom_out_map_rounded), findsOneWidget);
+        expect(
+          tester.getRect(hide).right,
+          tester.getRect(findMaterialTooltip('全屏（F）')).left,
+        );
+        await tester.tap(hide);
+        await _pumpFrames(tester);
+        expect(icon(show, Icons.zoom_in_map_rounded), findsOneWidget);
+        expect(hideOverlays.hitTestable(), findsOneWidget);
+        expect(find.byType(FeaturedVideoOverlay), findsOneWidget);
+
+        await session.setAudioOnly(true);
+        await _pumpFrames(tester);
+        expect(back.hitTestable(), findsNothing);
+        expect(home.hitTestable(), workspaceNavigation);
+        expect(show.hitTestable(), findsOneWidget);
+        await tester.tap(show);
+        await _pumpFrames(tester);
+        expect(icon(hide, Icons.zoom_out_map_rounded), findsOneWidget);
+        expect(hideOverlays.hitTestable(), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+        await _pumpFrames(tester);
+      },
+    );
+  }
+
+  for (final (width, kind) in [
+    (800.0, PointerDeviceKind.mouse),
+    (360.0, PointerDeviceKind.touch),
+  ]) {
+    testWidgets('featured $kind docks overlays against the visible controls', (
+      tester,
+    ) async {
+      final engine = _FakeEngine();
+      final session = _session(engine);
+      final window = _FakeWindowService();
+      addTearDown(session.close);
+      await tester.pumpWidget(
+        _app(
+          session,
+          window,
+          AppSettings(playerControlsMode: PlayerControlsMode.click),
+          width: width,
+          playerHeight: 440,
+          featured: true,
+        ),
+      );
+      await _pumpFrames(tester);
+
+      final controls = find.byKey(const ValueKey('player-controls'));
+      final title = find.text(_detail.summary.title);
+      final comments = findMaterialTooltip('评论');
+      final identity = find
+          .ancestor(
+            of: title,
+            matching: find.byWidgetPredicate(
+              (widget) => widget is Material && widget.color == Colors.black54,
+            ),
+          )
+          .first;
+      final actions = find.byType(FeaturedVideoActions);
+      final overlay = find.byType(FeaturedVideoOverlay);
+      double opacity() =>
+          tester.widget<FeaturedVideoOverlay>(overlay).controlsOpacity.value;
+      final surface = _surfacePoint(tester);
+      (Rect, Rect) positions() =>
+          (tester.getRect(title), tester.getRect(comments));
+      final hiddenPosition = positions();
+      final initialPlayback = engine.currentSnapshot.desiredPlaying;
+      final heatHeight = width < 600 ? 16.0 : 24.0;
+      final playerEdge = tester.getBottomLeft(overlay).dy;
+      void expectDockedAt(double bottom) {
+        expect(tester.getRect(identity).bottom, moreOrLessEquals(bottom));
+        expect(tester.getRect(actions).bottom, moreOrLessEquals(bottom));
+      }
+
+      expect(opacity(), 0);
+      expectDockedAt(playerEdge - 12);
+
+      Future<void> tapSurface() async {
+        await tester.tapAt(_surfacePoint(tester), kind: kind);
+        await _pumpSurfaceTap(tester);
+      }
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: const Offset(-10, -10));
+
+      Future<void> checkHover({required bool visible}) async {
+        final before = positions();
+        for (final point in [
+          surface,
+          before.$1.center,
+          surface,
+          before.$2.center,
+          surface,
+        ]) {
+          await mouse.moveTo(point);
+          await tester.pump(const Duration(milliseconds: 250));
+          expect(
+            controls.hitTestable(),
+            visible ? findsOneWidget : findsNothing,
+          );
+          expect(positions(), before);
+        }
+      }
+
+      await checkHover(visible: false);
+      final timelineFinder = find.byType(PlaybackTimelineBar);
+      final timeline = tester.state(timelineFinder);
+      final hiddenTimeline = tester.widget<PlaybackTimelineBar>(timelineFinder);
+      final updatedPosition =
+          hiddenTimeline.position + const Duration(seconds: 3);
+      engine._emit(engine.currentSnapshot.copyWith(position: updatedPosition));
+      await tester.pump();
+      expect(
+        tester.widget<PlaybackTimelineBar>(timelineFinder),
+        same(hiddenTimeline),
+      );
+      final titleWidget = tester.widget(title);
+      final actionsWidget = tester.widget(actions);
+      void toggleControls() => tester
+          .widget<GestureDetector>(
+            find.byKey(const ValueKey('player-surface-tap-target')),
+          )
+          .onTap!();
+      double checkFadePosition() {
+        final opacity = tester
+            .widget<FadeTransition>(
+              find
+                  .ancestor(of: controls, matching: find.byType(FadeTransition))
+                  .first,
+            )
+            .opacity
+            .value;
+        expect(opacity, inExclusiveRange(0, 1));
+        expectDockedAt(
+          playerEdge - 12 - (tester.getSize(controls).height - 8) * opacity,
+        );
+        expect(tester.widget(title), same(titleWidget));
+        expect(tester.widget(actions), same(actionsWidget));
+        expect(comments.hitTestable(), findsOneWidget);
+        return opacity;
+      }
+
+      // Use the accepted single tap to reverse before the double-tap deadline.
+      toggleControls();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final rising = checkFadePosition();
+      toggleControls();
+      await tester.pump();
+      expect(checkFadePosition(), closeTo(rising, .001));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(checkFadePosition(), lessThan(rising));
+      await tester.pump(const Duration(milliseconds: 180));
+      expectDockedAt(playerEdge - 12);
+      expect(controls.hitTestable(), findsNothing);
+
+      await tapSurface();
+      expect(tester.state(timelineFinder), same(timeline));
+      expect(
+        tester.widget<PlaybackTimelineBar>(timelineFinder).position,
+        updatedPosition,
+      );
+      final plainControlsHeight = tester.getSize(controls).height;
+      final visiblePosition = positions();
+      expectDockedAt(tester.getRect(controls).top - 4);
+      await checkHover(visible: true);
+
+      final highEnergy = find.byKey(const ValueKey('playback-high-energy'));
+      final slider = find.byKey(const ValueKey('playback-timeline-slider'));
+      final sliderRect = tester.getRect(slider);
+      expect(highEnergy, findsNothing);
+      session.highEnergy.value = HighEnergyTrend(
+        step: const Duration(seconds: 1),
+        span: engine.currentSnapshot.duration,
+        points: const [HighEnergyPoint(0, 0), HighEnergyPoint(1, 1)],
+      );
+      await tester.pump();
+      expect(highEnergy, findsOneWidget);
+      expect(tester.getSize(controls).height, plainControlsHeight + heatHeight);
+      expect(tester.getRect(slider), sliderRect);
+      expectDockedAt(tester.getRect(controls).top - 4);
+
+      await tapSurface();
+      await checkHover(visible: false);
+      expectDockedAt(playerEdge - 12);
+      session.highEnergy.value = null;
+      await _pumpFrames(tester);
+      expect(highEnergy, findsNothing);
+      expect(opacity(), 0);
+      expect(positions(), hiddenPosition);
+      expect(engine.currentSnapshot.desiredPlaying, initialPlayback);
+
+      final hide = findMaterialTooltip('隐藏视频信息和互动按钮');
+      final show = findMaterialTooltip('显示视频信息和互动按钮');
+      final fullscreen = findMaterialTooltip('全屏（F）');
+      expect(hide.hitTestable(), findsNothing);
+      await tapSurface();
+      expect(hide.hitTestable(), findsOneWidget);
+      expect(tester.getRect(hide).right, tester.getRect(fullscreen).left);
+      expect(
+        tester.getSemantics(hide).flagsCollection.isToggled,
+        Tristate.isTrue,
+      );
+      await tester.tap(hide, kind: kind);
+      await _pumpFrames(tester);
+      expect(title, findsNothing);
+      expect(comments, findsNothing);
+      expect(
+        tester.getSemantics(show).flagsCollection.isToggled,
+        Tristate.isFalse,
+      );
+
+      // The old title and rail locations belong to the picture while hidden.
+      await tester.tapAt(visiblePosition.$1.center, kind: kind);
+      await _pumpSurfaceTap(tester);
+      expect(controls.hitTestable(), findsNothing);
+      await tester.tapAt(visiblePosition.$2.center, kind: kind);
+      await _pumpSurfaceTap(tester);
+      expect(show.hitTestable(), findsOneWidget);
+      await tester.tap(show, kind: kind);
+      await _pumpFrames(tester);
+      expect(positions(), visiblePosition);
+      expect(engine.currentSnapshot.desiredPlaying, initialPlayback);
+
+      if (kind == PointerDeviceKind.mouse) {
+        await tester.tap(fullscreen);
+        await _pumpFrames(tester);
+        expect(window.fullScreen, isTrue);
+        expect(hide.hitTestable(), findsNothing);
+        expect(show.hitTestable(), findsNothing);
+        await tapSurface();
+        expect(controls.hitTestable(), findsNothing);
+        await mouse.moveTo(_surfacePoint(tester));
+        await _pumpFrames(tester);
+        expect(controls.hitTestable(), findsNothing);
+        expect(engine.currentSnapshot.desiredPlaying, initialPlayback);
+      } else {
+        await tester.tap(hide, kind: kind);
+        await _pumpFrames(tester);
+        await session.setAudioOnly(true);
+        await _pumpFrames(tester);
+        expect(
+          find.byKey(const ValueKey('audio-playback-view')),
+          findsOneWidget,
+        );
+        expect(show.hitTestable(), findsOneWidget);
+        await tester.tap(show, kind: kind);
+        await _pumpFrames(tester);
+        expect(find.byType(FeaturedVideoOverlay), findsOneWidget);
+        expect(comments, findsOneWidget);
+        expect(
+          tester.getBottomLeft(comments).dy,
+          lessThan(
+            tester.getTopLeft(find.byKey(const ValueKey('audio-timeline'))).dy,
+          ),
+        );
+      }
+
+      await mouse.removePointer();
+      await tester.pumpWidget(const SizedBox());
+      await _pumpFrames(tester);
+    });
+  }
+
+  testWidgets(
+    'featured controls follow live settings and hover across the whole card',
+    (tester) async {
+      final engine = _FakeEngine();
+      final session = _session(engine);
+      final window = _FakeWindowService();
+      addTearDown(session.close);
+
+      Future<void> setMode(PlayerControlsMode mode) async {
+        await tester.pumpWidget(
+          _app(
+            session,
+            window,
+            AppSettings(playerControlsMode: mode),
+            featured: true,
+            playerHeight: 440,
+          ),
+        );
+        await _pumpFrames(tester);
+      }
+
+      await setMode(PlayerControlsMode.dynamic);
+      final bar = find.byKey(const ValueKey('player-controls')).hitTestable();
+      expect(bar, findsOneWidget);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: const Offset(-10, -10));
+      await mouse.moveTo(_surfacePoint(tester));
+      await tester.pump(const Duration(seconds: 3));
+      expect(bar, findsNothing);
+      await mouse.moveTo(_surfacePoint(tester) + const Offset(3, 0));
+      await _pumpSurfaceTap(tester);
+      expect(bar, findsOneWidget);
+      final comment = findMaterialTooltip('评论');
+      final before = tester.getCenter(comment);
+      await mouse.moveTo(before);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(bar, findsOneWidget);
+      expect(tester.getCenter(comment), before);
+      await mouse.moveTo(const Offset(-10, -10));
+      await _pumpSurfaceTap(tester);
+      expect(bar, findsNothing);
+
+      final playing = engine.currentSnapshot.desiredPlaying;
+      await tester.tapAt(_surfacePoint(tester));
+      await _pumpSurfaceTap(tester);
+      expect(engine.currentSnapshot.desiredPlaying, !playing);
+      await tester.tap(findMaterialTooltip('全屏（F）'));
+      await _pumpFrames(tester);
+      expect(window.fullScreen, isTrue);
+
+      await setMode(PlayerControlsMode.click);
+      await tester.tapAt(_surfacePoint(tester));
+      await _pumpSurfaceTap(tester);
+      expect(bar, findsNothing);
+      await mouse.moveTo(_surfacePoint(tester));
+      await _pumpFrames(tester);
+      expect(bar, findsNothing);
+      expect(engine.currentSnapshot.desiredPlaying, !playing);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _pumpFrames(tester);
+      expect(window.fullScreen, isFalse);
+      await mouse.moveTo(_surfacePoint(tester));
+      await _pumpFrames(tester);
+      expect(bar, findsNothing);
+      await tester.tapAt(_surfacePoint(tester));
+      await _pumpSurfaceTap(tester);
+      expect(bar, findsOneWidget);
+      expect(engine.currentSnapshot.desiredPlaying, !playing);
+      expect(engine.opens, 1);
+      await mouse.removePointer();
+      await tester.pumpWidget(const SizedBox());
+      await _pumpFrames(tester);
+    },
+  );
+
+  testWidgets('featured overlays settle immediately with reduced motion', (
+    tester,
+  ) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(reduceMotion: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final session = _session(_FakeEngine());
+    addTearDown(session.close);
+    await tester.pumpWidget(
+      _app(
+        session,
+        _FakeWindowService(),
+        const AppSettings.defaults(),
+        width: 360,
+        playerHeight: 440,
+        featured: true,
+      ),
+    );
+    await _pumpFrames(tester);
+    final overlay = find.byType(FeaturedVideoOverlay);
+    final edge = tester.getRect(overlay).bottom;
+    final actions = find.byType(FeaturedVideoActions);
+    final controls = find.byKey(const ValueKey('player-controls'));
+    final surface = find.byKey(const ValueKey('player-surface-tap-target'));
+    for (final opacity in [1.0, 0.0]) {
+      tester.widget<GestureDetector>(surface).onTap!();
+      await tester.pump();
+      expect(
+        tester.widget<FeaturedVideoOverlay>(overlay).controlsOpacity.value,
+        opacity,
+      );
+      expect(
+        tester.getRect(actions).bottom,
+        edge - (opacity == 1 ? tester.getSize(controls).height + 4 : 12),
+      );
+    }
     await tester.pumpWidget(const SizedBox());
     await _pumpFrames(tester);
   });
@@ -11413,6 +12030,8 @@ Widget _app(
   bool showNavigationInPlayer = false,
   SettingsRepository? settingsRepository,
   VoidCallback? onToggleComments,
+  bool featured = false,
+  FeaturedNavigationPlacement? featuredNavigationPlacement,
   ContentLink link = const ContentLink(),
 }) => ProviderScope(
   overrides: [
@@ -11460,15 +12079,19 @@ Widget _app(
                   height: playerHeight,
                   child: AspectRatio(
                     aspectRatio: 16 / 9,
-                    child: PlaybackPanel(
-                      detail: target == null ? _detail : null,
-                      part: target == null ? _part : null,
-                      target: target,
-                      settings: settings,
-                      onToggleComments: onToggleComments ?? () {},
-                      window: window,
-                      danmakuComposerBuilder: composer,
-                      danmakuOverlayBuilder: overlay,
+                    child: _wrapFeaturedPlayer(
+                      featured,
+                      PlaybackPanel(
+                        detail: target == null ? _detail : null,
+                        part: target == null ? _part : null,
+                        target: target,
+                        settings: settings,
+                        onToggleComments: onToggleComments ?? () {},
+                        window: window,
+                        danmakuComposerBuilder: composer,
+                        danmakuOverlayBuilder: overlay,
+                      ),
+                      navigationPlacement: featuredNavigationPlacement,
                     ),
                   ),
                 ),
@@ -11485,6 +12108,49 @@ Widget _app(
     ),
   ),
 );
+
+Widget _wrapFeaturedPlayer(
+  bool featured,
+  Widget player, {
+  required FeaturedNavigationPlacement? navigationPlacement,
+}) {
+  if (!featured) return player;
+  var showOverlays = true;
+  var showNavigation = true;
+  return StatefulBuilder(
+    builder: (context, setState) {
+      final content = FeaturedPlayerMouseRegion(
+        child: FeaturedPagingScope(
+          showVideoOverlays: showOverlays,
+          onToggleVideoOverlays: () =>
+              setState(() => showOverlays = !showOverlays),
+          videoOverlay: showOverlays
+              ? (opacity) => FeaturedVideoOverlay(
+                  detail: _detail,
+                  controlsOpacity: opacity,
+                  onLogin: () {},
+                  onOpenUser: (_) {},
+                  onShowDescription: () {},
+                  onShowComments: () {},
+                )
+              : null,
+          child: player,
+        ),
+      );
+      return FeaturedNavigationScope(
+        navigation: navigationPlacement == null
+            ? null
+            : (
+                placement: navigationPlacement,
+                visible: showNavigation,
+                onToggle: () =>
+                    setState(() => showNavigation = !showNavigation),
+              ),
+        child: content,
+      );
+    },
+  );
+}
 
 Widget _pageScope(
   Widget child,

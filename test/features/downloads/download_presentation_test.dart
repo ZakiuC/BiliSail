@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:bilisail/app/theme.dart';
 import 'package:bilisail/core/presentation/workspace_activity.dart';
 import 'package:bilisail/domain/app_failure.dart';
+import 'package:bilisail/domain/audio_quality.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
 import 'package:bilisail/domain/video.dart';
 import 'package:bilisail/domain/video_codec.dart';
@@ -20,6 +21,8 @@ import 'package:bilisail/features/downloads/data/android_public_download_storage
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../support/playback_info_finder.dart';
 
 final _video = VideoSummary(
   id: const VideoId('BV1234567890'),
@@ -265,84 +268,111 @@ void main() {
     },
   );
 
-  testWidgets(
-    'selecting all episodes keeps only shared quality and codec pairs',
-    (tester) async {
-      final repository = _DownloadRepository();
-      addTearDown(repository.close);
-      final source = _SourceRepository()
-        ..optionsByCid = {
-          '1': {
-            (quality: 126, codec: VideoCodecPreference.dolbyVision),
-            (quality: 80, codec: VideoCodecPreference.av1),
-            (quality: 80, codec: VideoCodecPreference.h264),
-          },
-          '2': {
-            (quality: 80, codec: VideoCodecPreference.h264),
-            (quality: 64, codec: VideoCodecPreference.av1),
-          },
-        };
-      await _pump(
-        tester,
-        DownloadDialog(
-          items: [_item(1), _item(2)],
-          initialKey: _item(1).key,
-          initialSelection: const DownloadSelection(
-            quality: 80,
-            codec: VideoCodecPreference.av1,
-          ),
-        ),
-        repository,
-        source,
-      );
-      final codecField = find.byType(DropdownButton<VideoCodecPreference>);
-      expect(
-        tester.widget<DropdownButton<VideoCodecPreference>>(codecField).value,
-        VideoCodecPreference.av1,
-      );
-      await tester.tap(find.text('全选'));
-      await tester.pumpAndSettle();
-      final qualities = tester.widget<DropdownButton<int>>(
-        find.byType(DropdownButton<int>),
-      );
-      final codecs = tester.widget<DropdownButton<VideoCodecPreference>>(
-        codecField,
-      );
-      expect(qualities.items!.map((item) => item.value), [80]);
-      expect(codecs.items!.map((item) => item.value), [
-        VideoCodecPreference.h264,
-      ]);
-      expect(codecs.value, VideoCodecPreference.h264);
-      await tester.tap(find.text('开始下载'));
-      await tester.pumpAndSettle();
-      expect(repository.selection?.codec, VideoCodecPreference.h264);
-    },
-  );
-
-  testWidgets('a shared quality with no shared codec prevents enqueue', (
+  testWidgets('selecting all episodes queries only the current episode', (
     tester,
   ) async {
-    final repository = _DownloadRepository();
+    final repository = _DownloadRepository(canMerge: true);
+    addTearDown(repository.close);
     final source = _SourceRepository()
       ..optionsByCid = {
-        '1': {(quality: 80, codec: VideoCodecPreference.h264)},
-        '2': {(quality: 80, codec: VideoCodecPreference.hevc)},
+        '2': {
+          (quality: 126, codec: VideoCodecPreference.dolbyVision),
+          (quality: 80, codec: VideoCodecPreference.av1),
+          (quality: 80, codec: VideoCodecPreference.h264),
+        },
+      }
+      ..audioByCid = {
+        '2': {AudioQualityPreference.lossless},
       };
     await _pump(
       tester,
-      DownloadDialog(items: [_item(1), _item(2)]),
+      DownloadDialog(
+        items: List.generate(100, (index) => _item(index + 1)),
+        initialKey: _item(2).key,
+        initialSelection: const DownloadSelection(
+          quality: 80,
+          codec: VideoCodecPreference.av1,
+          output: DownloadOutput.mp4,
+        ),
+      ),
       repository,
       source,
     );
-    expect(find.text('所选分集没有共同可用的画质和编码，请调整选择'), findsOneWidget);
+    final codecField = find.byType(DropdownButton<VideoCodecPreference>);
     expect(
-      tester
-          .widget<FilledButton>(find.widgetWithText(FilledButton, '开始下载'))
-          .onPressed,
-      isNull,
+      tester.widget<DropdownButton<VideoCodecPreference>>(codecField).value,
+      VideoCodecPreference.av1,
     );
-    expect(repository.enqueued, isEmpty);
-    await repository.close();
+    await tester.tap(find.text('全选'));
+    await tester.pumpAndSettle();
+    final qualities = tester.widget<DropdownButton<int>>(
+      find.byType(DropdownButton<int>),
+    );
+    final codecs = tester.widget<DropdownButton<VideoCodecPreference>>(
+      codecField,
+    );
+    expect(qualities.items!.map((item) => item.value), [126, 80]);
+    expect(codecs.items!.map((item) => item.value), [
+      VideoCodecPreference.h264,
+      VideoCodecPreference.av1,
+    ]);
+    expect(codecs.value, VideoCodecPreference.av1);
+    final audio = tester.widget<DropdownButton<AudioQualityPreference>>(
+      find.byType(DropdownButton<AudioQualityPreference>),
+    );
+    expect(audio.items!.map((option) => option.value), [
+      AudioQualityPreference.lossless,
+    ]);
+    expect(audio.value, AudioQualityPreference.lossless);
+    expect(source.optionCids, ['2']);
+    await tester.tap(find.text('开始下载'));
+    await tester.pumpAndSettle();
+    expect(repository.enqueued.single, hasLength(100));
+    expect(repository.selection?.codec, VideoCodecPreference.av1);
+    expect(repository.selection?.audioQuality, AudioQualityPreference.lossless);
+    expect(repository.selection?.output, DownloadOutput.mp4);
+  });
+
+  testWidgets('selecting FLAC keeps both merged output options available', (
+    tester,
+  ) async {
+    final repository = _DownloadRepository(canMerge: true);
+    addTearDown(repository.close);
+    await _pump(
+      tester,
+      DownloadDialog(items: [_item(1)]),
+      repository,
+      _SourceRepository()
+        ..audioByCid = {
+          '1': {AudioQualityPreference.aac192, AudioQualityPreference.lossless},
+        },
+      size: const Size(320, 680),
+      textScale: 1.5,
+    );
+    final audio = find.byType(DropdownButton<AudioQualityPreference>);
+    final output = find.byType(DropdownButton<DownloadOutput>);
+    expect(
+      tester.widget<DropdownButton<DownloadOutput>>(output).value,
+      DownloadOutput.mp4,
+    );
+    await tester.ensureVisible(audio);
+    await tester.tap(audio);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.text(AudioQualityPreference.lossless.displayLabel).last,
+    );
+    await tester.pumpAndSettle();
+    final formats = tester.widget<DropdownButton<DownloadOutput>>(output);
+    expect(formats.value, DownloadOutput.mp4);
+    expect(
+      formats.items!.where((item) => item.enabled).map((item) => item.value),
+      DownloadOutput.values,
+    );
+    await tester.tap(find.text('开始下载'));
+    await tester.pumpAndSettle();
+    expect(repository.selection?.audioQuality, AudioQualityPreference.lossless);
+    expect(repository.selection?.output, DownloadOutput.mp4);
+    expect(tester.takeException(), isNull);
   });
 
   for (final output in [DownloadOutput.separate, DownloadOutput.mkv]) {
@@ -428,7 +458,7 @@ void main() {
     await repository.close();
   });
 
-  testWidgets('successful quality results are reused after selection changes', (
+  testWidgets('clearing and reselecting episodes keeps the current options', (
     tester,
   ) async {
     final repository = _DownloadRepository();
@@ -439,12 +469,12 @@ void main() {
       repository,
       source,
     );
-    expect(source.qualityCalls, 2);
+    expect(source.optionCids, ['1']);
     await tester.tap(find.text('清空'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('全选'));
     await tester.pump(const Duration(milliseconds: 300));
-    expect(source.qualityCalls, 2);
+    expect(source.optionCids, ['1']);
     await repository.close();
   });
 
@@ -744,6 +774,7 @@ void main() {
           tester,
           OfflineScreen(
             taskId: '1',
+            autoCollapseSidebar: true,
             playerBuilder: (_, _) => LayoutBuilder(
               builder: (_, constraints) {
                 playerConstraints = constraints;
@@ -760,6 +791,10 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 300));
         expect(playerConstraints, isNotNull);
+        expect(playerConstraints!.maxWidth, width);
+        expect(playerConstraints!.maxHeight, 800);
+        togglePlaybackInfo(tester, findPlaybackInfo('展开离线信息'));
+        await tester.pump();
         expect(playerConstraints!.hasBoundedWidth, isTrue);
         expect(playerConstraints!.hasBoundedHeight, isTrue);
         if (width >= 1000) {
@@ -778,24 +813,30 @@ void main() {
 
 final class _SourceRepository implements DownloadSourceRepository {
   Map<String, Set<DownloadVideoOption>> optionsByCid = {};
+  Map<String, Set<AudioQualityPreference>> audioByCid = {};
   String scope = 'user:1';
   int epoch = 1;
-  int qualityCalls = 0;
+  final optionCids = <String>[];
+  int get qualityCalls => optionCids.length;
   @override
   String get accountScope => scope;
   @override
   int get sessionEpoch => epoch;
   @override
-  Future<Set<DownloadVideoOption>> videoOptions(
+  Future<DownloadOptions> options(
     DownloadItem item, {
     required RequestCancellation cancellation,
   }) async {
-    qualityCalls++;
-    return optionsByCid[item.part.cid] ??
-        {
-          (quality: 80, codec: VideoCodecPreference.h264),
-          (quality: 64, codec: VideoCodecPreference.h264),
-        };
+    optionCids.add(item.part.cid);
+    return (
+      video:
+          optionsByCid[item.part.cid] ??
+          {
+            (quality: 80, codec: VideoCodecPreference.h264),
+            (quality: 64, codec: VideoCodecPreference.h264),
+          },
+      audio: audioByCid[item.part.cid] ?? {AudioQualityPreference.aac192},
+    );
   }
 
   @override

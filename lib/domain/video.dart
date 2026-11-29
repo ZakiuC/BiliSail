@@ -29,6 +29,7 @@ final class VideoSummary {
     required this.coverUrl,
     required this.author,
     required this.duration,
+    this.cover43Url,
     this.playCount,
     this.likeCount,
     this.categoryName,
@@ -49,6 +50,7 @@ final class VideoSummary {
   final VideoId id;
   final String title;
   final String coverUrl;
+  final Uri? cover43Url;
   final String author;
   final Duration duration;
   final int? playCount;
@@ -81,7 +83,15 @@ enum RecommendationTargetKind {
 }
 
 final class RecommendationTarget {
-  const RecommendationTarget({required this.kind, this.id = '', this.url});
+  const RecommendationTarget({
+    required this.kind,
+    this.id = '',
+    this.url,
+    this.story = false,
+    this.storyAid,
+  });
+  final bool story;
+  final String? storyAid;
   final RecommendationTargetKind kind;
   final String id;
   final Uri? url;
@@ -190,6 +200,7 @@ final class VideoDetail {
     this.likeCount,
     this.coinCount,
     this.favoriteCount,
+    this.shareCount,
     this.replyCount,
     this.collection,
     this.staff = const [],
@@ -205,6 +216,7 @@ final class VideoDetail {
   final int? likeCount;
   final int? coinCount;
   final int? favoriteCount;
+  final int? shareCount;
   final int? replyCount;
   final VideoCollection? collection;
   final List<VideoStaffMember> staff;

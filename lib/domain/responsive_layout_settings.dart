@@ -2,16 +2,29 @@ enum PlaybackSplitStyle { automatic, right, below }
 
 enum PlaybackSplitPage { video, pgc, live, course }
 
+enum CardCoverGroup { home, videoDynamic, mine }
+
+enum CardCoverRatio {
+  widescreen(16 / 9),
+  standard(4 / 3);
+
+  const CardCoverRatio(this.aspectRatio);
+
+  final double aspectRatio;
+}
+
 /// Responsive layout preferences, with width breakpoints in logical pixels.
 final class ResponsiveLayoutSettings {
   ResponsiveLayoutSettings({
     List<int>? videoGridMinWidths,
+    Map<CardCoverGroup, CardCoverRatio> cardCoverRatios = const {},
     int navigationBarBreakpoint = 600,
     int sidebarExpandedWidth = 1600,
     int playbackSideBySideWidth = 1000,
     Map<PlaybackSplitPage, PlaybackSplitStyle> playbackSplitStyles = const {},
     double? articleWidthFraction,
-  }) : videoGridMinWidths =
+  }) : cardCoverRatios = Map.unmodifiable(cardCoverRatios),
+       videoGridMinWidths =
            videoGridMinWidths != null &&
                validVideoGridWidths(videoGridMinWidths)
            ? List.unmodifiable(videoGridMinWidths)
@@ -37,7 +50,8 @@ final class ResponsiveLayoutSettings {
            : null;
 
   const ResponsiveLayoutSettings.defaults()
-    : videoGridMinWidths = null,
+    : cardCoverRatios = const {},
+      videoGridMinWidths = null,
       navigationBarBreakpoint = 600,
       sidebarExpandedWidth = 1600,
       playbackSideBySideWidth = 1000,
@@ -65,6 +79,11 @@ final class ResponsiveLayoutSettings {
   /// Null retains the original card-width and nonlinear font-scaling rules.
   /// Custom entries are the minimum grid widths for 2 through 12 columns.
   final List<int>? videoGridMinWidths;
+  final Map<CardCoverGroup, CardCoverRatio> cardCoverRatios;
+
+  CardCoverRatio cardCoverRatioFor(CardCoverGroup group) =>
+      cardCoverRatios[group] ?? CardCoverRatio.widescreen;
+
   final int navigationBarBreakpoint;
   final int sidebarExpandedWidth;
   final int playbackSideBySideWidth;
@@ -89,6 +108,7 @@ final class ResponsiveLayoutSettings {
   ResponsiveLayoutSettings copyWith({
     List<int>? videoGridMinWidths,
     bool resetVideoGrid = false,
+    Map<CardCoverGroup, CardCoverRatio>? cardCoverRatios,
     int? navigationBarBreakpoint,
     int? sidebarExpandedWidth,
     int? playbackSideBySideWidth,
@@ -98,6 +118,7 @@ final class ResponsiveLayoutSettings {
     videoGridMinWidths: resetVideoGrid
         ? null
         : videoGridMinWidths ?? this.videoGridMinWidths,
+    cardCoverRatios: cardCoverRatios ?? this.cardCoverRatios,
     navigationBarBreakpoint:
         navigationBarBreakpoint ?? this.navigationBarBreakpoint,
     sidebarExpandedWidth: sidebarExpandedWidth ?? this.sidebarExpandedWidth,

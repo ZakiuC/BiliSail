@@ -2,6 +2,12 @@
 
 首期针对 B 站点播和离线媒体常用的 Dolby Digital Plus with Dolby Atmos（E-AC-3 JOC）。Windows 优先让 HDMI 功放解码，Android 优先使用手机已有的系统杜比解码器，也覆盖兼容的外接接收端。TrueHD Atmos、AC-4 和 Windows 耳机对象渲染分别验收。五端沿用已有音质偏好，选择「杜比音频」后才优先取服务端提供的杜比轨。默认 AAC 192K 和账号可见的清晰度、音质仍由现有选轨逻辑决定。
 
+## Android 普通音频输出
+
+播放器设置和全局播放设置共用音频输出偏好。Auto 按 OpenSL ES、AAudio、AudioTrack 的顺序尝试，指定输出时只请求所选驱动。OpenSL ES 默认请求 LATENCY，也支持 NONE、LATENCY_EFFECTS 和 POWER_SAVING。切换时由当前 mpv 实例重新打开音频输出，实时播放信息分别显示请求值和 Android 在初始化后返回的实际模式。系统没有返回有效模式时显示「—」，使用其他 mpv 输出时显示「不适用」。Media3 成功接管 JOC 音轨时直接显示系统 AudioTrack，回退到 mpv 时应用普通音频偏好。
+
+Android 构建沿用 [Predidit v1.3.1 的 LGPL 配方](https://github.com/Predidit/libmpv-android-video-build/tree/0443048272a511d7a990a2a3d5ca6bbaf55a869a)，在固定的 mpv 提交 `c3ac7f39514c7f45bc38a18e66887240539ee33c` 上应用[性能模式补丁](../android/native/mpv/opensles-performance.patch)。首次打包需要可运行 Linux 容器的 Docker Buildx；Gradle 只构建目标 ABI，将结果缓存于应用构建目录。后续 Dart 或界面变更复用同一原生库。完整源码配方见 [Dockerfile](../android/native/mpv/Dockerfile)。本次单元验证覆盖配置和系统回读值的展示；外放低频、路由及真机切换效果需要设备验证。
+
 ## 能力与证据
 
 播放信息应分别记录音轨、实际输出和接收端能确认的内容。B 站音轨 ID、`ec-3` 和声道数只能识别杜比候选。MP4 的 `dec3` 对象扩展、码流的 JOC 标志或解封装器据此识别的 JOC profile 可以确认片源。普通扬声器收到 PCM 也能发声。接收端报告 Atmos 输入，或系统杜比解码器实际处理带对象的音轨，才有相应设备路径的证据。系统空间音效开关和主观听感不能单独证明对象到达。[Dolby 的容器标记](https://ott.dolby.com/OnDelKits/DDP/Dolby_Digital_Plus_Online_Delivery_Kit_v1.5/Documentation/Playback/SDM/help_files/topics/c_id_ddp_atmos_isobmff.html) · [JOC 码流标记](https://ott.dolby.com/OnDelKits/EC-3_Online_Delivery_Kit_1.6/Documentation/Playback/SDM/help_files/topics/c_ddp_structure.html)
@@ -11,8 +17,8 @@
 | Windows，首期 | media_kit 保持现有视频、时钟和渲染。确认实际 WASAPI 默认播放端点接受 E-AC-3 的 IEC 61937 载波后，启用 mpv 的 E-AC-3 透传。普通 DD+ 子格式亦能承载 JOC。 | HDMI 接 Atmos 功放或回音壁，比对 JOC 与无 JOC 两条音轨的接收端输入格式。拔线、独占失败、静音、调音量和切倍速验证 PCM 回退。 |
 | Android，首期 | 杜比候选源交由单个 Media3 ExoPlayer 准备音视频，分轨合并到同一时间线。系统 MediaCodec 负责本机杜比解码，Media3 的音频接收器负责外接路由协商。无匹配解码器、片源不适配或视频不能正确呈现时回到 media_kit。 | 小米 13 分别记录实际音轨 MIME、系统解码器或编码输出、首帧、暂停及 seek。扬声器、耳机及 HDMI 分别记结果。HDMI 需接收端输入格式，手机渲染需系统或厂商可观测证据。 |
 | Linux，后续 | 复用 mpv 透传策略，按实际 ALSA HDMI 或支持编码格式的音频栈协商。 | 实体 Linux 主机、发行包和 HDMI 功放。检查沙箱中的可用输出与热插拔。 |
-| iOS，原型 | 保留 mpv；在 E-AC-3 解码入口取得压缩包和时间戳，由 Apple 样本渲染器消费。 | iPhone 模拟器已用 JOC 样片验证格式、暂停和跳转。实机对象输出与应用音频接入待验。[Apple 验证记录](validation/apple-edr-joc.md) |
-| macOS，原型 | 使用同一压缩音频探针与播放时钟。 | macOS runner 已验证 Apple 识别 Atmos 和压缩包渲染。内建输出、耳机和 HDMI 路由分别验收。[Apple 验证记录](validation/apple-edr-joc.md) |
+| iOS | 正式 media_kit 会话将所选 E-AC-3 JOC 音轨的原始压缩包交给 Apple 样本渲染器。 | 在线 DASH、离线分轨、MP4、MKV 和设备路由的验证范围见 [Apple 验证记录](validation/apple-edr-joc.md)。 |
+| macOS | 正式播放器使用相同的压缩音频输出，保留 mpv 播放时钟与 Metal 视频输出。 | 内建扬声器、空间音频耳机和 HDMI 接收端分别验收。见 [Apple 验证记录](validation/apple-edr-joc.md)。 |
 
 Windows 的耳机或内置扬声器需要能够解读 JOC 的解码器，随后才可将对象样本和位置交给系统空间音频。单独调用 `ISpatialAudioClient` 无法从普通 5.1 PCM 重建原对象。后续用同一片源和系统播放器建立基准，再评估可供第三方使用的系统解码路径或授权解码 SDK。Linux 本机对象渲染也需独立的解码器和渲染器。[Microsoft 空间音频](https://learn.microsoft.com/windows/win32/coreaudio/spatial-sound) · [WASAPI 编码格式](https://learn.microsoft.com/windows/win32/coreaudio/representing-formats-for-iec-61937-transmissions)
 
@@ -32,6 +38,8 @@ Windows x64 实际打包的 DLL 将 8 秒 JOC 样片输出为 250 个 IEC 61937 
 
 Windows 换库后的首帧回归还发现，D3D11 纹理可能在首次绘制完成前就向 Flutter 报告视频尺寸。现在等 GPU 完成新尺寸的首帧再通知 Flutter。使用普通 AAC 分轨对照，验证了从冷启动到拖动进度条时的画面和音画同步。
 
-Android 10（API 29）及以上向 Media3 提交原始媒体。分轨共用一个 ExoPlayer 和一套时钟。Matroska 标记为普通 E-AC-3 时，读取首个音频包的同步帧头确认 JOC。播放器在暂停状态下等待轨道选中、JOC 解码器或编码输出、所需的视频首帧，最多使用打开预算的三分之一且不超过 8 秒。软件视频解码偏好、非零启动音量增益及更早的 Android 版本沿用 media_kit。
+Android 10（API 29）及以上向 Media3 提交原始媒体。分轨共用一个 ExoPlayer 和一套时钟。当 MP4 或 Matroska 将音轨标为普通 E-AC-3，且首个音频样本为明文时，提取器按帧长检查该样本内的各同步帧。如果 JOC 标记位于 AC-3 核心之后的依赖帧，就将音轨标为 `audio/eac3-joc`，原始压缩包继续交给 Media3。播放器在暂停状态下等待轨道选中、JOC 解码器或编码输出、所需的视频首帧，最多使用打开预算的三分之一且不超过 8 秒。软件视频解码偏好、非零启动音量增益及更早的 Android 版本沿用 media_kit。
 
 小米 13（Android 16）用同一份 Dolby 样片分别验证了独立音视频、离线 MKV、Profile 5＋Atmos MP4 和纯音频。另以本机 HTTP 服务验证了独立视频和 JOC 音轨的 Referer、重定向和非零偏移 Range 读取。五项均报告 `audio/eac3-joc`、`c2.dolby.eac3.decoder.eac3-joc` 和 12 声道 PCM 16-bit AudioTrack。Profile 5 同时选中了 `video/dolby-vision` 并输出首帧。普通 DD+ 和 AAC 对照组均使用 media_kit，七项均测试了暂停、定位和恢复。12 声道是交给系统音轨的格式，机身扬声器的最终声场、耳机空间化及 HDMI 接收端显示仍待分别验收。复现入口为 [设备回归脚本](../tool/test-dolby-atmos.ps1)。
+
+2026-11-28 在 Android 16 模拟器上对照验证了带 AC-3 核心的 7.1 JOC 样片。旧提取器将原始 MP4 和同码流 MKV 都识别为普通 DD+。修复后两者均识别为 JOC，原有 5.1 JOC、普通 DD+ 和 AAC 对照均正确。8 秒片段经 M4A 和 MKV 提取后各得到 250 包、1,664,000 字节，SHA-256 均与原始音频一致。模拟器没有系统 JOC 解码器，本次验证覆盖轨道识别和码流传递，实体杜比设备对这条 7.1 音轨的渲染仍待试听。[Android 识别实现](../android/app/src/main/kotlin/dev/bilisail/bilisail/Eac3SampleProbe.kt) · [同步帧与样本边界测试](../android/app/src/test/kotlin/dev/bilisail/bilisail/Eac3SampleProbeTest.kt)

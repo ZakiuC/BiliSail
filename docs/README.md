@@ -10,9 +10,7 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [BBZQ 能力对照与移植](validation/bbzq-integration-2026-11-23.md) | 上游 Xposed 模组逐项对照、避开 HDR／杜比视界与 CDN 一键最优线路、未实现项边界与验证状态 |
-| [番剧地区解锁推荐服务器](validation/pgc-resolver-presets-2026-11-27.md) | 50 个公共解析服务器实测分类、唯一可用地址的明细、设置项检测与一键填入及未验证边界 |
-| [App 高画质与完整音视频流补充](validation/app-playurl-quality-2026-11-23.md) | 8K 定向请求、Web/App 双源回退、全部 DASH 音轨合并、身份隔离与脱敏档位日志 |
+| [精选视频流接入提案](ui-redesign/featured-video-feed-2026-11-28.md) | Windows 精选与移动 Story 请求、游客抽样、宽窄屏样式稿及播放手势设计 |
 | [互动视频](validation/interactive-video.md) | 剧情节点与片尾选项、同 CID 分支、公开只读验证 |
 | [macOS 评论选图与窗口归属](validation/macos-comment-image-picker-2026-11-18.md) | 显式调用视图、异步 sheet、重入／关闭保护和平台验证边界 |
 | [Windows 评论选图与窗口归属](validation/windows-comment-image-picker-2026-11-18.md) | 显式调用视图、独立 STA、重入／取消／关闭保护与离线回归 |
@@ -98,7 +96,7 @@
 | [个人媒体 fork 统一维护](validation/media-kit-personal-fork-2026-11-07.md) | 官方基线、八个固定 Git 包、libmpv 源码／资产、平台修复和验证边界 |
 | [整体架构](architecture.md) | 产品范围、技术栈、模块依赖、目录、状态管理、存储和平台适配 |
 | [设置页日志压缩导出](validation/log-export-2026-11-06.md) | 核心与播放日志、脱敏和容量限制、各平台默认保存位置及验证边界 |
-| [项目宣传视频脚本](marketing/promotional-video-script.md) | 2026-11-22《从掌心到宽屏》，60 秒逐镜脚本、播放页动态重排实录及各平台画面来源 |
+| [项目宣传视频脚本](marketing/promotional-video-script.md) | 2026-11-28《今天看什么？》，60 秒功能快剪、横竖屏实录与平台布局预览、原创配乐及剪辑工程 |
 | [推荐流设置](recommendation-settings-design.md) | PiliPlus 11 项对应、查询级过滤与刷新保留、性能约束及验证 |
 | [App 推荐接入](app-recommendation-design.md) | Web/App 来源、独立设备标识、扫码授权、安全凭据及服务端反馈 |
 | [App 推荐有效性调查](validation/app-recommendation-investigation-2026-11-10.md) | #107 的实际接口与身份、PiliPlus 空参数签名差异、其他客户端对照及游客验证边界 |
@@ -184,7 +182,7 @@
 | [Windows 全屏弹幕与 Skia 对照](validation/windows-skia-playback-2026-11-01.md) | 实际硬解、PiliPlus 渲染后端差异、真实视频交叉对照及验证边界 |
 | [直通硬解调研与方案](hardware-decoding-plan-2026-11-01.md) | #44 发布追溯、Bili.Libre.Speed／Predidit 路径、各平台硬解设置与自有 fork 分阶段维护 |
 | [Windows ANGLE 直通硬解](validation/windows-angle-direct-hwdec-2026-11-01.md) | copy 回退修复、PiliPlus 实际链路差异、三组 Profile 交叉对照及原生验收边界 |
-| [Apple EDR 视频与 JOC 原型](validation/apple-edr-joc.md) | macOS／iOS 的 gpu-next Metal 显示面、RPU、系统压缩音频探针及设备验证边界 |
+| [Apple EDR 视频与 JOC 音频输出](validation/apple-edr-joc.md) | macOS／iOS 的 gpu-next Metal 显示面、RPU、正式播放器的 JOC 音频输出与设备验证范围 |
 | [Windows 杜比视界 Profile 5 偏色](validation/dolby-vision-profile5-2026-11-02.md) | 解码前色彩转换、公开 Dolby 样片、实际纹理颜色回归与平台边界 |
 | [跨平台杜比视界与兼容回退](validation/dolby-vision-cross-platform-2026-11-03.md) | Android RPU／gpu-next 真机对照、原生能力检查、共享兼容流回退及各平台未测项 |
 | [听视频与音频控件](validation/listen-video.md) | 独立音轨、常驻响应式控件、切换／检查点及原生验证 |
@@ -253,7 +251,7 @@
 | [快捷键重构实施记录](shortcut-system/implementation-results.md) | 单入口分发、页面能力、全屏／录制／图片作用域、异步媒体目标及验证边界 |
 | [音量提示与快捷键焦点](validation/keyboard-feedback-focus.md) | 音量百分比、标点键回退、评论焦点与关闭标签 |
 | [设置分类、侧键与字体](validation/settings-tabs-fonts.md) | 设置专属分类、关闭标签快捷键、鼠标侧键录制和默认 HarmonyOS Sans |
-| [内置与系统字体选择](validation/font-selection.md) | HarmonyOS Sans、Windows/macOS 已安装字体搜索、独立界面/弹幕偏好与普惠体移除 |
+| [内置与系统字体选择](validation/font-selection.md) | 默认抖音美好体、HarmonyOS Sans、Windows/macOS 已安装字体搜索与独立弹幕偏好 |
 | [关于页与每日更新检查](validation/app-updates.md) | GitHub 地址、手动检查、每日首次启动提醒与 Release 跳转 |
 | [视频编解码设置](validation/video-codec-settings.md) | H.264/HEVC/AV1 偏好、自动/软件解码、SDK 差异与验证边界 |
 | [视频 CDN 设置与测速](validation/video-cdn.md) | 自动／运营商与具体节点、点击展开测速、旧设置兼容、备用与取消 |

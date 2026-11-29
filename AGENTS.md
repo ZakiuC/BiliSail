@@ -27,7 +27,7 @@
 - 相邻 `../biliuwp-lite` 提供功能和交互/模块划分参考；`../bili-kernel` 提供 C#/.NET API 实现参考，后者不是 Rust 项目。
 - `../PiliPlus` 用于协议、播放器与弹幕行为参考；采用前核对实际 Git overrides、锁文件和精确提交。PiliPlus 应用的 GPLv3 与其所用 media-kit 分支的 MIT 许可分别处理，不能将应用源码按 MIT 使用。
 - 定位源码、提交与采用限制见 [参考文档](docs/references.md)。除用户明确要求外，不修改相邻仓库，不将它们作为需要发布的运行时依赖。
-- 播放核心和视频插件使用基于 Predidit/media-kit 的同一完整提交。CKopoer 分支锁定支持 DD+ 透传的两种 Windows 原生库，Apple 两端固定带 libplacebo／MoltenVK 的原生资产，见 [Apple EDR 与 JOC 原型](docs/validation/apple-edr-joc.md)。Android 的 JOC 音轨可使用系统 Media3。见[当前播放链路](docs/validation/predidit-playback-2026-11-23.md)和[杜比全景声方案](docs/dolby-atmos-playback.md)。
+- 播放核心和视频插件使用基于 Predidit/media-kit 的同一完整提交。CKopoer 分支锁定支持 DD+ 透传的两种 Windows 原生库，Apple 两端固定带 libplacebo／MoltenVK 的原生资产，见 [Apple EDR 与正式 JOC 音频输出](docs/validation/apple-edr-joc.md)。Android 的 JOC 音轨可使用系统 Media3。见[当前播放链路](docs/validation/predidit-playback-2026-11-23.md)和[杜比全景声方案](docs/dolby-atmos-playback.md)。
 - 借鉴职责、协议和模型，避免机械翻译 UWP 控件、静态全局服务或整仓导入。引用代码/schema/资源前记录来源与明确的许可范围。
 - 参考 API 不等于在线可用；未做在线验证必须注明。不要把对话中的性能概括当作测量结果。
 
@@ -64,7 +64,7 @@
 
 - 工作区共用页面身份、访问历史和 PageStorage；切换标签或导航模式保留未关闭页面的状态。页面缓存上限 16、访问历史上限 64，不引入无界页面保留。
 - 首页、动态、直播、我的、消息、下载、设置共用固定根标签，一级切换不新增可关闭标签，已访问分支分别保留状态。双标签返回关闭离开的临时浏览页；播放返回优先媒体历史，历史为空关闭播放窗并释放会话。页内详情与模态返回保持优先，根页面不能关闭。
-- 导航提供单／双／多标签；平台默认值集中在 `lib/app/platform_defaults.dart` 并注入设置仓储。2026-10-25 按用户后续要求恢复单标签并设为 Android 默认，其他平台默认双标签；保留已保存的所有有效选择，旧 `singlePage` 直接恢复。单标签按实际访问顺序返回，出栈仅释放不再被历史引用的临时页；播放进入 UP 空间等页面后返回沿用原会话。默认值只影响缺失／非法配置。
+- 导航提供单／双／多标签；平台默认值集中在 `lib/app/platform_defaults.dart` 并注入设置仓储。Android 和 iOS 默认单标签，其他平台默认双标签；保留已保存的所有有效选择，旧 `singlePage` 直接恢复。单标签按实际访问顺序返回，出栈仅释放不再被历史引用的临时页；播放进入 UP 空间等页面后返回沿用原会话。默认值只影响缺失／非法配置。
 - `WorkspaceActivity` 表达页面可见性，不代替播放所有权。隐藏页面停用绘制、媒体 surface 和快捷键；关闭页面取消其拥有的请求并释放对应播放会话。系统后台与应用内切页分别处理。
 - 设置沿用 `AppSettings`、设置控制器和 `SqliteSettingsRepository`；可调项按既有流程保存并立即应用，保存失败保留或回退已保存配置。默认、恢复默认、非法值回退和迁移须一致，不能覆盖有效旧值。
 - 跨视频/PGC/直播、普通/全屏的相同行为优先修改共享会话或组件。视频与动态评论复用 `lib/features/comments` 和 `lib/shared/ui`，以 `CommentTarget(oid, type)` 区分身份；不复制页面专属的协议/交互实现。
@@ -147,21 +147,3 @@
 - 开始和交付前检查 `git status`，保留用户已有及同期修改；提交时只包含本任务文件，不为凑全量通过而改动无关代码。全量检查若被既有问题阻塞，记录具体失败和已完成的定向验证。
 - 完成后说明改动、验证结果、未验证部分；重要边界变化同步 docs。保持用户已有修改，不顺带重排或迁移无关代码。
 
-
-## 版本与发布说明
-
-- 应用版本号只维护根 `pubspec.yaml` 的 `version`（`x.y.z+N`），`N` 单调递增；Android `versionCode` 由
-  `android/app/build.gradle.kts` 从 `versionName` 与 `N` 派生，不手写。
-- 每次交付可构建的变更（尤其用户要用 GitHub Actions 打包时），必须在**同一次提交**内完成：
-  1. 递增 `pubspec.yaml` 版本号；
-  2. 在根 `CHANGELOG.md` 顶部新增该版本小节，写清用户可感知的改动、行为变化与未验证项；
-  3. 该小节标题必须与 `pubspec.yaml` 版本完全一致；`release.yml` 会自动把同名 `## x.y.z+N` 小节拼进
-     Release 草稿说明，其后接签名与构建信息。发布工作流只写渠道与签名，不要在 workflow 里重复写更新内容。
-     小节缺失时说明会省略该节而不会中断发布，但这视为漏写，应在发布前补上。
-- 推送到分支会由 `auto-release-preview.yml` 自动分发 **Release preview**，直接产出安装包与发布草稿；
-  自动分发默认只构建 **Android／Windows／macOS**，iOS／Linux 需手动触发 Release preview 并勾选。
-  CI 只在 PR 与手动触发时运行。若 `v<version>` tag 已存在，自动分发会跳过并输出 notice，
-  此时必须递增版本号后再推送。
-- 只改文档、注释或不影响产物的提交可以不升版本，但要在提交说明里写明未升版原因
-  （未升版时自动分发同样会因 tag 已存在而跳过）。
-- 不修改已发布版本的 tag，版本冲突时继续递增而不是复用。README 下载表由工作流在发布后更新，不手工维护旧链接。

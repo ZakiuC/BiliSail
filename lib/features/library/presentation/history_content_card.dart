@@ -5,12 +5,13 @@ import '../../../shared/ui/app_cover_image.dart';
 import '../../../shared/ui/card_menu.dart';
 import '../../../shared/ui/highlighted_text.dart';
 import '../../../shared/ui/live_card_cover.dart';
+import '../../../shared/ui/responsive_layout_scope.dart';
 import '../../../shared/ui/scroll_aware_hover_region.dart';
 import '../../../shared/ui/workspace_link.dart';
 import '../../live/domain/live_room.dart';
 import '../domain/library_repository.dart';
 
-/// Non-video histories share the grid, cover ratio and typography of video cards.
+/// Non-video histories use the shared card grid and title typography.
 final class HistoryContentCard extends StatefulWidget {
   const HistoryContentCard({
     super.key,
@@ -75,7 +76,8 @@ class _HistoryContentCardState extends State<HistoryContentCard> {
       final theme = Theme.of(context);
       final scheme = theme.colorScheme;
       final textScaler = MediaQuery.textScalerOf(context);
-      final label = entry.type == HistoryContentType.live
+      final liveRoom = entry.type == HistoryContentType.live;
+      final label = liveRoom
           ? (entry.isLive ? '直播中' : '未开播')
           : entry.type.label;
       final metadataStyle = theme.textTheme.bodySmall?.copyWith(
@@ -117,8 +119,10 @@ class _HistoryContentCardState extends State<HistoryContentCard> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   AspectRatio(
-                    aspectRatio: 16 / 9,
-                    child: entry.type == HistoryContentType.live
+                    aspectRatio: liveRoom
+                        ? CardCoverScope.ratioOf(context).aspectRatio
+                        : 16 / 9,
+                    child: liveRoom
                         ? LiveCardCover(
                             roomId: RoomId(entry.contentId ?? ''),
                             hovered: _hovered,
@@ -136,112 +140,113 @@ class _HistoryContentCardState extends State<HistoryContentCard> {
                           width: double.infinity,
                           // Match video cards' two scaled 22px title lines.
                           height: textScaler.scale(15) * (22 / 15) * 2 + 2,
-                          child: HighlightedText(
-                            entry.title,
-                            query: '',
-                            maxLines: 2,
-                            showOverflowTooltip: true,
-                            tooltipTriggerMode: TooltipTriggerMode.manual,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w500,
-                              letterSpacing: 0,
-                              height: 22 / 15,
-                              color: (_hovered || _focused) && !_authorHovered
-                                  ? scheme.primary
-                                  : scheme.onSurface,
-                            ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: HighlightedText(
+                                  entry.title,
+                                  query: '',
+                                  maxLines: 2,
+                                  showOverflowTooltip: true,
+                                  tooltipTriggerMode: TooltipTriggerMode.manual,
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w500,
+                                    letterSpacing: 0,
+                                    height: 22 / 15,
+                                    color:
+                                        (_hovered || _focused) &&
+                                            !_authorHovered
+                                        ? scheme.primary
+                                        : scheme.onSurface,
+                                  ),
+                                ),
+                              ),
+                              CardMenuButton(
+                                anchorKey: _menuAnchor,
+                                buttonKey: const ValueKey(
+                                  'history-content-title-menu',
+                                ),
+                                cardWidth: constraints.maxWidth,
+                                visible:
+                                    _hovered ||
+                                    _focused ||
+                                    _menuFocused ||
+                                    _menuOpen ||
+                                    touchPlatform,
+                                busy: widget.busy,
+                                onFocusChange: (focused) =>
+                                    setState(() => _menuFocused = focused),
+                                onPressed:
+                                    widget.busy || widget.onDelete == null
+                                    ? null
+                                    : _showMenu,
+                                tooltip: '历史记录操作',
+                              ),
+                            ],
                           ),
                         ),
                         const SizedBox(height: 6),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: LayoutBuilder(
-                                builder: (context, constraints) => Row(
-                                  children: [
-                                    Expanded(
-                                      child: Align(
-                                        alignment: Alignment.centerLeft,
-                                        child: ScrollAwareHoverRegion(
-                                          onHover: (hovered) => setState(
-                                            () => _authorHovered = hovered,
+                        LayoutBuilder(
+                          builder: (context, constraints) => Row(
+                            children: [
+                              Expanded(
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: ScrollAwareHoverRegion(
+                                    onHover: (hovered) => setState(
+                                      () => _authorHovered = hovered,
+                                    ),
+                                    child: InkWell(
+                                      onTap: widget.onOpenAuthor,
+                                      onTertiaryTapUp:
+                                          WorkspaceLinkScope.middleClick(
+                                            context,
+                                            widget.onOpenAuthor,
                                           ),
-                                          child: InkWell(
-                                            onTap: widget.onOpenAuthor,
-                                            onTertiaryTapUp:
-                                                WorkspaceLinkScope.middleClick(
-                                                  context,
-                                                  widget.onOpenAuthor,
-                                                ),
-                                            hoverColor: Colors.transparent,
-                                            hoverDuration: Duration.zero,
-                                            child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                Flexible(
-                                                  child: Text(
-                                                    entry.author,
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: metadataStyle
-                                                        ?.copyWith(
-                                                          color: _authorHovered
-                                                              ? scheme.primary
-                                                              : null,
-                                                        ),
-                                                  ),
-                                                ),
-                                              ],
+                                      hoverColor: Colors.transparent,
+                                      hoverDuration: Duration.zero,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              entry.author,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: metadataStyle?.copyWith(
+                                                color: _authorHovered
+                                                    ? scheme.primary
+                                                    : null,
+                                              ),
                                             ),
                                           ),
-                                        ),
+                                        ],
                                       ),
                                     ),
-                                    if (widget.date.isNotEmpty) ...[
-                                      const SizedBox(width: 6),
-                                      ConstrainedBox(
-                                        constraints: BoxConstraints(
-                                          maxWidth: constraints.maxWidth * .4,
-                                        ),
-                                        child: Tooltip(
-                                          message: widget.dateTooltip,
-                                          child: Text(
-                                            widget.date,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: metadataStyle,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ],
+                                  ),
                                 ),
                               ),
-                            ),
-                            const SizedBox(width: 4),
-                            CardMenuButton(
-                              anchorKey: _menuAnchor,
-                              buttonKey: const ValueKey(
-                                'history-content-title-menu',
-                              ),
-                              cardWidth: constraints.maxWidth,
-                              visible:
-                                  _hovered ||
-                                  _focused ||
-                                  _menuFocused ||
-                                  _menuOpen ||
-                                  touchPlatform,
-                              busy: widget.busy,
-                              onFocusChange: (focused) =>
-                                  setState(() => _menuFocused = focused),
-                              onPressed: widget.busy || widget.onDelete == null
-                                  ? null
-                                  : _showMenu,
-                              tooltip: '历史记录操作',
-                            ),
-                          ],
+                              if (widget.date.isNotEmpty) ...[
+                                const SizedBox(width: 6),
+                                ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxWidth: constraints.maxWidth * .4,
+                                  ),
+                                  child: Tooltip(
+                                    message: widget.dateTooltip,
+                                    child: Text(
+                                      widget.date,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: metadataStyle,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
                       ],
                     ),

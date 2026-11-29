@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../domain/responsive_layout_settings.dart';
 import '../../domain/user.dart';
 import '../../features/comments/domain/comment_time.dart';
 import 'bili_icons.dart';
@@ -10,6 +11,7 @@ import 'video_card_cover.dart';
 import 'video_card_interaction_scope.dart';
 import 'video_card_menu_sheet.dart';
 import 'card_menu.dart';
+import 'responsive_layout_scope.dart';
 import 'scroll_aware_hover_region.dart';
 import 'video_card_feedback.dart';
 import 'text_measurement_cache.dart';
@@ -134,6 +136,7 @@ final class VideoCard extends StatefulWidget {
     video.id,
     video.title,
     video.coverUrl,
+    video.cover43Url,
     video.author,
     video.duration,
     video.playCount,
@@ -276,6 +279,13 @@ final class _VideoCardState extends State<VideoCard> {
     final scheme = theme.colorScheme;
     final video = widget.video;
     final menu = _menu;
+    final coverRatio = CardCoverScope.ratioOf(context);
+    final standardCover = coverRatio == CardCoverRatio.standard;
+    final coverImage = _buildCoverImage(context, standardCover: standardCover);
+    final menuButton =
+        menu != null && (standardCover || widget.feedback == null)
+        ? _menuButton(menu, cardWidth)
+        : null;
     final playLabel = compactCountLabel(video.playCount, widget.playCountText);
     final danmakuLabel = compactCountLabel(
       video.danmakuCount,
@@ -318,7 +328,7 @@ final class _VideoCardState extends State<VideoCard> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 AspectRatio(
-                  aspectRatio: 16 / 9,
+                  aspectRatio: coverRatio.aspectRatio,
                   child: switch (widget.feedback) {
                     final feedback? => VideoCardFeedbackCover(
                       feedback: VideoCardFeedback(
@@ -327,14 +337,7 @@ final class _VideoCardState extends State<VideoCard> {
                             ? null
                             : () => widget.feedback?.onUndo?.call(),
                       ),
-                      background: video.coverUrl.isEmpty
-                          ? _coverFallback(context)
-                          : AppCoverImage(
-                              url: video.coverUrl,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, _, _) =>
-                                  _coverFallback(context),
-                            ),
+                      background: coverImage,
                     ),
                     null => VideoCardCover(
                       video: video,
@@ -346,20 +349,7 @@ final class _VideoCardState extends State<VideoCard> {
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          if (video.coverUrl.isNotEmpty)
-                            AppCoverImage(
-                              url: video.coverUrl,
-                              fit: BoxFit.cover,
-                              excludeFromSemantics: true,
-                              errorBuilder: (_, _, _) =>
-                                  _coverFallback(context),
-                              frameBuilder: (_, child, frame, _) =>
-                                  frame != null
-                                  ? child
-                                  : _coverFallback(context),
-                            )
-                          else
-                            _coverFallback(context),
+                          coverImage,
                           Align(
                             alignment: Alignment.bottomCenter,
                             child: SizedBox(
@@ -415,54 +405,56 @@ final class _VideoCardState extends State<VideoCard> {
                                 (_titleLineHeight / _titleFontSize) *
                                 2 +
                             2,
-                        child: HighlightedText(
-                          video.title,
-                          query: widget.highlightQuery,
-                          maxLines: 2,
-                          showOverflowTooltip: true,
-                          // Cards with actions reserve touch long-press for
-                          // their menu. Hover still reveals the full title.
-                          tooltipTriggerMode: menu == null
-                              ? TooltipTriggerMode.longPress
-                              : TooltipTriggerMode.manual,
-                          style: titleStyle?.copyWith(
-                            color: highlighted
-                                ? scheme.primary
-                                : scheme.onSurface,
-                          ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: HighlightedText(
+                                video.title,
+                                query: widget.highlightQuery,
+                                maxLines: 2,
+                                showOverflowTooltip: true,
+                                // Hover still reveals the full title. Cards
+                                // with actions reserve touch long-press for
+                                // their menu instead of the nested tooltip.
+                                tooltipTriggerMode: menu == null
+                                    ? TooltipTriggerMode.longPress
+                                    : TooltipTriggerMode.manual,
+                                style: titleStyle?.copyWith(
+                                  color: highlighted
+                                      ? scheme.primary
+                                      : scheme.onSurface,
+                                ),
+                              ),
+                            ),
+                            if (!standardCover && menuButton != null)
+                              menuButton,
+                          ],
                         ),
                       ),
                       const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: _AuthorMetadata(
-                              video: video,
-                              onOpenUser: widget.feedback == null
-                                  ? widget.onOpenUser == null
-                                        ? null
-                                        : (id) => widget.onOpenUser?.call(id)
-                                  : null,
-                              hovered: _authorHovered,
-                              onHover: (value) =>
-                                  _update(() => _authorHovered = value),
-                              showUpBadge: widget.showUpBadge,
-                              reason: widget.showRecommendationReason
-                                  ? video.recommendationReason
-                                  : null,
-                              showFollowed:
-                                  widget.showRecommendationReason &&
-                                  video.isFollowed == true,
-                              publishText: widget.publishText,
-                              publishedAt: widget.publishedAt,
-                              publishTooltip: widget.publishTooltip,
-                            ),
-                          ),
-                          if (menu != null) ...[
-                            const SizedBox(width: 4),
-                            _menuButton(menu, cardWidth),
-                          ],
-                        ],
+                      _AuthorMetadata(
+                        video: video,
+                        onOpenUser: widget.feedback == null
+                            ? widget.onOpenUser == null
+                                  ? null
+                                  : (id) => widget.onOpenUser?.call(id)
+                            : null,
+                        hovered: _authorHovered,
+                        onHover: (value) =>
+                            _update(() => _authorHovered = value),
+                        showUpBadge: widget.showUpBadge,
+                        reason: widget.showRecommendationReason
+                            ? video.recommendationReason
+                            : null,
+                        showFollowed:
+                            widget.showRecommendationReason &&
+                            video.isFollowed == true,
+                        publishText: widget.publishText,
+                        publishedAt: widget.publishedAt,
+                        publishTooltip: widget.publishTooltip,
+                        showPublishTime: !standardCover,
+                        trailing: standardCover ? menuButton : null,
                       ),
                     ],
                   ),
@@ -484,7 +476,7 @@ final class _VideoCardState extends State<VideoCard> {
       anchorKey: _menuAnchor,
       buttonKey: const ValueKey('video-card-title-menu'),
       cardWidth: cardWidth,
-      // Preserve the footer geometry while feedback offers undo.
+      // Keep the 4:3 metadata row in place while the cover offers undo.
       placeholder: widget.feedback != null,
       visible:
           _hovered || _focused || _menuFocused || _menuOpen || touchPlatform,
@@ -596,6 +588,24 @@ final class _VideoCardState extends State<VideoCard> {
     if (message != null && WorkspaceActivity.isActive(context)) {
       scope.onNotice(context, message);
     }
+  }
+
+  Widget _buildCoverImage(BuildContext context, {required bool standardCover}) {
+    final video = widget.video;
+    final url = standardCover
+        ? video.cover43Url?.toString() ?? video.coverUrl
+        : video.coverUrl;
+    final placeholder = _coverFallback(context);
+    if (url.isEmpty) return placeholder;
+    final normalCard = widget.feedback == null;
+    return AppCoverImage(
+      url: url,
+      excludeFromSemantics: normalCard,
+      errorBuilder: (_, _, _) => placeholder,
+      frameBuilder: normalCard
+          ? (_, child, frame, _) => frame == null ? placeholder : child
+          : null,
+    );
   }
 
   Widget _coverFallback(BuildContext context) => ColoredBox(
@@ -810,6 +820,8 @@ final class _AuthorMetadata extends StatelessWidget {
     required this.publishText,
     required this.publishedAt,
     required this.publishTooltip,
+    required this.showPublishTime,
+    this.trailing,
   });
   final VideoSummary video;
   final ValueChanged<UserId>? onOpenUser;
@@ -821,6 +833,8 @@ final class _AuthorMetadata extends StatelessWidget {
   final String publishText;
   final DateTime? publishedAt;
   final String? publishTooltip;
+  final bool showPublishTime;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -830,7 +844,9 @@ final class _AuthorMetadata extends StatelessWidget {
     final openAuthor = id != null && id.isValid && openUser != null
         ? () => openUser(id)
         : null;
-    final timeLabel = commentTimeLabel(video.publishedAt ?? publishedAt);
+    final timeLabel = showPublishTime
+        ? commentTimeLabel(video.publishedAt ?? publishedAt)
+        : '';
     final dateText = timeLabel.isEmpty ? publishText : timeLabel;
     final metadataStyle = theme.textTheme.bodySmall?.copyWith(
       fontSize: 13,
@@ -917,7 +933,7 @@ final class _AuthorMetadata extends StatelessWidget {
             Expanded(
               child: Align(alignment: Alignment.centerLeft, child: author),
             ),
-            if (dateText.isNotEmpty) ...[
+            if (showPublishTime && dateText.isNotEmpty) ...[
               const SizedBox(width: 6),
               ConstrainedBox(
                 constraints: BoxConstraints(
@@ -928,6 +944,7 @@ final class _AuthorMetadata extends StatelessWidget {
                     : Tooltip(message: publishTooltip, child: published),
               ),
             ],
+            ?trailing,
           ],
         );
       },

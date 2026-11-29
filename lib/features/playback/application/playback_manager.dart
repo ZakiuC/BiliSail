@@ -43,25 +43,43 @@ final class PlaybackManager extends ChangeNotifier {
   late final ListeningSleepTimer sleepTimer;
   final PlaybackSession Function(ListeningSleepTimer sleepTimer) _createSession;
   final _sessions = <String, PlaybackSession>{};
-  final _releases = <Future<void>>{};
+  final _foregroundOnly = <String, VoidCallback>{};
+  // Playback arbitration waits for silence. Window destruction also waits for
+  // the session's stream subscriptions and native player to be released.
+  final _releases = <Future<void>, Future<void>>{};
   Future<void> _commands = Future.value();
   bool _allowConcurrent = true;
   bool _closed = false;
   String? _activeTabId;
+  String? _fallbackTabId;
   String? _selectedTabId;
   int _revision = 0;
 
-  PlaybackSession acquire(String tabId) {
+  PlaybackSession acquire(String tabId, {bool foregroundOnly = false}) {
     if (_closed) throw StateError('PlaybackManager is closed');
     return _sessions.putIfAbsent(tabId, () {
       final session = _createSession(sleepTimer);
-      if (!_allowConcurrent) {
+      if (foregroundOnly) {
+        void intentChanged() {
+          if (_closed || _activeTabId != tabId || _fallbackTabId == null) {
+            return;
+          }
+          if (_refreshSelection()) {
+            notifyListeners();
+            unawaited(_applyPolicy());
+          }
+        }
+
+        session.addListener(intentChanged);
+        _foregroundOnly[tabId] = intentChanged;
+      }
+      if (!_allowConcurrent || foregroundOnly) {
         // Block autoplay immediately, including sources still being resolved.
         unawaited(session.setPlaybackAllowed(false));
       }
       scheduleMicrotask(() {
         if (_closed || !identical(_sessions[tabId], session)) return;
-        if (_activeTabId == tabId) _selectedTabId = tabId;
+        _refreshSelection();
         notifyListeners();
         _sessionChanges.add(null);
         unawaited(_applyPolicy());
@@ -73,24 +91,45 @@ final class PlaybackManager extends ChangeNotifier {
   Future<void> updateWorkspace({
     required bool allowConcurrent,
     required String activeTabId,
+    String? fallbackTabId,
   }) {
     if (_closed) return Future.value();
-    if (_allowConcurrent == allowConcurrent && _activeTabId == activeTabId) {
+    if (_allowConcurrent == allowConcurrent &&
+        _activeTabId == activeTabId &&
+        _fallbackTabId == fallbackTabId) {
       return _commands;
     }
     _allowConcurrent = allowConcurrent;
     _activeTabId = activeTabId;
-    if (_sessions.containsKey(activeTabId)) _selectedTabId = activeTabId;
+    _fallbackTabId = fallbackTabId;
+    _refreshSelection();
     notifyListeners();
     return _applyPolicy();
   }
+
+  bool _refreshSelection() {
+    final active = _sessions[_activeTabId];
+    final fallback = _fallbackTabId;
+    final selected = fallback != null && active?.hasPlaybackIntent != true
+        ? fallback
+        : active != null
+        ? _activeTabId
+        : _selectedTabId;
+    if (_selectedTabId == selected) return false;
+    _selectedTabId = selected;
+    return true;
+  }
+
+  bool _canPlay(String owner) =>
+      (!_foregroundOnly.containsKey(owner) || owner == _activeTabId) &&
+      (_allowConcurrent || owner == _selectedTabId);
 
   Future<void> _applyPolicy() {
     final revision = ++_revision;
     final blocked = <Future<void>>[
       for (final entry in _sessions.entries)
-        if (!_allowConcurrent && entry.key != _selectedTabId)
-          entry.value.setPlaybackAllowed(false),
+        if (!_canPlay(entry.key)) entry.value.setPlaybackAllowed(false),
+      if (!_allowConcurrent) ..._releases.values,
     ];
     final operation = _commands.then((_) async {
       // Complete outgoing pauses before permitting another native engine.
@@ -98,8 +137,7 @@ final class PlaybackManager extends ChangeNotifier {
       if (_closed || revision != _revision) return;
       await Future.wait([
         for (final entry in _sessions.entries)
-          if (_allowConcurrent || entry.key == _selectedTabId)
-            entry.value.setPlaybackAllowed(true),
+          if (_canPlay(entry.key)) entry.value.setPlaybackAllowed(true),
       ]);
     });
     _commands = operation.then((_) {}, onError: (Object _, StackTrace _) {});
@@ -109,18 +147,24 @@ final class PlaybackManager extends ChangeNotifier {
   void release(String tabId, PlaybackSession session) {
     if (!identical(_sessions[tabId], session)) return;
     _sessions.remove(tabId);
+    if (_foregroundOnly.remove(tabId) case final listener?) {
+      session.removeListener(listener);
+    }
     if (_sessions.isEmpty) sleepTimer.cancel();
     if (_selectedTabId == tabId) _selectedTabId = null;
+    final stopped = Completer<void>();
+    final closing = session.close(onPlaybackStopped: stopped.complete);
+    _releases[closing] = Future.any([stopped.future, closing]);
+    unawaited(closing.whenComplete(() => _releases.remove(closing)));
+    final selectedChanged = _refreshSelection();
     notifyListeners();
     _sessionChanges.add(null);
-    final closing = session.close();
-    _releases.add(closing);
-    unawaited(closing.whenComplete(() => _releases.remove(closing)));
+    if (selectedChanged) unawaited(_applyPolicy());
   }
 
   /// Waits for unmounted pages' native engines, leaving retained sessions alone.
   Future<void> drainReleases() async {
-    await Future.wait(_releases.toList());
+    await Future.wait(_releases.keys.toList());
   }
 
   Future<void> pauseAll() async {
@@ -146,11 +190,15 @@ final class PlaybackManager extends ChangeNotifier {
       final systemMedia = _systemMedia;
       if (systemMedia != null) await systemMedia.close();
     } finally {
+      for (final entry in _foregroundOnly.entries) {
+        _sessions[entry.key]?.removeListener(entry.value);
+      }
+      _foregroundOnly.clear();
       _sessions.clear();
       try {
         await _commands;
         await Future.wait([
-          ..._releases,
+          ..._releases.keys,
           for (final session in sessions) session.close(),
         ]);
       } finally {

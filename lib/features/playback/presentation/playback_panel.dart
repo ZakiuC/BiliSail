@@ -14,11 +14,16 @@ import '../../../core/platform/window_service.dart';
 import '../../../core/platform/picture_in_picture_service.dart';
 import '../../../core/platform/window_size_policy.dart';
 import '../../../core/presentation/workspace_activity.dart';
+import '../../../core/presentation/motion_preferences.dart';
 import '../../../core/presentation/history_back_region.dart';
 import '../../../core/presentation/android_system_ui.dart';
 import '../../../core/presentation/mobile_playback_status_bar.dart';
 import '../../../shared/ui/playback_page_commands.dart';
+import '../../../shared/ui/featured_paging_scope.dart';
+import '../../../shared/ui/playback_sidebar_toggle.dart';
+import '../../../shared/ui/featured_navigation_scope.dart';
 import '../../../shared/ui/playback_navigation.dart';
+import '../../../shared/ui/collapsed_playback_header.dart';
 import '../../../shared/ui/content_link_scope.dart';
 import '../../../domain/content_link.dart';
 import '../../../shared/ui/width_layout_builder.dart';
@@ -97,9 +102,15 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
   final _danmakuDraft = TextEditingController();
   int? _handledCompletionGeneration;
   // Inline and fullscreen views are recreated, but share the page's intent.
-  late final ValueNotifier<bool> _controlsVisible;
+  late final _controlsVisible = ValueNotifier(
+    widget.settings.playerControlsMode != PlayerControlsMode.click,
+  );
+  bool _isFeatured = false;
   final _fullScreenExitCover = ValueNotifier(false);
-  final _picture = PlayerPictureController();
+  final _panelPicture = PlayerPictureController();
+  FeaturedInlinePicture? _featuredInline;
+  PlayerPictureController get _picture =>
+      _featuredInline?.controller ?? _panelPicture;
   late int _pictureGeneration;
   bool _fullScreen = false;
   bool _miniPlayer = false;
@@ -143,9 +154,6 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
   @override
   void initState() {
     super.initState();
-    _controlsVisible = ValueNotifier(
-      widget.settings.playerControlsMode != PlayerControlsMode.click,
-    );
     _settings = ValueNotifier(widget.settings);
     _session = ref.read(playbackSessionProvider)..attach(this);
     _pictureGeneration = _session.sourceGeneration;
@@ -178,6 +186,11 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final featured = FeaturedPagingScope.maybeOf(context);
+    final isFeatured = featured != null;
+    final featuredChanged = isFeatured != _isFeatured;
+    _isFeatured = isFeatured;
+    _featuredInline = featured?.inlinePicture;
     final recommendation = RecommendationPlaybackScope.of(context);
     final recommendationChanged = recommendation != _recommendation;
     _recommendation = recommendation;
@@ -202,6 +215,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
     }
     if (active) widget.window.onMiniPlayerRequested = _requestMiniPlayer;
     if (_active == active) {
+      if (active && featuredChanged) _configure();
       if (active &&
           ((linkChanged && _linkPosition != null) ||
               (recommendationChanged && recommendation != null))) {
@@ -264,7 +278,11 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
     });
   }
 
-  void _configure() => _session.configureSettings(widget.settings);
+  void _configure() => _session.configureSettings(
+    _isFeatured
+        ? widget.settings.copyWith(playbackMode: PlaybackMode.singleLoop)
+        : widget.settings,
+  );
 
   bool _mustPauseInBackground(AppLifecycleState? state) =>
       (!widget.settings.backgroundPlayback ||
@@ -281,7 +299,11 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
   }
 
   void _onPlaybackCompleted() {
-    if (widget.target == null && widget.detail?.isInteractive == true) return;
+    if (!_isFeatured &&
+        widget.target == null &&
+        widget.detail?.isInteractive == true) {
+      return;
+    }
     final snapshot = _session.snapshots.value;
     if (snapshot.phase == PlaybackPhase.playing) {
       _handledCompletionGeneration = null;
@@ -308,7 +330,8 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
           _session.contentTarget != widget.target) {
         return;
       }
-      final action = switch (widget.settings.playbackMode) {
+      final mode = _session.playbackMode;
+      final action = switch (mode) {
         PlaybackMode.pause => null,
         PlaybackMode.continuous when commands?.hasNext == true =>
           widget.settings.continuousPlayback ? commands?.onCompleted : null,
@@ -324,8 +347,8 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
         if (mounted && _session.ownsPlayback(this)) {
           requestBackgroundPlaybackFrame();
         }
-      } else if (widget.settings.playbackMode == PlaybackMode.listLoop ||
-          widget.settings.playbackMode == PlaybackMode.singleLoop) {
+      } else if (mode == PlaybackMode.listLoop ||
+          mode == PlaybackMode.singleLoop) {
         unawaited(_session.repeatCompleted(generation));
       }
     });
@@ -399,7 +422,9 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
     _session.snapshots.removeListener(_onPlaybackCompleted);
     _dismissFullScreen();
     _session.removeListener(_syncPicture);
-    _picture.dispose();
+    final featured = _featuredInline;
+    if (featured != null) scheduleMicrotask(() => featured.setSuspended(false));
+    _panelPicture.dispose();
     _shortcuts.dispose();
     _session.detach(this);
     _settings.dispose();
@@ -431,12 +456,28 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
   }
 
   bool _exitingFullScreen = false;
-  Widget _withFullScreenBack(
-    BuildContext context,
+  Widget _fullScreenPage(
+    BuildContext routeContext,
     Object request,
     Widget player,
   ) {
-    if (Theme.of(context).platform != TargetPlatform.iOS) return player;
+    final info = PlaybackInfoScope.read(context);
+    if (info != null) {
+      player = PlaybackInfoScope(
+        showInfo: false,
+        tooltip: '返回播放页并展开信息',
+        onToggle: () {
+          if (!mounted || !_active || !identical(request, _fullScreenRequest)) {
+            return;
+          }
+          final current = PlaybackInfoScope.read(context);
+          if (current != null && !current.showInfo) current.onToggle();
+          unawaited(_exitFullScreen());
+        },
+        child: player,
+      );
+    }
+    if (Theme.of(routeContext).platform != TargetPlatform.iOS) return player;
     return ColoredBox(
       color: Colors.black,
       child: HistoryBackRegion(
@@ -828,6 +869,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
         _deviceOrientation == FullScreenOrientation.landscape ||
         (!widget.window.keepsBrowsePortrait && _isViewLandscape);
     setState(() => _fullScreen = true);
+    _syncFeaturedSurface();
     _syncDeviceOrientation();
     try {
       // Unmount the inline surface before the route surface is created.
@@ -877,7 +919,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
                 fullScreenVideo: !_session.audioOnly,
                 builder: (_) => child!,
               ),
-              child: _withFullScreenBack(
+              child: _fullScreenPage(
                 dialogContext,
                 request,
                 AndroidSystemUi(
@@ -955,6 +997,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
       if (mounted) {
         _fullScreenExitCover.value = false;
         setState(() => _fullScreen = false);
+        _syncFeaturedSurface();
         _syncDeviceOrientation();
       }
     }
@@ -1009,6 +1052,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
       if (!mounted || !_active || !identical(_miniRequest, request)) return;
       _systemPip = systemPip;
       setState(() => _miniPlayer = true);
+      _syncFeaturedSurface();
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted || !_active || !identical(_miniRequest, request)) return;
       // A non-opaque overlay keeps the playback page subscribed to the next
@@ -1088,6 +1132,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
       await WidgetsBinding.instance.endOfFrame;
       if (mounted && _miniRequest == null) {
         setState(() => _miniPlayer = false);
+        _syncFeaturedSurface();
         _syncDeviceOrientation();
       }
     }
@@ -1102,6 +1147,7 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
     _miniOverlay = null;
     _miniPlayer = false;
     _systemPip = false;
+    if (restore) _syncFeaturedSurface();
     if (restore && widget.window.hasDesktopWindow) {
       final window = widget.window;
       // Navigation callbacks run before the owner decides whether to close the
@@ -1120,6 +1166,18 @@ class _PlaybackPanelState extends ConsumerState<PlaybackPanel>
             }),
       );
     }
+  }
+
+  void _syncFeaturedSurface() {
+    final inline = _featuredInline;
+    if (inline == null) return;
+    // Visibility can change while Flutter updates the workspace tree. Apply
+    // the new owner before the next painted frame, outside the build stack.
+    scheduleMicrotask(() {
+      if (mounted && identical(inline, _featuredInline)) {
+        inline.setSuspended(_fullScreen || _miniPlayer);
+      }
+    });
   }
 
   @override
@@ -1260,6 +1318,7 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
   _ControlsLayout? _cachedControlsLayout;
   final _swipeSeekPreview = ValueNotifier<Duration?>(null);
   final FocusNode _focusNode = FocusNode(debugLabel: 'video player');
+  final _featuredControlsOpacity = ValueNotifier(0.0);
   final GlobalKey _playerBoundsKey = GlobalKey();
   bool _composeExpanded = false;
   final GlobalKey _composerKey = GlobalKey();
@@ -1269,6 +1328,7 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
   final Set<int> _pressedPointers = {};
   final Set<String> _hoveredControlRegions = {};
   bool _mouseInside = false;
+  ValueListenable<PointerEvent?>? _featuredMouseEvents;
   PointerDeviceKind? _doubleTapKind;
   bool _multiplePictureTouches = false;
   late AppLifecycleState? _appLifecycleState;
@@ -1307,6 +1367,30 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _syncHighEnergyVisibility();
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final events = widget.fullScreen
+        ? null
+        : FeaturedPlayerMouseRegion.eventsOf(context);
+    if (identical(events, _featuredMouseEvents)) return;
+    _featuredMouseEvents?.removeListener(_onFeaturedMouseEvent);
+    _featuredMouseEvents = events;
+    events?.addListener(_onFeaturedMouseEvent);
+  }
+
+  void _onFeaturedMouseEvent() {
+    if (!widget.active) return;
+    switch (_featuredMouseEvents?.value) {
+      case final PointerEnterEvent event:
+        _onMouseEnter(event);
+      case final PointerExitEvent event:
+        _onMouseExit(event);
+      case PointerHoverEvent():
+        _onMouseActivity();
+    }
   }
 
   void _syncHighEnergyVisibility() =>
@@ -1353,17 +1437,20 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
         widget.picture.value.scale < 1) {
       widget.picture.reset();
     }
-    final mode = widget.settings.value.playerControlsMode;
-    if (_controlsMode != mode) {
-      _controlsMode = mode;
-      _pressedPointers.clear();
-      if (_dynamicControls && _mouseInside) {
-        _showDynamicControls();
-      } else {
-        _scheduleControlsHide();
-      }
-    }
+    _syncControlsMode();
     if (mounted) setState(() {});
+  }
+
+  void _syncControlsMode() {
+    final mode = widget.settings.value.playerControlsMode;
+    if (_controlsMode == mode) return;
+    _controlsMode = mode;
+    _pressedPointers.clear();
+    if (_dynamicControls && _mouseInside) {
+      _showDynamicControls();
+    } else {
+      _scheduleControlsHide();
+    }
   }
 
   @override
@@ -1396,6 +1483,7 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
   void dispose() {
     _dismissComposerDialog();
     _dismissMoreDialog();
+    _featuredMouseEvents?.removeListener(_onFeaturedMouseEvent);
     _controlsHideTimer?.cancel();
     _cursorHideTimer?.cancel();
     _cursorHidden.dispose();
@@ -1408,6 +1496,7 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
     FocusManager.instance.removeListener(_onControlsFocusChanged);
     widget.shortcuts.endTouchHold();
     _swipeSeekPreview.dispose();
+    _featuredControlsOpacity.dispose();
     _focusNode.dispose();
     super.dispose();
   }
@@ -1561,6 +1650,10 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
     if (input?.routes.modal == true || (input?.dispatcher.barriers ?? 0) != 0) {
       return;
     }
+    if (!widget.fullScreen &&
+        context.getInheritedWidgetOfExactType<FeaturedPagingScope>() != null) {
+      return;
+    }
     // Claim only the picture's wheel event so enclosing pages do not scroll.
     GestureBinding.instance.pointerSignalResolver.register(event, (_) {
       if (!mounted || !widget.active || !_appActive) return;
@@ -1642,6 +1735,7 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
     if (_moreDialogOpen || !widget.active) return;
     _moreDialogOpen = true;
     final container = ProviderScope.containerOf(context);
+    final showInfo = PlaybackInfoScope.read(context)?.showInfo ?? true;
     widget.shortcuts.cancel();
     _onControlsMenuChanged(true);
     try {
@@ -1657,6 +1751,7 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
               data: _playerControlsTheme(context),
               child: PlayerMoreDialog(
                 session: widget.session,
+                showInfo: showInfo,
                 playerBounds: () {
                   final box = _playerBoundsKey.currentContext
                       ?.findRenderObject();
@@ -1688,8 +1783,10 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
     required String hoverRegion,
     required Widget child,
     bool retainDynamicPress = false,
+    ValueNotifier<double>? featuredOpacity,
   }) => _FadingPlayerControls(
     visible: visible,
+    featuredOpacity: featuredOpacity,
     onHoverChanged: (hovered) {
       if (hovered) {
         _hoveredControlRegions.add(hoverRegion);
@@ -1716,7 +1813,14 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.active) return const ColoredBox(color: Colors.black);
+    if (!widget.active) {
+      final inline =
+          !widget.fullScreen &&
+          FeaturedPagingScope.maybeOf(context)?.inlinePicture != null;
+      return inline
+          ? const SizedBox.expand()
+          : const ColoredBox(color: Colors.black);
+    }
     final view = ListenableBuilder(
       listenable: Listenable.merge([
         widget.controlsVisible,
@@ -1732,9 +1836,11 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
                 _cursorHidden.value
             ? SystemMouseCursors.none
             : MouseCursor.defer,
-        onEnter: _onMouseEnter,
-        onHover: (_) => _onMouseActivity(),
-        onExit: _onMouseExit,
+        onEnter: _featuredMouseEvents == null ? _onMouseEnter : null,
+        onHover: _featuredMouseEvents == null
+            ? (_) => _onMouseActivity()
+            : null,
+        onExit: _featuredMouseEvents == null ? _onMouseExit : null,
         child: child,
       ),
       child: Listener(
@@ -1750,7 +1856,18 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
         child: _buildPlayer(context),
       ),
     );
-    if (widget.danmakuComposerBuilder == null) return view;
+    final inlineView =
+        widget.fullScreen ||
+            context.getInheritedWidgetOfExactType<CollapsedPlaybackHeader>() ==
+                null
+        ? view
+        : CollapsedPlaybackOverlay(
+            onPlay: () => unawaited(widget.session.play()),
+            onMore: _openMoreDialog,
+            onNavigate: widget.onNavigate,
+            child: view,
+          );
+    if (widget.danmakuComposerBuilder == null) return inlineView;
     return CommandTargetScope<Object>(
       scope: CommandScope.playback,
       commands: {
@@ -1760,15 +1877,17 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
           return CommandOutcome.completed;
         },
       },
-      child: view,
+      child: inlineView,
     );
   }
 
   _ControlsLayout _controlsLayout(
     BuildContext context,
     PlaybackSnapshot snapshot,
-    double width,
-  ) {
+    double width, {
+    required bool hasInfoToggle,
+    required bool hasOverlayToggle,
+  }) {
     final session = widget.session;
     final media = session.media;
     final inputs = (
@@ -1784,6 +1903,8 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
                       playbackQualityLabel(media.quality)
           : null,
       hasComposer: widget.danmakuComposerBuilder != null,
+      hasInfoToggle: hasInfoToggle,
+      hasOverlayToggle: hasOverlayToggle,
       hasSubtitles: session.subtitleTracks.isNotEmpty,
       hasVoices: session.voiceTracks.isNotEmpty,
       hasNextButton:
@@ -1831,6 +1952,43 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
 
   Widget _buildPlayer(BuildContext context) {
     final session = widget.session;
+    final featured = widget.fullScreen
+        ? null
+        : FeaturedPagingScope.maybeOf(context);
+    final videoOverlay = featured?.videoOverlay?.call(_featuredControlsOpacity);
+    final usesSlotPicture = featured?.inlinePicture != null;
+    final featuredNavigation = featured == null
+        ? null
+        : FeaturedNavigationScope.maybeOf(context);
+    final hideWorkspaceNavigation =
+        featuredNavigation?.placement == FeaturedNavigationPlacement.bottom;
+    final infoToggle = featuredNavigation != null
+        ? const FeaturedNavigationToggle()
+        : PlaybackInfoScope.maybeOf(context) != null
+        ? const PlaybackSidebarToggle()
+        : null;
+    final overlayToggle = switch (featured) {
+      FeaturedPagingScope(
+        :final showVideoOverlays,
+        onToggleVideoOverlays: final toggle?,
+      ) =>
+        MergeSemantics(
+          child: Semantics(
+            toggled: showVideoOverlays,
+            child: IconButton(
+              tooltip: showVideoOverlays ? '隐藏视频信息和互动按钮' : '显示视频信息和互动按钮',
+              onPressed: toggle,
+              icon: Icon(
+                showVideoOverlays
+                    ? Icons.visibility_off_outlined
+                    : Icons.visibility_outlined,
+                size: 20,
+              ),
+            ),
+          ),
+        ),
+      _ => null,
+    };
     return InputProtection(
       playerSurface: true,
       activationFocus: _focusNode,
@@ -1887,15 +2045,24 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
                       onFullScreen: _toggleFullScreen,
                       commands: widget.pageCommands.value,
                       completedOverlay: completedOverlay,
+                      infoToggle: infoToggle,
+                      overlayToggle: overlayToggle,
+                      featuredOverlay: featured?.videoOverlay?.call(
+                        const AlwaysStoppedAnimation(1.0),
+                      ),
                       navigation: ValueListenableBuilder<PlaybackNavigation?>(
                         valueListenable: widget.navigation,
                         builder: (context, actions, _) => Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            if (featured != null)
+                              const SizedBox(width: _featuredDetailsInset),
                             if ((widget.fullScreen &&
                                     Theme.of(context).platform ==
                                         TargetPlatform.iOS) ||
-                                (actions?.showInPlayer ?? false))
+                                (featured == null &&
+                                    !hideWorkspaceNavigation &&
+                                    (actions?.showInPlayer ?? false)))
                               IconButton(
                                 key: const ValueKey('player-back'),
                                 tooltip: '返回',
@@ -1906,7 +2073,8 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
                                     : () => widget.onNavigate(actions.onBack),
                                 icon: const Icon(Icons.arrow_back_rounded),
                               ),
-                            if (actions?.showInPlayer ?? false)
+                            if (!hideWorkspaceNavigation &&
+                                (actions?.showInPlayer ?? false))
                               IconButton(
                                 key: const ValueKey('player-home'),
                                 tooltip: '回到主页',
@@ -1928,15 +2096,20 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
                         context,
                         snapshot,
                         width - 20,
+                        hasInfoToggle: infoToggle != null,
+                        hasOverlayToggle: overlayToggle != null,
                       );
                       final smallWindow = layout.compact && !widget.fullScreen;
+
                       return ColoredBox(
                         key: _playerBoundsKey,
-                        color: Colors.black,
+                        color: usesSlotPicture
+                            ? Colors.transparent
+                            : Colors.black,
                         child: VideoCompositionScope.of(context).compose(
                           context,
                           layers: [
-                            if (widget.active)
+                            if (widget.active && !usesSlotPicture)
                               PlayerPicture(
                                 controller: widget.picture,
                                 child: VideoSurface(engine: session.engine),
@@ -2013,6 +2186,7 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
                                       enabled:
                                           settings.fullscreenSwipeControls &&
                                           widget.active,
+                                      yieldVerticalDrag: featured != null,
                                       sourceGeneration: sourceGeneration,
                                       volume: snapshot.volume,
                                       setVolume: session.setVolume,
@@ -2242,6 +2416,8 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
                                       retainDynamicPress: true,
                                       child: _PlayerTopBar(
                                         navigation: widget.navigation,
+                                        hideNavigation: hideWorkspaceNavigation,
+                                        featuredDetails: featured != null,
                                         smallWindow: smallWindow,
                                         showSleepTimer: !layout.compact,
                                         onMenuChanged: _onControlsMenuChanged,
@@ -2313,6 +2489,7 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
                             ),
                             if (session.error == null)
                               PlayerLoadingIndicator(
+                                deferPreparation: featured != null,
                                 key: ValueKey((
                                   session.sourceGeneration,
                                   snapshot.generation,
@@ -2536,6 +2713,9 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
                                       child: _controlsVisibility(
                                         visible: controls,
                                         hoverRegion: 'bar',
+                                        featuredOpacity: featured == null
+                                            ? null
+                                            : _featuredControlsOpacity,
                                         retainDynamicPress: true,
                                         child: Theme(
                                           data: _playerControlsTheme(context),
@@ -2595,6 +2775,9 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
                                                             trend: trend,
                                                           ),
                                                       child: PlaybackSnapshotBuilder(
+                                                        enabled:
+                                                            controls ||
+                                                            featured == null,
                                                         snapshots:
                                                             session.snapshots,
                                                         select: (snapshot) => (
@@ -2672,7 +2855,13 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
                                                         horizontal: 10,
                                                       ),
                                                   child: _ControlBar(
+                                                    trackTime:
+                                                        controls ||
+                                                        featured == null,
                                                     layout: layout,
+                                                    infoToggle: infoToggle,
+                                                    overlayToggle:
+                                                        overlayToggle,
                                                     composerKey: _composerKey,
                                                     composeExpanded:
                                                         _composeExpanded,
@@ -2710,6 +2899,11 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
                                         ),
                                       ),
                                     ),
+                                  if (videoOverlay != null)
+                                    LayoutId(
+                                      id: _BottomPlayerSlot.featuredOverlay,
+                                      child: videoOverlay,
+                                    ),
                                 ],
                               ),
                             ),
@@ -2729,7 +2923,13 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
   }
 }
 
-enum _BottomPlayerSlot { controls, subtitle, subtitleMessage, sponsor }
+enum _BottomPlayerSlot {
+  controls,
+  subtitle,
+  subtitleMessage,
+  sponsor,
+  featuredOverlay,
+}
 
 // Progress, subtitle layout and control fades change independently of video.
 // Keep their paint invalidations inside this layer even when a cue changes size.
@@ -2783,6 +2983,13 @@ class _BottomPlayerLayout extends MultiChildLayoutDelegate {
         Offset(0, size.height - controlsHeight),
       );
     }
+    if (hasChild(_BottomPlayerSlot.featuredOverlay)) {
+      layoutChild(
+        _BottomPlayerSlot.featuredOverlay,
+        featuredOverlayConstraints(size, controlsHeight),
+      );
+      positionChild(_BottomPlayerSlot.featuredOverlay, Offset.zero);
+    }
     // The setting measures from the player edge. Lift only when needed to
     // clear the actual bar, including wrapped time and the expanded editor.
     final bottom = controlsVisible && controlsHeight + 8 > subtitleBottomPadding
@@ -2833,16 +3040,18 @@ class _BottomPlayerLayout extends MultiChildLayoutDelegate {
       sponsorBlockBottomPadding != oldDelegate.sponsorBlockBottomPadding;
 }
 
-// Keep the subtree alive until fade-out finishes, while immediately releasing
-// input and semantics. Reversing a fade reuses the same controls and composer.
+// Release input immediately. The selected featured card also retains its
+// measured toolbar between fades, with tickers and time updates suspended.
 class _FadingPlayerControls extends StatefulWidget {
   const _FadingPlayerControls({
     required this.visible,
+    this.featuredOpacity,
     required this.onHoverChanged,
     required this.child,
   });
 
   final bool visible;
+  final ValueNotifier<double>? featuredOpacity;
   final ValueChanged<bool> onHoverChanged;
   final Widget child;
 
@@ -2863,6 +3072,27 @@ class _FadingPlayerControlsState extends State<_FadingPlayerControls>
     parent: _opacity,
     curve: Curves.easeInOut,
   );
+  bool _reduceMotion = false;
+
+  void _reportOpacity() => widget.featuredOpacity?.value = _curve.value;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.featuredOpacity != null) {
+      _curve.addListener(_reportOpacity);
+      _reportOpacity();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion =
+        FeaturedPagingScope.maybeOf(context) != null &&
+        shouldReduceMotion(context);
+    if (_reduceMotion) _opacity.value = widget.visible ? 1 : 0;
+  }
 
   void _setHovered(bool hovered) {
     if (_hovered == hovered) return;
@@ -2882,13 +3112,30 @@ class _FadingPlayerControlsState extends State<_FadingPlayerControls>
   @override
   void didUpdateWidget(covariant _FadingPlayerControls oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.featuredOpacity != oldWidget.featuredOpacity) {
+      if (oldWidget.featuredOpacity != null) {
+        _curve.removeListener(_reportOpacity);
+      }
+      if (widget.featuredOpacity != null) {
+        _curve.addListener(_reportOpacity);
+        _reportOpacity();
+      }
+    }
     if (widget.visible == oldWidget.visible) return;
     if (widget.visible) {
       _renderChild = true;
-      _opacity.forward();
+      if (_reduceMotion) {
+        _opacity.value = 1;
+      } else {
+        _opacity.forward();
+      }
     } else {
       _setHovered(false);
-      _opacity.reverse();
+      if (_reduceMotion) {
+        _opacity.value = 0;
+      } else {
+        _opacity.reverse();
+      }
       // A reveal can be cancelled before its first animation frame.
       if (_opacity.isDismissed) _renderChild = false;
     }
@@ -2898,6 +3145,7 @@ class _FadingPlayerControlsState extends State<_FadingPlayerControls>
   void dispose() {
     // MouseRegion does not send an exit when a hovered control is removed.
     _setHovered(false);
+    if (widget.featuredOpacity != null) _curve.removeListener(_reportOpacity);
     _curve.dispose();
     _opacity.dispose();
     super.dispose();
@@ -2912,11 +3160,14 @@ class _FadingPlayerControlsState extends State<_FadingPlayerControls>
         excluding: !widget.visible,
         child: FadeTransition(
           opacity: _curve,
-          child: _renderChild
-              ? MouseRegion(
-                  onEnter: (_) => _setHovered(true),
-                  onExit: (_) => _setHovered(false),
-                  child: widget.child,
+          child: _renderChild || widget.featuredOpacity != null
+              ? TickerMode(
+                  enabled: _renderChild,
+                  child: MouseRegion(
+                    onEnter: (_) => _setHovered(true),
+                    onExit: (_) => _setHovered(false),
+                    child: widget.child,
+                  ),
                 )
               : const SizedBox.shrink(),
         ),
@@ -2927,6 +3178,7 @@ class _FadingPlayerControlsState extends State<_FadingPlayerControls>
 
 class _ControlBar extends StatelessWidget {
   const _ControlBar({
+    required this.trackTime,
     required this.layout,
     required this.composerKey,
     required this.composeExpanded,
@@ -2943,12 +3195,17 @@ class _ControlBar extends StatelessWidget {
     required this.onMenuChanged,
     this.danmakuComposerBuilder,
     this.pageCommands,
+    this.infoToggle,
+    this.overlayToggle,
   });
 
   final PlaybackSession session;
+  final bool trackTime;
   final AppSettings settings;
   final PlaybackSnapshot snapshot;
   final PlaybackPageCommands? pageCommands;
+  final Widget? infoToggle;
+  final Widget? overlayToggle;
   final VoidCallback onToggleComments;
   final VoidCallback onFullScreen;
   final bool fullScreen;
@@ -2974,6 +3231,7 @@ class _ControlBar extends StatelessWidget {
       width: layout.timeWidth,
       height: layout.timeHeight,
       child: PlaybackSnapshotBuilder(
+        enabled: trackTime,
         snapshots: session.snapshots,
         select: (snapshot) => (
           snapshot._displayedProgressPosition.inSeconds,
@@ -3169,6 +3427,11 @@ class _ControlBar extends StatelessWidget {
         ),
       slot(volumeButton),
     ];
+    final trailing = [
+      if (overlayToggle case final toggle?) slot(toggle),
+      if (infoToggle case final toggle?) slot(toggle),
+      slot(fullscreenButton),
+    ];
     if (layout.compact && !fullScreen) {
       final showNext = layout.inputs.hasNextButton;
       // Keep sending and toggling danmaku visible beside the complete time
@@ -3179,7 +3442,7 @@ class _ControlBar extends StatelessWidget {
         (layout.inputs.width -
                 _ControlsLayout.buttonWidth *
                     (transport.length +
-                        1 +
+                        trailing.length +
                         (showNext ? 1 : 0) +
                         visibleToolCount))
             .clamp(0.0, double.infinity),
@@ -3207,22 +3470,28 @@ class _ControlBar extends StatelessWidget {
                 ),
               ),
               Expanded(
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    if (composer != null)
-                      slot(
-                        IconButton(
-                          tooltip: '发送弹幕',
-                          onPressed: () => unawaited(onOpenComposer(context)),
-                          icon: const Icon(Icons.edit_outlined, size: 20),
-                        ),
-                      ),
-                    slot(danmakuButton),
-                  ],
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        if (composer != null)
+                          slot(
+                            IconButton(
+                              tooltip: '发送弹幕',
+                              onPressed: () =>
+                                  unawaited(onOpenComposer(context)),
+                              icon: const Icon(Icons.edit_outlined, size: 20),
+                            ),
+                          ),
+                        slot(danmakuButton),
+                      ],
+                    ),
+                  ),
                 ),
               ),
-              slot(fullscreenButton),
+              ...trailing,
             ],
           ),
         ],
@@ -3234,7 +3503,8 @@ class _ControlBar extends StatelessWidget {
     // On the narrowest layouts, give the time its own line instead of clipping
     // it or shrinking the buttons' hit targets.
     final compactButtonCount =
-        3 +
+        2 +
+        trailing.length +
         (composer != null ? 1 : 0) +
         (showPlayInBar ? 1 : 0) +
         (showNext ? 1 : 0) +
@@ -3269,7 +3539,7 @@ class _ControlBar extends StatelessWidget {
                   ),
                 ),
               slot(_moreOptions(context)),
-              slot(fullscreenButton),
+              ...trailing,
             ]
           : [
               ...transport,
@@ -3295,7 +3565,7 @@ class _ControlBar extends StatelessWidget {
               else
                 const Spacer(),
               ...secondary,
-              slot(fullscreenButton),
+              ...trailing,
             ],
     );
     return Column(
@@ -3581,6 +3851,8 @@ typedef _ControlsLayoutInputs = ({
   String timeLabel,
   String? qualityLabel,
   bool hasComposer,
+  bool hasInfoToggle,
+  bool hasOverlayToggle,
   bool hasSubtitles,
   bool hasVoices,
   bool hasNextButton,
@@ -3624,6 +3896,8 @@ class _ControlsLayout {
         inputs.width <
         buttonWidth *
                 (4 +
+                    (inputs.hasInfoToggle ? 1 : 0) +
+                    (inputs.hasOverlayToggle ? 1 : 0) +
                     (inputs.isLive ? 1 : 0) +
                     (inputs.hasNextButton ? 1 : 0) +
                     (inputs.hasSubtitles ? 1 : 0) +
@@ -3869,9 +4143,13 @@ class _PlayerRateButton extends StatelessWidget {
   );
 }
 
+const _featuredDetailsInset = 56.0;
+
 class _PlayerTopBar extends StatelessWidget {
   const _PlayerTopBar({
     required this.navigation,
+    required this.hideNavigation,
+    required this.featuredDetails,
     required this.smallWindow,
     required this.showSleepTimer,
     required this.onMenuChanged,
@@ -3884,6 +4162,8 @@ class _PlayerTopBar extends StatelessWidget {
     required this.onSettings,
   });
   final ValueListenable<PlaybackNavigation?> navigation;
+  final bool hideNavigation;
+  final bool featuredDetails;
   final bool smallWindow;
   final bool showSleepTimer;
   final ValueChanged<bool> onMenuChanged;
@@ -3921,7 +4201,12 @@ class _PlayerTopBar extends StatelessWidget {
         colors: [Colors.black54, Colors.transparent],
       ),
     ),
-    padding: const EdgeInsets.only(top: 2, right: 6, bottom: 2),
+    padding: EdgeInsetsDirectional.only(
+      start: featuredDetails ? _featuredDetailsInset : 0,
+      top: 2,
+      end: 6,
+      bottom: 2,
+    ),
     constraints: const BoxConstraints(minHeight: 52),
     child: SafeArea(
       top: fullScreen,
@@ -3931,9 +4216,10 @@ class _PlayerTopBar extends StatelessWidget {
       child: ValueListenableBuilder<PlaybackNavigation?>(
         valueListenable: navigation,
         builder: (context, actions, _) {
-          final showHomeButton = actions?.showInPlayer ?? false;
+          final showHomeButton =
+              !hideNavigation && (actions?.showInPlayer ?? false);
           final showBackButton =
-              showHomeButton ||
+              (showHomeButton && !featuredDetails) ||
               (fullScreen && Theme.of(context).platform == TargetPlatform.iOS);
           final buttons = <Widget>[
             if (MiniPlayerActions.maybeOf(context) case final mini?)

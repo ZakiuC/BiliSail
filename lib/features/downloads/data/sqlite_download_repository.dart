@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 
 import '../../../core/storage/app_database.dart';
 import '../../../domain/app_failure.dart';
+import '../../../domain/audio_quality.dart';
 import '../../../domain/request_cancellation.dart';
 import '../../../domain/video.dart';
 import '../../../domain/video_codec.dart';
@@ -334,6 +335,7 @@ final class SqliteDownloadRepository implements DownloadRepository {
                 task.item.key == item.key &&
                 task.selection.quality == selection.quality &&
                 task.selection.codec == selection.codec &&
+                task.selection.audioQuality == selection.audioQuality &&
                 task.selection.output == selection.output,
           ),
         )
@@ -510,6 +512,7 @@ final class SqliteDownloadRepository implements DownloadRepository {
               fileName: name,
               codec: source.codec,
               bandwidth: source.bandwidth,
+              audioQuality: source.audioQuality,
             );
         if (track.complete &&
             track.identity == source.identity &&
@@ -841,6 +844,7 @@ final class SqliteDownloadRepository implements DownloadRepository {
         fileName: track.fileName,
         codec: track.codec,
         bandwidth: track.bandwidth,
+        audioQuality: track.audioQuality,
       );
 
   static DownloadTrackProgress _withBytes(
@@ -852,6 +856,7 @@ final class SqliteDownloadRepository implements DownloadRepository {
     fileName: track.fileName,
     codec: track.codec,
     bandwidth: track.bandwidth,
+    audioQuality: track.audioQuality,
     bytes: bytes,
     totalBytes: track.totalBytes,
     etag: track.etag,
@@ -1256,6 +1261,8 @@ String _encodeTask(DownloadTask task) => jsonEncode({
   'selection': {
     'quality': task.selection.quality,
     'codec': task.selection.codec.name,
+    if (task.selection.audioQuality case final audioQuality?)
+      'audioQuality': audioQuality.name,
     'includeDanmaku': task.selection.includeDanmaku,
     'includeSubtitles': task.selection.includeSubtitles,
     'output': task.selection.output.name,
@@ -1270,6 +1277,8 @@ String _encodeTask(DownloadTask task) => jsonEncode({
           'fileName': track.fileName,
           'codec': track.codec,
           'bandwidth': track.bandwidth,
+          if (track.audioQuality case final audioQuality?)
+            'audioQuality': audioQuality.name,
           'bytes': track.bytes,
           'totalBytes': track.totalBytes,
           'etag': track.etag,
@@ -1376,6 +1385,9 @@ DownloadTask _decodeTask(String text, Map<String, DownloadWork> works) {
       selection: DownloadSelection(
         quality: selection['quality'] as int,
         codec: VideoCodecPreference.values.byName(selection['codec'] as String),
+        audioQuality: AudioQualityPreference.values
+            .where((quality) => quality.name == selection['audioQuality'])
+            .firstOrNull,
         includeDanmaku: selection['includeDanmaku'] as bool,
         includeSubtitles: selection['includeSubtitles'] as bool,
         output: output,
@@ -1395,6 +1407,9 @@ DownloadTask _decodeTask(String text, Map<String, DownloadWork> works) {
           fileName: t['fileName'] as String,
           codec: t['codec'] as String,
           bandwidth: t['bandwidth'] as int,
+          audioQuality: AudioQualityPreference.values
+              .where((quality) => quality.name == t['audioQuality'])
+              .firstOrNull,
           bytes: t['bytes'] as int,
           totalBytes: t['totalBytes'] as int?,
           etag: t['etag'] as String?,

@@ -12,6 +12,7 @@ final class AppRecommendationClient {
     String cursor = '0',
     ApiAppRecommendationLoadReason reason =
         ApiAppRecommendationLoadReason.initial,
+    bool standardCover = true,
     required String buvid,
     String? accessToken,
     String? appAccountMid,
@@ -27,21 +28,23 @@ final class AppRecommendationClient {
     final data = await api.requestAppJson(
       '/x/v2/feed/index',
       {
-        'build': AppProfile.build,
-        'mobi_app': AppProfile.mobiApp,
+        'build': AndroidPhoneProfile.build,
+        'mobi_app': AndroidPhoneProfile.mobiApp,
         'platform': 'android',
         'c_locale': 'zh_CN',
         's_locale': 'zh_CN',
         'splash_id': '',
         'channel': 'master',
-        'column': '2',
-        'device': 'pad',
-        'device_name': device.model,
+        'column': standardCover ? '2' : '1',
+        'device': 'phone',
+        'device_name': AndroidPhoneProfile.deviceName(device),
         'device_type': '0',
         'disable_rcmd': '0',
         'flush': '${reason.flush}',
         'idx': cursor,
         'pull': '${reason.pull}',
+        if (reason == ApiAppRecommendationLoadReason.initial)
+          'open_event': 'cold',
         'fnval': '976',
         'fnver': '0',
         'force_host': '2',
@@ -53,7 +56,7 @@ final class AppRecommendationClient {
         'qn': '32',
         'recsys_mode': '0',
         'voice_balance': '0',
-        'statistics': AppProfile.statistics,
+        'statistics': AndroidPhoneProfile.statistics,
       },
       endpoint: 'app_recommended',
       buvid: buvid,
@@ -88,7 +91,7 @@ final class AppRecommendationClient {
           entry['can_play'] != 1) {
         continue;
       }
-      final item = _parse(entry, index + 1);
+      final item = _parse(entry, index + 1, standardCover: standardCover);
       if (item != null) items.add(item);
     }
     return ApiPage(
@@ -134,8 +137,9 @@ final class AppRecommendationClient {
 
   static ApiAppRecommendation? _parse(
     Map<String, Object?> entry,
-    int position,
-  ) {
+    int position, {
+    required bool standardCover,
+  }) {
     final player = _map(entry['player_args']);
     final args = _map(entry['args']);
     final cardGoto = entry['card_goto'];
@@ -145,7 +149,10 @@ final class AppRecommendationClient {
         param == null) {
       return null;
     }
-    final isVideo = cardGoto == 'av';
+    final isVideo =
+        cardGoto == 'av' ||
+        cardGoto == 'inline_av_v2' ||
+        cardGoto == 'vertical_av';
     // Non-video params identify episodes/dynamics, not AV archives.
     final aid = _id(player['aid']) ?? (isVideo ? param : null);
     final suppliedBvid = entry['bvid'];
@@ -160,10 +167,7 @@ final class AppRecommendationClient {
     }
     final title = entry['title'];
     if (bvid == null || title is! String || title.trim().isEmpty) return null;
-    final rawReason = entry['rcmd_reason'];
-    final reason = rawReason is String && rawReason.trim().isNotEmpty
-        ? rawReason.trim()
-        : null;
+    final reason = _text(entry['rcmd_reason']);
     final followReason = const {'已关注', '新关注'}.contains(reason);
     final followed =
         entry['is_followed'] == 1 ||
@@ -209,6 +213,9 @@ final class AppRecommendationClient {
     String? label(Object? value) =>
         value is String && value.length <= 64 ? track(value) : null;
     final trackValues = navigation?.queryParametersAll['trackid'];
+    final cover = _image(entry['cover']);
+    // Pegasus supplies the small card's cover in the requested layout.
+    final smallCover = standardCover && entry['card_type'] == 'small_cover_v2';
     return ApiAppRecommendation(
       aid: aid,
       cardGoto: cardGoto,
@@ -226,9 +233,12 @@ final class AppRecommendationClient {
       video: ApiVideoSummary(
         bvid: bvid,
         title: title,
-        coverUrl: _image(entry['cover']),
+        coverUrl: cover,
+        cover43Url: _image(entry['cover43']) ?? (smallCover ? cover : null),
         ownerName: isVideo
-            ? (args['up_name'] is String ? args['up_name'] as String : '')
+            ? _text(args['up_name']) ??
+                  _text(_map(entry['up_args'])['up_name']) ??
+                  ''
             : (_map(entry['desc_button'])['text'] is String
                   ? _map(entry['desc_button'])['text'] as String
                   : ''),
@@ -251,6 +261,8 @@ final class AppRecommendationClient {
 
   static Map<String, Object?> _map(Object? value) =>
       value is Map<String, Object?> ? value : const {};
+  static String? _text(Object? value) =>
+      value is String && value.trim().isNotEmpty ? value.trim() : null;
   static int? _integer(Object? value) => value is int
       ? value
       : value is String
