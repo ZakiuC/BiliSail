@@ -3,7 +3,7 @@
 应用版本号只维护在根 `pubspec.yaml`（`x.y.z+N`），每个可构建的变更都会递增。
 更早版本见 [GitHub Releases](https://github.com/ZakiuC/BiliSail/releases)。
 
-## 1.7.0+23
+## 1.7.1+0
 
 ### 上游同步（CKopoer/BiliSail → 22f6296，146 个提交）
 
@@ -35,6 +35,12 @@
   media-kit 更新至 `679e6c0`；FFmpeg 9.1 播放链路。
 - 修复 `QualityTier.isHdr` 与 `isDolbyVision` 的合并重复定义，HDR 判定统一走
   `hdrVideoQualities` 与杜比视界编码。
+
+### 版本号
+
+- 跟随上游改用四位单数版本规则（`major.minor.patch+build` 各为 0–9），
+  `tool/bump_release_version.py` 在发版后按此规则递增；此前的 `1.6.0+22`
+  两位数构建号不再产生。
 
 ### 未验证
 
