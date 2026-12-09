@@ -14,6 +14,7 @@ import 'player_contract.dart';
 const _channel = MethodChannel('bilisail/hdr_video');
 
 bool get usesAppleMetalOutput => Platform.isIOS || Platform.isMacOS;
+bool get usesPresentationFeedback => usesAppleMetalOutput || Platform.isLinux;
 
 bool hasCompatibleHdrBase({
   required String profile,
@@ -58,10 +59,19 @@ final class NativeHdrOutput {
   bool verified = false;
   final Map<String, String> _original;
 
-  static Future<String?> supportedTransfer(int viewId) async {
+  Future<bool> stillPresented() async =>
+      await _channel.invokeMethod<bool>('matches', {'id': id}) == true;
+
+  static Future<String?> supportedTransfer(
+    int viewId, {
+    String? sourceTransfer,
+  }) async {
     try {
       return await _channel
-          .invokeMethod<String>('supported', {'view': viewId})
+          .invokeMethod<String>('supported', {
+            'view': viewId,
+            'transfer': ?sourceTransfer,
+          })
           .timeout(const Duration(seconds: 2), onTimeout: () => null);
     } on MissingPluginException {
       return null;
@@ -76,9 +86,10 @@ final class NativeHdrOutput {
     int viewId,
     String transfer, {
     required bool dolby,
+    required VideoDecodingMode decoding,
     required String profile,
-    void Function(NativeHdrOutput)? mountAppleLayer,
-    VoidCallback? showNegotiatedAppleLayer,
+    void Function(NativeHdrOutput)? mountNativeLayer,
+    VoidCallback? showNegotiatedLayer,
   }) async {
     int? id;
     try {
@@ -117,6 +128,8 @@ final class NativeHdrOutput {
       original[key] = previous;
     }
 
+    final appleDolby = usesAppleMetalOutput && dolby;
+    var guardedVideoToolbox = false;
     try {
       set('vo', 'null');
       if (dolby && player.getProperty('vf').contains('@bilisail_dovi:')) {
@@ -125,11 +138,20 @@ final class NativeHdrOutput {
         original['vf'] = player.getProperty('vf');
         await player.native.command(['vf', 'remove', '@bilisail_dovi']);
       }
-      if (Platform.isAndroid || usesAppleMetalOutput) {
+      if (Platform.isLinux) {
         set('wid', id.toString());
-        // Android opaque hardware frames can lose the Dolby RPU. Preserve it
-        // for both Profile 5 reshaping and Profile 8 dynamic metadata.
-        if (dolby) set('hwdec', 'no');
+        if (dolby) set('bilisail-linux-dovi', 'yes');
+        if (decoding == VideoDecodingMode.automatic) set('hwdec', 'auto');
+      } else if (Platform.isAndroid || usesAppleMetalOutput) {
+        set('wid', id.toString());
+        if (appleDolby &&
+            decoding == VideoDecodingMode.automatic &&
+            player.getProperty('bilisail-vt-dovi').isNotEmpty) {
+          // The native guard rejects incomplete frames before the VO queue.
+          set('bilisail-vt-dovi', 'yes');
+          guardedVideoToolbox = player.getProperty('bilisail-vt-dovi') == 'yes';
+        }
+        if (dolby) set('hwdec', guardedVideoToolbox ? 'videotoolbox' : 'no');
         if (Platform.isAndroid) {
           set('android-surface-size', '${size.width}x${size.height}');
         }
@@ -138,10 +160,19 @@ final class NativeHdrOutput {
         set('d3d11-output-format', 'rgb10_a2');
         set('d3d11-composition-size', '${size.width}x${size.height}');
       }
-      set('gpu-api', Platform.isWindows ? 'd3d11' : 'vulkan');
+      set(
+        'gpu-api',
+        Platform.isLinux
+            ? 'opengl'
+            : Platform.isWindows
+            ? 'd3d11'
+            : 'vulkan',
+      );
       set(
         'gpu-context',
-        usesAppleMetalOutput
+        Platform.isLinux
+            ? 'bilisail-wayland'
+            : usesAppleMetalOutput
             ? 'moltenvk'
             : Platform.isAndroid
             ? 'androidvk'
@@ -155,7 +186,7 @@ final class NativeHdrOutput {
       }
       set('target-colorspace-hint', 'yes');
       if (usesAppleMetalOutput) {
-        mountAppleLayer?.call(target);
+        mountNativeLayer?.call(target);
         // A paused frame submitted to an unattached layer may never appear.
         var attached = false;
         for (var i = 0; i < 50 && !attached; i++) {
@@ -175,17 +206,35 @@ final class NativeHdrOutput {
         final inputTransfer = player.getProperty('video-out-params/gamma');
         // Prefer the full RPU even for Profile 8. After giving software decode
         // time to supply it, accept an explicitly signaled PQ or HLG base.
+        final decoder = appleDolby ? player.getProperty('hwdec-current') : '';
+        final software = !appleDolby || decoder == 'no';
+        final decoderReady =
+            software || (guardedVideoToolbox && decoder == 'videotoolbox');
         final usableColor =
             (!dolby && (inputTransfer == 'pq' || inputTransfer == 'hlg')) ||
             matrix == 'dolbyvision' ||
             (i >= 60 &&
+                software &&
+                (!Platform.isLinux ||
+                    player.getProperty('hwdec-current') == 'no') &&
                 hasCompatibleHdrBase(
                   profile: profile,
                   matrix: matrix,
                   primaries: player.getProperty('video-out-params/primaries'),
                   transfer: inputTransfer,
                 ));
-        if (player.getProperty('current-vo') == 'gpu-next' &&
+        if (guardedVideoToolbox &&
+            i == 50 &&
+            (!decoderReady ||
+                !usableColor ||
+                player.getProperty('current-vo') != 'gpu-next' ||
+                player.getProperty('video-target-params/gamma') != transfer)) {
+          set('hwdec', 'no');
+          guardedVideoToolbox = false;
+          continue;
+        }
+        if (decoderReady &&
+            player.getProperty('current-vo') == 'gpu-next' &&
             player.getProperty('video-target-params/gamma') == transfer &&
             usableColor) {
           if (Platform.isWindows) {
@@ -197,29 +246,32 @@ final class NativeHdrOutput {
               break;
             }
           }
-          // Core Animation can drop a fully occluded drawable. Reveal only
-          // color-verified output, then wait for actual presentation.
-          if (usesAppleMetalOutput && !exposed) {
+          // A compositor can discard an occluded drawable. Reveal the
+          // negotiated layer before waiting for presentation feedback.
+          final revealing = usesPresentationFeedback && !exposed;
+          if (revealing) {
             exposed = true;
-            showNegotiatedAppleLayer?.call();
+            if (Platform.isLinux) mountNativeLayer?.call(target);
+            showNegotiatedLayer?.call();
             await WidgetsBinding.instance.endOfFrame.timeout(
               const Duration(milliseconds: 300),
               onTimeout: () {},
             );
-            if (player.getProperty('pause') == 'yes') {
-              // Updating and removing our empty overlay repaints the paused
-              // image without a seek, a time step, or touching user subtitles.
-              final overlay = id.toString();
-              await player.native.command([
-                'osd-overlay',
-                overlay,
-                'ass-events',
-                '',
-              ]);
-              await player.native.command(['osd-overlay', overlay, 'none', '']);
-            }
           }
-          if (usesAppleMetalOutput &&
+          if ((revealing || (Platform.isLinux && i % 8 == 0)) &&
+              player.getProperty('pause') == 'yes') {
+            // A newly placed Wayland buffer can be discarded. Repaint the
+            // paused frame without moving the clock or changing subtitles.
+            final overlay = id.toString();
+            await player.native.command([
+              'osd-overlay',
+              overlay,
+              'ass-events',
+              '',
+            ]);
+            await player.native.command(['osd-overlay', overlay, 'none', '']);
+          }
+          if (usesPresentationFeedback &&
               await _channel.invokeMethod<bool>('matches', {
                     'id': id,
                     'transfer': transfer,
@@ -233,7 +285,11 @@ final class NativeHdrOutput {
         }
         // Some Android MediaCodec/Vulkan combinations cannot import HDR frames.
         // Retain hardware decode whenever it supplies usable HDR color.
-        if (i == 30 && !usableColor && player.getProperty('hwdec') != 'no') {
+        if (!Platform.isLinux &&
+            !appleDolby &&
+            i == 30 &&
+            !usableColor &&
+            player.getProperty('hwdec') != 'no') {
           set('hwdec', 'no');
         }
         await Future<void>.delayed(const Duration(milliseconds: 25));
@@ -299,7 +355,7 @@ final class NativeHdrOutput {
           creationParamsCodec: const StandardMessageCodec(),
           hitTestBehavior: PlatformViewHitTestBehavior.transparent,
         ),
-        _ => _WindowsHdrSurface(key: ValueKey(id), target: id),
+        _ => _DesktopHdrSurface(key: ValueKey(id), target: id),
       },
     ),
   );
@@ -326,21 +382,21 @@ Widget buildAndroidDecoderSurface(int id) => PlatformViewLink(
   },
 );
 
-final class _WindowsHdrSurface extends LeafRenderObjectWidget {
-  const _WindowsHdrSurface({super.key, required this.target});
+final class _DesktopHdrSurface extends LeafRenderObjectWidget {
+  const _DesktopHdrSurface({super.key, required this.target});
   final int target;
   @override
   RenderBox createRenderObject(BuildContext context) =>
-      _WindowsHdrBox(target, View.of(context).devicePixelRatio);
+      _DesktopHdrBox(target, View.of(context).devicePixelRatio);
   @override
-  void updateRenderObject(BuildContext context, _WindowsHdrBox renderObject) {
+  void updateRenderObject(BuildContext context, _DesktopHdrBox renderObject) {
     renderObject.dpr = View.of(context).devicePixelRatio;
     renderObject.markNeedsPaint();
   }
 }
 
-final class _WindowsHdrBox extends RenderBox {
-  _WindowsHdrBox(this.target, this.dpr);
+final class _DesktopHdrBox extends RenderBox {
+  _DesktopHdrBox(this.target, this.dpr);
   static int _nextOwner = 0;
   final int placementId = ++_nextOwner;
   final int target;

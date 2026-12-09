@@ -23,16 +23,19 @@ class FakeCastMedia implements CastMediaRepository {
   Completer<Uri>? pending;
   RequestCancellation? token;
   int calls = 0;
-  final receiversResolve = <bool>[];
+  int? quality;
+  List<CastQuality> qualities = const [];
+  Duration? duration;
+  final receiversWithDanmaku = <bool>[];
   final requests = <CastMediaRequest>[];
   @override
   Future<CastMedia> resolve(
     CastMediaRequest request, {
-    bool receiverResolves = false,
+    bool includeReceiverDanmaku = false,
     required RequestCancellation cancellation,
   }) async {
     calls++;
-    receiversResolve.add(receiverResolves);
+    receiversWithDanmaku.add(includeReceiverDanmaku);
     requests.add(request);
     token = cancellation;
     final uri =
@@ -44,7 +47,10 @@ class FakeCastMedia implements CastMediaRepository {
       request: request,
       uri: uri,
       aid: request.aid,
-      receiverResolves: receiverResolves,
+      receiverDanmaku: includeReceiverDanmaku,
+      quality: quality,
+      qualities: qualities,
+      duration: duration,
     );
   }
 }
@@ -58,8 +64,22 @@ class FakeCastDevices implements CastDeviceRepository {
   RequestCancellation? searchToken;
   final media = <CastMedia>[];
   bool failDanmaku = false;
+  CastRemoteStatus status = const CastRemoteStatus(
+    transport: CastTransportState.unknown,
+  );
+  Completer<CastRemoteStatus>? pendingStatus;
+  RequestCancellation? statusToken;
+  int statusReads = 0;
+  bool failStatus = false;
+  bool failSeek = false;
+  Completer<void>? pendingSeek;
+  String? searchedAddress;
   @override
-  Stream<CastDevice> discover({required RequestCancellation cancellation}) {
+  Stream<CastDevice> discover({
+    String? address,
+    required RequestCancellation cancellation,
+  }) {
+    searchedAddress = address;
     searchToken = cancellation;
     return Stream.fromIterable(found);
   }
@@ -79,6 +99,7 @@ class FakeCastDevices implements CastDeviceRepository {
   Future<void> command(
     CastDevice device,
     CastCommand command, {
+    CastMedia? media,
     required RequestCancellation cancellation,
   }) async {
     calls.add('${command.name}:${device.id}');
@@ -96,6 +117,33 @@ class FakeCastDevices implements CastDeviceRepository {
   }) async {
     calls.add('danmaku:${device.id}:$enabled');
     if (failDanmaku) throw const AppFailure(AppFailureKind.playback, '不支持弹幕设置');
+  }
+
+  @override
+  Future<CastRemoteStatus> readStatus(
+    CastDevice device, {
+    CastMedia? media,
+    CastMedia? previousMedia,
+    required RequestCancellation cancellation,
+  }) async {
+    statusReads++;
+    statusToken = cancellation;
+    if (failStatus) throw const AppFailure(AppFailureKind.playback, '无法获取状态');
+    final pending = pendingStatus;
+    return pending == null ? status : pending.future;
+  }
+
+  @override
+  Future<void> seek(
+    CastDevice device,
+    Duration position, {
+    CastMedia? media,
+    bool nvaOnly = false,
+    required RequestCancellation cancellation,
+  }) async {
+    calls.add('seek:${device.id}:${position.inMilliseconds}');
+    if (failSeek) throw const AppFailure(AppFailureKind.playback, '不支持跳转');
+    await pendingSeek?.future;
   }
 
   @override

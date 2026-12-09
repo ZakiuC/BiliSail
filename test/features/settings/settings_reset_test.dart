@@ -37,8 +37,20 @@ void main() {
         defaultVideoCardHoverPlayback: videoCardHoverPlaybackForPlatform(
           platform,
         ),
+        defaultHomeCardCoverRatio: homeCardCoverRatioForPlatform(platform),
       );
+      final expectedHomeRatio = switch (platform) {
+        TargetPlatform.android || TargetPlatform.iOS => CardCoverRatio.standard,
+        _ => CardCoverRatio.widescreen,
+      };
+      final customHomeRatio = expectedHomeRatio == CardCoverRatio.standard
+          ? CardCoverRatio.widescreen
+          : CardCoverRatio.standard;
       final defaults = await repository.load();
+      expect(
+        defaults.responsiveLayout.cardCoverRatioFor(CardCoverGroup.home),
+        expectedHomeRatio,
+      );
       await repository.save(defaults);
       final expected = jsonDecode(
         (await database.readSetting('preferences.v1'))!,
@@ -54,9 +66,11 @@ void main() {
             source: RecommendationSource.desktop,
           ),
           responsiveLayout: defaults.responsiveLayout.copyWith(
+            playbackSidebarWidth: 420,
             cardCoverRatios: {
-              for (final group in CardCoverGroup.values)
-                group: CardCoverRatio.standard,
+              CardCoverGroup.home: customHomeRatio,
+              CardCoverGroup.videoDynamic: CardCoverRatio.standard,
+              CardCoverGroup.mine: CardCoverRatio.standard,
             },
           ),
           closeTabOnMiddleClick: true,
@@ -73,9 +87,10 @@ void main() {
           wheelScrollDistanceMultiplier: 4,
           wheelScrollDurationMultiplier: 3,
           autoPlay: false,
-          androidAudioOutput: (
+          featuredAutoPlay: false,
+          androidAudioOutput: defaultAndroidAudioOutput.copyWith(
             driver: AndroidAudioDriver.audiotrack,
-            mode: OpenSlPerformanceMode.none,
+            mode: AndroidAudioPerformanceMode.powerSaving,
           ),
           playbackCache: (
             videoForwardMiB: 32,
@@ -96,6 +111,7 @@ void main() {
           danmakuFontScale: 1.5,
           danmakuFont: DanmakuFontPreference.system,
           highEnergyProgressEnabled: !defaults.highEnergyProgressEnabled,
+          featuredOverlayBackgroundOpacity: 0,
           playerControlsMode:
               defaults.playerControlsMode == PlayerControlsMode.click
               ? PlayerControlsMode.dynamic
@@ -103,6 +119,7 @@ void main() {
           danmakuBlockedWords: ['blocked'],
           subtitlesEnabled: true,
           sponsorBlockMode: SponsorBlockMode.disabled,
+          sponsorBlockServerUrl: 'https://example.com/sponsor',
           sponsorBlockBottomPadding: 40,
           sponsorBlockCategories: [],
           shortcuts: const ShortcutSettings.defaults()
@@ -117,7 +134,12 @@ void main() {
         ],
       );
       addTearDown(container.dispose);
-      await container.read(settingsControllerProvider.future);
+      final custom = await container.read(settingsControllerProvider.future);
+      expect(custom.responsiveLayout.playbackSidebarWidth, 420);
+      expect(
+        custom.responsiveLayout.cardCoverRatioFor(CardCoverGroup.home),
+        customHomeRatio,
+      );
 
       await container
           .read(settingsControllerProvider.notifier)
@@ -141,7 +163,10 @@ void main() {
         expect(settings.font, AppFontPreference.douyinSans);
         expect(settings.autoCollapsePlaybackSidebar, isFalse);
         expect(settings.rememberPlaybackRate, isTrue);
+        expect(settings.featuredOverlayBackgroundOpacity, 54);
+        expect(settings.featuredAutoPlay, isTrue);
         expect(settings.defaultDynamicTab, DynamicPageTab.dynamic);
+        expect(settings.responsiveLayout.playbackSidebarWidth, 380);
         expect(settings.checkPrereleaseUpdates, isFalse);
         expect(settings.navigationMode, defaults.navigationMode);
         expect(
@@ -152,7 +177,11 @@ void main() {
           CardCoverGroup.values.map(
             settings.responsiveLayout.cardCoverRatioFor,
           ),
-          everyElement(CardCoverRatio.widescreen),
+          [
+            expectedHomeRatio,
+            CardCoverRatio.widescreen,
+            CardCoverRatio.widescreen,
+          ],
         );
         expect(settings.closeTabOnMiddleClick, isFalse);
         expect(settings.closeTabOnRightClick, isFalse);

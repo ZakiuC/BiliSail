@@ -3,6 +3,8 @@ import '../../support/material_tooltip_finder.dart';
 import 'dart:async';
 
 import 'package:bilisail/core/platform/external_links.dart';
+import 'package:bilisail/core/platform/passport_captcha.dart';
+import 'package:bilisail/domain/app_failure.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
 import 'package:bilisail/domain/video.dart';
 import 'package:bilisail/features/auth/application/auth_controller.dart';
@@ -225,6 +227,109 @@ void main() {
       expect(findMaterialTooltip('已投 2 枚'), findsOneWidget);
     },
   );
+  testWidgets('an uncertain coin action becomes a read-only status check', (
+    tester,
+  ) async {
+    enableDesktopWindowing(tester);
+    final repo = FakeActions()..pending = Completer<void>();
+    await pumpActions(tester, repo, signedIn: true);
+    await tester.tap(findMaterialTooltip('投币 0'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1 枚'));
+    await tester.pumpAndSettle();
+    repo.pending!.completeError(const UnknownWriteOutcome());
+    await tester.pumpAndSettle();
+    expect(repo.calls, ['load', 'coin:1']);
+
+    await tester.tap(findMaterialTooltip('核对投币状态'));
+    await tester.pumpAndSettle();
+    expect(repo.calls, ['load', 'coin:1', 'load']);
+    expect(find.text('为视频投币'), findsNothing);
+    expect(findMaterialTooltip('投币 0'), findsOneWidget);
+  });
+
+  testWidgets('Android reposts only allow one coin', (tester) async {
+    final repo = FakeActions();
+    await pumpActions(
+      tester,
+      repo,
+      signedIn: true,
+      detail: VideoDetail(
+        summary: testDetail.summary,
+        description: '',
+        parts: testDetail.parts,
+        aid: '11',
+        coinCount: 0,
+        coinLimit: 1,
+      ),
+    );
+    await tester.tap(findMaterialTooltip('投币 0'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 枚'), findsNothing);
+    expect(repo.calls, ['load']);
+    await tester.tap(find.text('1 枚'));
+    await tester.pumpAndSettle();
+    expect(repo.calls, ['load', 'coin:1']);
+    await tester.tap(findMaterialTooltip('已投 1 枚'));
+    await tester.pumpAndSettle();
+    expect(find.text('为视频投币'), findsNothing);
+    expect(repo.calls, ['load', 'coin:1']);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  testWidgets(
+    'coin verification stays in the app and completes the selected coin',
+    (tester) async {
+      final repo = FakeActions()..requiresCoinCaptcha = true;
+      final proof = Completer<PassportCaptchaProof?>();
+      await pumpActions(
+        tester,
+        repo,
+        signedIn: true,
+        openLink: (_) async => fail('Unexpected external launch'),
+        presentCaptcha: (_, gt, challenge, cancellation) {
+          expect(gt, 'fixture-gt');
+          expect(challenge, 'fixture-challenge');
+          expect(cancellation.isCancelled, isFalse);
+          return proof.future;
+        },
+      );
+
+      await tester.tap(findMaterialTooltip('投币 0'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('1 枚'));
+      await tester.pumpAndSettle();
+      expect(repo.calls, ['load', 'coin:1', 'captcha']);
+      expect(find.text('打开官方页面'), findsNothing);
+      expect(findMaterialTooltip('已投 1 枚'), findsNothing);
+      proof.complete(const PassportCaptchaProof('solved', 'result', 'proof'));
+      await tester.pumpAndSettle();
+      expect(repo.calls, ['load', 'coin:1', 'captcha', 'verified:1']);
+      expect(findMaterialTooltip('已投 1 枚'), findsOneWidget);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.windows,
+    }),
+  );
+
+  testWidgets('cancelling coin verification neither opens nor retries', (
+    tester,
+  ) async {
+    final repo = FakeActions()..requiresCoinCaptcha = true;
+    await pumpActions(
+      tester,
+      repo,
+      signedIn: true,
+      openLink: (_) async => fail('Unexpected external launch'),
+      presentCaptcha: (_, _, _, _) async => null,
+    );
+
+    await tester.tap(findMaterialTooltip('投币 0'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1 枚'));
+    await tester.pumpAndSettle();
+    expect(findMaterialTooltip('投币 0'), findsOneWidget);
+    expect(repo.calls, ['load', 'coin:1', 'captcha']);
+  });
   testWidgets('like feedback uses a transient notice', (tester) async {
     final repo = FakeActions();
     await pumpActions(tester, repo, signedIn: true);
@@ -267,6 +372,7 @@ Future<void> pumpActions(
   VoidCallback? onReload,
   VoidCallback? onDownload,
   Future<bool> Function(Uri)? openLink,
+  VideoCoinCaptchaPresenter? presentCaptcha,
 }) async {
   await tester.pumpWidget(
     ProviderScope(
@@ -275,6 +381,8 @@ Future<void> pumpActions(
         videoActionsRepositoryProvider.overrideWithValue(repo),
         if (openLink != null)
           externalLinkOpenerProvider.overrideWithValue(openLink),
+        if (presentCaptcha != null)
+          videoCoinCaptchaPresenterProvider.overrideWithValue(presentCaptcha),
       ],
       child: MaterialApp(
         builder: AppNoticeHost.builder,
@@ -323,6 +431,7 @@ class FakeActions implements VideoActionsRepository {
   final calls = <String>[];
   Completer<void>? pending;
   bool fail = false;
+  bool requiresCoinCaptcha = false;
   String? sentText;
   Duration? sentPosition;
   @override
@@ -357,8 +466,23 @@ class FakeActions implements VideoActionsRepository {
   Future<void> coin(
     VideoActionTarget target,
     int count,
-    RequestCancellation cancellation,
-  ) => write('coin:$count');
+    RequestCancellation cancellation, {
+    VideoCoinCaptchaSolver? solveCaptcha,
+  }) async {
+    await write('coin:$count');
+    if (!requiresCoinCaptcha) return;
+    calls.add('captcha');
+    final proof = await solveCaptcha?.call(
+      'fixture-gt',
+      'fixture-challenge',
+      cancellation,
+    );
+    if (proof == null) {
+      throw const AppFailure(AppFailureKind.cancelled, '请求已取消');
+    }
+    calls.add('verified:$count');
+  }
+
   @override
   Future<void> like(
     VideoActionTarget target,

@@ -114,6 +114,7 @@ final class ApiVideoSummary {
     this.recommendationFeedback,
     this.featuredTrackId,
     this.previewCid,
+    this.partCount,
     this.access = const ApiVideoAccess(),
   });
   final String bvid;
@@ -134,7 +135,16 @@ final class ApiVideoSummary {
   final ApiRecommendationFeedback? recommendationFeedback;
   final String? featuredTrackId;
   final String? previewCid;
+  final int? partCount;
   final ApiVideoAccess access;
+}
+
+enum ApiRecommendationFeedbackReason {
+  content('1'),
+  uploader('4');
+
+  const ApiRecommendationFeedbackReason(this.id);
+  final String id;
 }
 
 final class ApiRecommendationFeedback {
@@ -143,8 +153,10 @@ final class ApiRecommendationFeedback {
     required this.goto,
     required this.trackId,
     required this.ownerMid,
+    this.reason = ApiRecommendationFeedbackReason.content,
   });
   final String aid, goto, trackId, ownerMid;
+  final ApiRecommendationFeedbackReason reason;
 }
 
 final class ApiVideoPage {
@@ -310,6 +322,7 @@ final class ApiVideoDetail {
     this.ownerMid,
     this.likeCount,
     this.coinCount,
+    this.coinLimit = 2,
     this.favoriteCount,
     this.shareCount,
     this.collection,
@@ -333,6 +346,7 @@ final class ApiVideoDetail {
   final String? ownerMid;
   final int? likeCount;
   final int? coinCount;
+  final int coinLimit;
   final int? favoriteCount;
   final int? shareCount;
   final ApiVideoCollection? collection;

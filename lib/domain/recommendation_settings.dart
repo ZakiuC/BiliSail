@@ -9,6 +9,7 @@ enum RecommendationSurface { recommended, discovery, related }
 final class RecommendationSettings {
   RecommendationSettings({
     this.source = RecommendationSource.web,
+    int appColumn = defaultAppRecommendationColumn,
     this.featuredSource = FeaturedSource.automatic,
     this.openStoryCardsInFeed = _defaultOpenStoryCardsInFeed,
     this.reportInteractions = _defaultReportInteractions,
@@ -21,7 +22,10 @@ final class RecommendationSettings {
     List<String> categoryKeywords = const [],
     this.exemptFollowed = true,
     this.filterRelated = true,
-  }) : minimumLikeRatio =
+  }) : appColumn = appRecommendationColumns.contains(appColumn)
+           ? appColumn
+           : defaultAppRecommendationColumn,
+       minimumLikeRatio =
            minimumLikeRatio >= 0 && minimumLikeRatio <= maximumLikeRatio
            ? minimumLikeRatio
            : 0,
@@ -40,7 +44,8 @@ final class RecommendationSettings {
   const RecommendationSettings.defaults({
     this.source = RecommendationSource.web,
     this.featuredSource = FeaturedSource.automatic,
-  }) : openStoryCardsInFeed = _defaultOpenStoryCardsInFeed,
+  }) : appColumn = defaultAppRecommendationColumn,
+       openStoryCardsInFeed = _defaultOpenStoryCardsInFeed,
        reportInteractions = _defaultReportInteractions,
        keepPrevious = false,
        showPreviousMarker = true,
@@ -52,7 +57,7 @@ final class RecommendationSettings {
        exemptFollowed = true,
        filterRelated = true;
 
-  static const _defaultOpenStoryCardsInFeed = true;
+  static const _defaultOpenStoryCardsInFeed = false;
   static const _defaultReportInteractions = true;
   static const likeRatios = [0, 1, 2, 3, 4];
   static const durations = [0, 30, 60, 90, 120];
@@ -66,6 +71,7 @@ final class RecommendationSettings {
   final bool openStoryCardsInFeed, reportInteractions;
   final bool keepPrevious, showPreviousMarker, exemptFollowed, filterRelated;
   final RecommendationSource source;
+  final int appColumn;
   final FeaturedSource featuredSource;
   final int minimumLikeRatio, minimumDurationSeconds, minimumPlayCount;
   final List<String> titleKeywords, categoryKeywords;
@@ -115,6 +121,7 @@ final class RecommendationSettings {
               .where((item) => item.name == value['source'])
               .firstOrNull ??
           defaultSource,
+      appColumn: number('appColumn'),
       featuredSource:
           FeaturedSource.values
               .where((s) => s.name == value['featuredSource'])
@@ -142,6 +149,7 @@ final class RecommendationSettings {
 
   Map<String, Object?> toJson() => {
     'source': source.name,
+    'appColumn': appColumn,
     'featuredSource': featuredSource.name,
     'openStoryCardsInFeed': openStoryCardsInFeed,
     'reportInteractions': reportInteractions,
@@ -158,6 +166,7 @@ final class RecommendationSettings {
 
   RecommendationSettings copyWith({
     RecommendationSource? source,
+    int? appColumn,
     FeaturedSource? featuredSource,
     bool? openStoryCardsInFeed,
     bool? reportInteractions,
@@ -172,6 +181,7 @@ final class RecommendationSettings {
     bool? filterRelated,
   }) => RecommendationSettings(
     source: source ?? this.source,
+    appColumn: appColumn ?? this.appColumn,
     featuredSource: featuredSource ?? this.featuredSource,
     openStoryCardsInFeed: openStoryCardsInFeed ?? this.openStoryCardsInFeed,
     reportInteractions: reportInteractions ?? this.reportInteractions,

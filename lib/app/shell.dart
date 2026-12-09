@@ -5,11 +5,13 @@ import 'dart:ui' show ViewFocusEvent, ViewFocusState;
 import 'package:bili_player/bili_player.dart' show PlaybackPhase;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show OverflowBoxFit;
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 
 import '../domain/course_address.dart';
 import '../core/platform/window_caption.dart';
+import '../core/platform/window_service.dart';
 import '../core/platform/window_size_policy.dart';
 import '../features/feed/domain/home_channel.dart';
 import '../features/playback/application/playback_manager.dart';
@@ -53,9 +55,9 @@ typedef WorkspacePageBuilder = Widget Function(
   WorkspaceTab tab,
 );
 typedef WorkspacePageScopeBuilder = Widget Function(
-  BuildContext context,
   WorkspaceTab tab,
   Widget child,
+  ValueChanged<String> openContentLink,
 );
 typedef DragRegionBuilder = Widget Function(BuildContext context, Widget child);
 typedef WorkspaceWindowBuilder = Widget Function(
@@ -125,15 +127,29 @@ final class WorkspacePageHeader extends InheritedWidget {
   static Widget wrap(BuildContext context, Widget page) {
     final header = context
         .dependOnInheritedWidgetOfExactType<WorkspacePageHeader>();
-    return header == null
-        ? page
-        : Column(
-            children: [
-              header.builder(context),
-              Expanded(child: page),
-            ],
-          );
+    return header == null ? page : _withHeader(header.builder(context), page);
   }
+
+  static Widget _withHeader(Widget header, Widget page) => LayoutBuilder(
+    builder: (context, constraints) => Column(
+      children: [
+        ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: constraints.maxHeight),
+          child: ClipRect(
+            child: OverflowBox(
+              // Keep the search field laid out when the keyboard leaves less
+              // room than the header and its category bar normally need.
+              alignment: Alignment.topCenter,
+              maxHeight: double.infinity,
+              fit: OverflowBoxFit.deferToChild,
+              child: header,
+            ),
+          ),
+        ),
+        Expanded(child: page),
+      ],
+    ),
+  );
 
   @override
   bool updateShouldNotify(WorkspacePageHeader oldWidget) =>
@@ -158,10 +174,11 @@ final class BiliAppShell extends StatefulWidget {
     this.closeTabOnMiddleClick = false,
     this.closeTabOnRightClick = false,
     this.closeTabOnDoubleClick = false,
-    this.sidebarStyle = SidebarStyle.automatic,
+    this.sidebarStyle = AppSettings.defaultSidebarStyle,
     this.navigationBarBreakpoint = 600,
     this.sidebarExpandedWidth = 1600,
     this.navigationBarMode = NavigationBarMode.automatic,
+    this.showFeaturedNavigation = true,
     this.sidebarCollapsed,
     this.defaultDynamicTab = DynamicPageTab.dynamic,
     this.onSidebarCollapsedChanged,
@@ -181,6 +198,7 @@ final class BiliAppShell extends StatefulWidget {
   final int navigationBarBreakpoint;
   final int sidebarExpandedWidth;
   final NavigationBarMode navigationBarMode;
+  final bool showFeaturedNavigation;
   final bool? sidebarCollapsed;
   final DynamicPageTab defaultDynamicTab;
   final ValueChanged<bool>? onSidebarCollapsedChanged;
@@ -254,9 +272,22 @@ final class _BiliAppShellState extends State<BiliAppShell>
     displaySize: WindowSizePolicy.displaySize(View.of(context)),
     availableWidth: width,
   );
-  bool get _compactChannels => _compactLayout(
-    MediaQuery.sizeOf(context).width - MediaQuery.paddingOf(context).horizontal,
-  );
+  bool get _compactChannels => _compactLayout(_navigationWidth);
+  double get _navigationWidth =>
+      MediaQuery.sizeOf(context).width -
+      MediaQuery.paddingOf(context).horizontal;
+  List<WorkspaceSection> get _primarySections => [
+    WorkspaceSection.home,
+    if (widget.showFeaturedNavigation) WorkspaceSection.featured,
+    WorkspaceSection.dynamic,
+    if (!_compactChannels) WorkspaceSection.live,
+    WorkspaceSection.mine,
+  ];
+  List<WorkspaceSection> get _bottomSections => [
+    ..._primarySections,
+    if (!_compactChannels) WorkspaceSection.settings,
+  ];
+
   bool _usesBottomNavigation(double width) {
     final compact = _compactLayout(width);
     if (_mobile && compact) return true;
@@ -269,6 +300,18 @@ final class _BiliAppShellState extends State<BiliAppShell>
 
   bool get _canReturnFromMessages =>
       _mobile && _workspace.canReturnFromMessages;
+
+  bool get _canReturnHome {
+    final tab = _displayTab;
+    if (!tab.pinned ||
+        !tab.isRoot ||
+        !_usesBottomNavigation(_navigationWidth)) {
+      return false;
+    }
+    final section = sectionForLocation(tab.location, compact: _compactChannels);
+    return section != WorkspaceSection.home &&
+        _bottomSections.contains(section);
+  }
 
   bool get _desktopDual =>
       _dualTabs && widget.playbackWindowBuilder != null && !_windowFailed;
@@ -291,32 +334,30 @@ final class _BiliAppShellState extends State<BiliAppShell>
     if (mounted) setState(() {});
   }
 
-  bool get _canGoBack =>
-      (_pageBack[_displayTab.id]?.canGoBack ?? false) ||
-      _canReturnFromMessages ||
-      (_desktopDual ? _workspace.canGoBackBrowsing : _workspace.canGoBack);
+  bool get _canGoBack {
+    if ((_pageBack[_displayTab.id]?.canGoBack ?? false) ||
+        _canReturnFromMessages ||
+        _canReturnHome) {
+      return true;
+    }
+    if (_mobile && _multipleTabs) return !_displayTab.pinned;
+    return _desktopDual ? _workspace.canGoBackBrowsing : _workspace.canGoBack;
+  }
 
   bool _goBackWithinPage() => _pageBack[_displayTab.id]?.goBack() ?? false;
 
-  bool get _canGestureBack => !_dualTabs && !_singlePage
-      ? (_pageBack[_displayTab.id]?.canGoBack ?? false) ||
-            (_ios && _canReturnFromMessages) ||
-            !_displayTab.pinned
+  bool get _backClosesSeparateTab =>
+      _multipleTabs && !_canReturnFromMessages && !_canReturnHome;
+
+  bool get _canGestureBack => _backClosesSeparateTab
+      ? (_pageBack[_displayTab.id]?.canGoBack ?? false) || !_displayTab.pinned
       : _canGoBack;
 
   void _closeCurrentTabOrBackWithinPage() {
     if (!_goBackWithinPage()) _closeTab(_workspace.activeId);
   }
 
-  void _gestureBack() {
-    // Separate tabs close just like the close command; visit history can
-    // otherwise select an old player while retaining the page being left.
-    if (!_dualTabs && !_singlePage && !(_ios && _canReturnFromMessages)) {
-      _closeCurrentTabOrBackWithinPage();
-    } else {
-      _goBack();
-    }
-  }
+  void _gestureBack() => _goBack(closeSeparateTab: true);
 
   TabPagingProgress _pagingFor(WorkspaceTab tab) {
     final settings = tab.location.path == '/settings';
@@ -343,18 +384,17 @@ final class _BiliAppShellState extends State<BiliAppShell>
     ), () => TabPagingProgress(index.toDouble()));
   }
 
-  bool get _dualTabs =>
-      (widget.navigationMode ?? defaultWorkspaceNavigationMode) ==
-      WorkspaceNavigationMode.dualTabs;
-
-  bool get _singlePage =>
-      (widget.navigationMode ?? defaultWorkspaceNavigationMode) ==
-      WorkspaceNavigationMode.singlePage;
+  WorkspaceNavigationMode get _navigationMode =>
+      widget.navigationMode ?? defaultWorkspaceNavigationMode;
+  bool get _dualTabs => _navigationMode == WorkspaceNavigationMode.dualTabs;
+  bool get _singlePage => _navigationMode == WorkspaceNavigationMode.singlePage;
+  bool get _multipleTabs =>
+      _navigationMode == WorkspaceNavigationMode.multipleTabs;
 
   bool get _playerShowsNavigation => switch (Theme.of(context).platform) {
     TargetPlatform.android => _singlePage || _dualTabs,
     // Single/dual mode already has a persistent playback header on iOS.
-    TargetPlatform.iOS => !_singlePage && !_dualTabs,
+    TargetPlatform.iOS => _multipleTabs,
     _ => false,
   };
 
@@ -394,7 +434,13 @@ final class _BiliAppShellState extends State<BiliAppShell>
     }
     if (widget.location != oldWidget.location) {
       final uri = Uri.parse(widget.location);
-      if (!_workspace.acceptRoute(uri)) {
+      if (!_workspace.acceptRoute(
+        uri,
+        // Closing a notification's detail should reveal the retained inbox,
+        // even when other tabs were already open to its right.
+        insertAfterActive:
+            _mobile && _multipleTabs && _workspace.active.isMessages,
+      )) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           showAppNotice(context, '最多打开 16 个标签页，请先关闭不用的标签');
@@ -528,6 +574,19 @@ final class _BiliAppShellState extends State<BiliAppShell>
     _commitWorkspace();
   }
 
+  void _openContentLink(WorkspaceTab source, String location) {
+    context.openWorkspaceLink(location);
+    if (!_desktopDual || !source.isPlayback) return;
+    final target = WorkspaceTab(id: source.id, location: Uri.parse(location));
+    if (target.isPlayback) return;
+    // Commit the browse route before transferring focus out of the player.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _desktopDual && !_workspace.active.isPlayback) {
+        widget.onActivateBrowser?.call();
+      }
+    });
+  }
+
   void _openBackgroundTab(Uri location) {
     if (!mounted || _dualTabs || _singlePage) return;
     if (_workspace.tabs.length >= WorkspaceTabs.maximumTabs) {
@@ -587,25 +646,37 @@ final class _BiliAppShellState extends State<BiliAppShell>
     // Metadata can already be available during a retained page's build.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
-          !_workspace.updateVideoTitle(tab.id, title, location: tab.location)) {
+          !_workspace.updatePlaybackTitle(
+            tab.id,
+            title,
+            location: tab.location,
+          )) {
         return;
       }
       setState(() {});
     });
   }
 
-  void _closeTab(String id) {
+  bool _closeTab(String id) {
     final wasActive = id == _workspace.activeId;
-    if (!_workspace.close(id)) return;
+    if (!_workspace.close(id)) return false;
     _tabKeys.removeWhere((key, _) => key.$1 == id || key.$3 == id);
     _searchDrafts.remove(id);
     _prunePages();
     setState(() {});
     if (wasActive) _commitWorkspace();
+    return true;
   }
 
-  bool _goBack() {
+  bool _goBack({bool closeSeparateTab = false}) {
     if (_goBackWithinPage()) return true;
+    if (_canReturnHome) {
+      _selectSection(WorkspaceSection.home, compact: true);
+      return true;
+    }
+    if ((_mobile || closeSeparateTab) && _backClosesSeparateTab) {
+      return _closeTab(_displayTab.id);
+    }
     if (!(_canReturnFromMessages
         ? _workspace.returnFromMessages()
         : _desktopDual
@@ -645,10 +716,12 @@ final class _BiliAppShellState extends State<BiliAppShell>
           mounted &&
           widget.location == location &&
           !_canGoBack) {
-        // Android's SystemNavigator.pop finishes the Activity without a
-        // cancelable desktop exit notification. Drain shared resources first.
-        await widget.onExitRequested?.call();
-        await SystemNavigator.pop();
+        try {
+          await widget.onExitRequested?.call();
+        } finally {
+          // Even a partial cleanup leaves this engine unsuitable for relaunch.
+          await WindowService.finishAndroidTask();
+        }
       }
     } finally {
       _exitConfirmationOpen = false;
@@ -845,16 +918,16 @@ final class _BiliAppShellState extends State<BiliAppShell>
     );
     final windowBuilder = widget.playbackWindowBuilder;
     final localBack = _pageBack[_displayTab.id]?.canGoBack ?? false;
-    final destination =
-        _ios && !_singlePage && !_dualTabs && !_canReturnFromMessages
+    final destination = _canReturnHome
+        ? null
+        : _mobile && _backClosesSeparateTab
         ? _workspace.destinationAfterClosingActive
         : _workspace.backDestination(
             fromMessages: _canReturnFromMessages,
             includePlayback: _ios,
           );
-    final iosPreview =
-        _ios &&
-        !localBack &&
+    final canPreview =
+        _mobile &&
         widget.pageBuilder != null &&
         destination != null &&
         _workspace.shouldMount(destination.id) &&
@@ -872,7 +945,7 @@ final class _BiliAppShellState extends State<BiliAppShell>
       // A local dismissal may become unavailable before the shell rebuilds.
       // Its gesture must never fall through and close the underlying page.
       onBack: _ios && localBack ? _goBackWithinPage : _gestureBack,
-      iosPreviewAvailable: iosPreview,
+      iosPreviewAvailable: _ios && !localBack && canPreview,
       iosTransitionBuilder: (progress, previewing, child) =>
           WorkspaceBackPresentation(
             progress: progress,
@@ -883,7 +956,7 @@ final class _BiliAppShellState extends State<BiliAppShell>
             destination: previewing ? destination : null,
             child: child,
           ),
-      child: _withBackPreview(context, main),
+      child: _withBackPreview(context, main, canPreview ? destination : null),
     );
     if (windowBuilder == null) return presented;
     final playback = _desktopDual
@@ -921,17 +994,13 @@ final class _BiliAppShellState extends State<BiliAppShell>
     Widget pages,
   ) => WorkspaceFrameTab(
     tab: tab,
-    child: MobilePlaybackStatusBar(
-      enabled: tab.isPlayback,
+    child: Builder(
       builder: (context) => Scaffold(
         backgroundColor: _android || _compactChannels
             ? Theme.of(context).colorScheme.surface
             : null,
         floatingActionButton:
-            _usesBottomNavigation(
-                  MediaQuery.sizeOf(context).width -
-                      MediaQuery.paddingOf(context).horizontal,
-                ) &&
+            _usesBottomNavigation(_navigationWidth) &&
                 _dualTabs &&
                 !_desktopDual &&
                 !tab.isPlayback &&
@@ -946,185 +1015,186 @@ final class _BiliAppShellState extends State<BiliAppShell>
                 child: const Icon(Icons.play_arrow_rounded),
               )
             : null,
-        body: SafeArea(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final compact = _usesBottomNavigation(constraints.maxWidth);
-              final bottomNavigation =
-                  compact &&
-                  !tab.isPlayback &&
-                  !tab.isProfile &&
-                  !tab.hasOwnNavigation;
-              final extended = switch (widget.sidebarStyle) {
-                SidebarStyle.automatic =>
-                  constraints.maxWidth >= widget.sidebarExpandedWidth,
-                SidebarStyle.expanded => true,
-                SidebarStyle.compact => false,
-              };
-              final playback = _workspace.latestPlayback;
-              final captionTools = workspaceHeaderVisibleForPlatform(
-                Theme.of(context).platform,
-              );
-              final navigationTools = compact
-                  ? null
-                  : Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
+        body: LayoutBuilder(
+          builder: (context, constraints) {
+            final availableWidth = constraints
+                .deflate(MediaQuery.paddingOf(context))
+                .maxWidth;
+            final compact = _usesBottomNavigation(availableWidth);
+            final bottomNavigation =
+                compact &&
+                !tab.isPlayback &&
+                !tab.isProfile &&
+                !tab.hasOwnNavigation &&
+                !(_pageBack[tab.id]?.hidesBottomNavigation ?? false);
+            final extended = switch (widget.sidebarStyle) {
+              SidebarStyle.automatic =>
+                availableWidth >= widget.sidebarExpandedWidth,
+              SidebarStyle.expanded => true,
+              SidebarStyle.compact => false,
+            };
+            final playback = _workspace.latestPlayback;
+            final captionTools = workspaceHeaderVisibleForPlatform(
+              Theme.of(context).platform,
+            );
+            final mobileLandscape =
+                _mobile &&
+                MediaQuery.orientationOf(context) == Orientation.landscape;
+            final showSidebarToggle =
+                !compact && (!mobileLandscape || _sidebarCollapsed);
+            final showPlaybackReturn =
+                !compact &&
+                !tab.isPlayback &&
+                (!mobileLandscape || playback != null);
+            final navigationTools = showSidebarToggle || showPlaybackReturn
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (showSidebarToggle)
                         _sidebarToggle(context, caption: captionTools),
-                        if (!tab.isPlayback)
-                          _returnToPlaybackButton(
-                            context,
-                            enabled: playback != null,
-                            caption: captionTools,
-                          ),
-                      ],
-                    );
-              final colors = Theme.of(context).colorScheme;
-              return Column(
-                children: [
-                  if (_dualTabs || _singlePage) ...[
-                    if (!_android && widget.windowControlsBuilder != null)
-                      _dualWindowCaption(
-                        context,
-                        navigationTools: navigationTools,
-                      )
-                    else if (!_android && !_desktopDual && tab.isPlayback)
-                      _playbackHeader(context, navigationTools: navigationTools)
-                    else if (navigationTools != null)
-                      SizedBox(
-                        key: const ValueKey('workspace-sidebar-toolbar'),
-                        height: captionTools ? desktopCaptionHeight : 40,
-                        child: Row(children: [navigationTools]),
-                      ),
-                  ] else
-                    _tabStrip(context, navigationTools: navigationTools),
-                  Expanded(
-                    child: BottomNavigationScrollRegion(
-                      destination: (tab.id, tab.location),
-                      navigation: bottomNavigation
-                          ? _bottomNavigation(context)
-                          : null,
-                      navigationHeight: _bottomNavigationHeight,
-                      // Scaffold removes the keyboard insets from its body's MediaQuery.
-                      keyboardOpen: View.of(context).viewInsets.bottom > 0,
-                      manualToggle: tab.isFeatured,
-                      featuredSidebarNavigation:
-                          !compact && (tab.isFeatured || tab.isStory)
-                          ? (
-                              placement: FeaturedNavigationPlacement.sidebar,
-                              visible: !_sidebarCollapsed,
-                              onToggle: _toggleSidebar,
-                            )
-                          : null,
-                      child: Row(
-                        key: const ValueKey('workspace-body'),
+                      if (showPlaybackReturn)
+                        _returnToPlaybackButton(
+                          context,
+                          enabled: playback != null,
+                          caption: captionTools,
+                        ),
+                    ],
+                  )
+                : null;
+            final colors = Theme.of(context).colorScheme;
+            final header = [
+              if (_dualTabs || _singlePage) ...[
+                if (!_android && widget.windowControlsBuilder != null)
+                  _dualWindowCaption(context, navigationTools: navigationTools)
+                else if (!_android && !_desktopDual && tab.isPlayback)
+                  _playbackHeader(context, navigationTools: navigationTools)
+                else if (navigationTools != null)
+                  SizedBox(
+                    key: const ValueKey('workspace-sidebar-toolbar'),
+                    height: captionTools ? desktopCaptionHeight : 40,
+                    child: Row(children: [navigationTools]),
+                  ),
+              ] else
+                _tabStrip(context, navigationTools: navigationTools),
+            ];
+            return BottomNavigationScrollRegion(
+              destination: (tab.id, tab.location),
+              navigation: bottomNavigation ? _bottomNavigation(context) : null,
+              navigationHeight: _bottomNavigationHeight,
+              // Scaffold removes the keyboard insets from its body's MediaQuery.
+              keyboardOpen: View.of(context).viewInsets.bottom > 0,
+              manualToggle: tab.isFeatured,
+              featuredSidebarNavigation:
+                  !compact && (tab.isFeatured || tab.isStory)
+                  ? (
+                      placement: FeaturedNavigationPlacement.sidebar,
+                      visible: !_sidebarCollapsed,
+                      onToggle: _toggleSidebar,
+                    )
+                  : null,
+              // Paint behind the top inset while keeping the workspace inside it.
+              frameBuilder: (_, body, featuredBottomCollapsed) =>
+                  MobilePlaybackStatusBar(
+                    enabled: tab.isPlayback || featuredBottomCollapsed,
+                    compactDisplayOnly: !featuredBottomCollapsed,
+                    builder: (_) => SafeArea(
+                      child: Column(
                         children: [
-                          _sidebarRegion(
-                            context,
-                            compact: compact,
-                            extended: extended,
-                          ),
-                          Expanded(
-                            child: AnimatedPadding(
-                              duration: compact || shouldReduceMotion(context)
-                                  ? Duration.zero
-                                  : const Duration(milliseconds: 240),
-                              curve: Curves.easeInOutCubic,
-                              padding: compact
-                                  ? EdgeInsets.zero
-                                  : EdgeInsets.fromLTRB(
-                                      _sidebarCollapsed ? 16 : 0,
-                                      12,
-                                      16,
-                                      16,
-                                    ),
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(
-                                  compact ? 0 : 18,
-                                ),
-                                child: ColoredBox(
-                                  color: colors.surface,
-                                  // Switching a retained root restores dense image
-                                  // lists. Keep that content stationary while the
-                                  // bottom bar animates its selected destination.
-                                  child: RepaintBoundary(
-                                    key: const ValueKey(
-                                      'workspace-primary-content',
-                                    ),
-                                    child: ScrollHeaderRegion(
-                                      enabled: compact,
-                                      child: ScrollHeaderLayout(
-                                        enabled: compact,
-                                        header:
-                                            compact &&
-                                                tab.location.path !=
-                                                    '/search' &&
-                                                !tab.isPlayback &&
-                                                !tab.isProfile &&
-                                                !tab.hasOwnNavigation &&
-                                                !tab.isMessages &&
-                                                sectionForLocation(
-                                                      tab.location,
-                                                      compact: _compactChannels,
-                                                    ) ==
-                                                    WorkspaceSection.home
-                                            ? _tools(context)
-                                            : const SizedBox.shrink(),
-                                        child: Column(
-                                          children: [
-                                            if (tab.location.path !=
-                                                    '/search' &&
-                                                !tab.isPlayback &&
-                                                !tab.isProfile &&
-                                                !tab.hasOwnNavigation &&
-                                                !tab.isMessages &&
-                                                !tab.isFeatured)
-                                              LayoutBuilder(
-                                                builder: (context, bounds) =>
-                                                    _navigationHeader(
-                                                      context,
-                                                      bounds,
-                                                      _channelBar(
-                                                        context,
-                                                        compact: compact,
-                                                      ),
-                                                      showTools: compact
-                                                          ? false
-                                                          : null,
-                                                      compact: compact,
-                                                    ),
-                                              ),
-                                            Expanded(
-                                              child: PageToolbarLeading(
-                                                leading:
-                                                    tab.isMessages &&
-                                                        _frameShowsBack(
-                                                          context,
-                                                        ) &&
-                                                        widget.windowControlsBuilder ==
-                                                            null
-                                                    ? _backButton()
+                          ...header,
+                          Expanded(child: body),
+                        ],
+                      ),
+                    ),
+                  ),
+              child: Row(
+                key: const ValueKey('workspace-body'),
+                children: [
+                  _sidebarRegion(context, compact: compact, extended: extended),
+                  Expanded(
+                    child: AnimatedPadding(
+                      duration: compact || shouldReduceMotion(context)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 240),
+                      curve: Curves.easeInOutCubic,
+                      padding: compact
+                          ? EdgeInsets.zero
+                          : EdgeInsets.fromLTRB(
+                              _sidebarCollapsed ? 16 : 0,
+                              12,
+                              16,
+                              16,
+                            ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(compact ? 0 : 18),
+                        child: ColoredBox(
+                          color: colors.surface,
+                          // Switching a retained root restores dense image
+                          // lists. Keep that content stationary while the
+                          // bottom bar animates its selected destination.
+                          child: RepaintBoundary(
+                            key: const ValueKey('workspace-primary-content'),
+                            child: ScrollHeaderRegion(
+                              enabled: compact,
+                              child: ScrollHeaderLayout(
+                                enabled: compact,
+                                header:
+                                    compact &&
+                                        tab.location.path != '/search' &&
+                                        !tab.isPlayback &&
+                                        !tab.isProfile &&
+                                        !tab.hasOwnNavigation &&
+                                        !tab.isMessages &&
+                                        sectionForLocation(
+                                              tab.location,
+                                              compact: _compactChannels,
+                                            ) ==
+                                            WorkspaceSection.home
+                                    ? _tools(context)
+                                    : const SizedBox.shrink(),
+                                child: WorkspacePageHeader._withHeader(
+                                  tab.location.path != '/search' &&
+                                          !tab.isPlayback &&
+                                          !tab.isProfile &&
+                                          !tab.hasOwnNavigation &&
+                                          !tab.isMessages &&
+                                          !tab.isFeatured
+                                      ? LayoutBuilder(
+                                          builder: (context, bounds) =>
+                                              _navigationHeader(
+                                                context,
+                                                bounds,
+                                                _channelBar(
+                                                  context,
+                                                  compact: compact,
+                                                ),
+                                                showTools: compact
+                                                    ? false
                                                     : null,
-                                                child: pages,
+                                                compact: compact,
                                               ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
+                                        )
+                                      : const SizedBox.shrink(),
+                                  PageToolbarLeading(
+                                    leading:
+                                        tab.isMessages &&
+                                            _frameShowsBack(context) &&
+                                            widget.windowControlsBuilder == null
+                                        ? _backButton()
+                                        : null,
+                                    child: pages,
                                   ),
                                 ),
                               ),
                             ),
                           ),
-                        ],
+                        ),
                       ),
                     ),
                   ),
                 ],
-              );
-            },
-          ),
+              ),
+            );
+          },
         ),
       ),
     ),
@@ -1200,22 +1270,18 @@ final class _BiliAppShellState extends State<BiliAppShell>
   Object _backIdentity(WorkspaceTab tab) =>
       (widget.accountIdentity, widget.navigationMode, tab.id, tab.location);
 
-  Widget _withBackPreview(BuildContext context, Widget child) {
+  Widget _withBackPreview(
+    BuildContext context,
+    Widget child,
+    WorkspaceTab? destination,
+  ) {
     if (!_android || _desktopDual || widget.pageBuilder == null) return child;
-    final destination = _workspace.backDestination(
-      fromMessages: _canReturnFromMessages,
-    );
-    final supported =
-        destination != null &&
-        _viewsForTab(
-          _workspace.tabs.firstWhere((tab) => tab.id == destination.id),
-        ).any((view) => view.location == destination.location);
     return LayoutBuilder(
       builder: (context, constraints) => PredictiveBackRegion(
         // Match the frame's navigation layout after SafeArea consumes padding.
         enabled:
             widget.predictiveBackEnabled &&
-            supported &&
+            destination != null &&
             _usesBottomNavigation(
               constraints.maxWidth - MediaQuery.paddingOf(context).horizontal,
             ) &&
@@ -1344,7 +1410,12 @@ final class _BiliAppShellState extends State<BiliAppShell>
                 ? _workspace.playbackId
                 : null,
             child:
-                widget.pageScopeBuilder?.call(context, tab, content) ?? content,
+                widget.pageScopeBuilder?.call(
+                  tab,
+                  content,
+                  (location) => _openContentLink(tab, location),
+                ) ??
+                content,
           ),
         ),
       ),
@@ -1410,14 +1481,11 @@ final class _BiliAppShellState extends State<BiliAppShell>
                                       _desktopDual &&
                                           tab.id == _workspace.playbackId
                                       ? _playbackWindowBack
-                                      : _ios ||
-                                            view.isTopic ||
+                                      : view.isTopic ||
                                             view.isArticle ||
                                             view.isArticleCollection
                                       ? _gestureBack
-                                      : () {
-                                          _goBack();
-                                        },
+                                      : _goBack,
                                   onHome: _playbackHome,
                                   onHistory: ({required backwards}) =>
                                       _movePlaybackHistory(
@@ -1804,13 +1872,7 @@ final class _BiliAppShellState extends State<BiliAppShell>
                       ],
                     ),
                   ),
-                  for (final item in [
-                    WorkspaceSection.home,
-                    WorkspaceSection.featured,
-                    WorkspaceSection.dynamic,
-                    if (!_compactChannels) WorkspaceSection.live,
-                    WorkspaceSection.mine,
-                  ])
+                  for (final item in _primarySections)
                     entry(
                       item.label,
                       _sectionIcon(
@@ -1888,14 +1950,7 @@ final class _BiliAppShellState extends State<BiliAppShell>
   }
 
   Widget _bottomNavigation(BuildContext context) {
-    final sections = [
-      WorkspaceSection.home,
-      WorkspaceSection.featured,
-      WorkspaceSection.dynamic,
-      if (!_compactChannels) WorkspaceSection.live,
-      WorkspaceSection.mine,
-      if (!_compactChannels) WorkspaceSection.settings,
-    ];
+    final sections = _bottomSections;
     final tab = _frameTab(context);
     final selected = sectionForLocation(
       tab.location,

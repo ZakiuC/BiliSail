@@ -11,6 +11,10 @@ import '../domain/shortcut_settings.dart';
 import '../domain/settings_repository.dart';
 
 class SqliteSettingsRepository implements SettingsRepository {
+  static const _snapshotKey = 'preferences.v1';
+  static const _snapshotVersion = 74;
+  static const _firstDouyinSnapshotVersion = 62;
+
   SqliteSettingsRepository(
     this.database, {
     this.defaultNavigationMode = WorkspaceNavigationMode.dualTabs,
@@ -21,7 +25,10 @@ class SqliteSettingsRepository implements SettingsRepository {
     this.defaultPlayerControlsMode = PlayerControlsMode.click,
     this.defaultVideoCardHoverPlayback = true,
     this.defaultShortcuts = const ShortcutSettings.defaults(),
-  });
+    CardCoverRatio defaultHomeCardCoverRatio = CardCoverRatio.widescreen,
+  }) : _defaultResponsiveLayout = ResponsiveLayoutSettings(
+         cardCoverRatios: {CardCoverGroup.home: defaultHomeCardCoverRatio},
+       );
   final AppDatabase database;
   final WorkspaceNavigationMode defaultNavigationMode;
   final RecommendationSource defaultRecommendationSource;
@@ -31,6 +38,7 @@ class SqliteSettingsRepository implements SettingsRepository {
   final PlayerControlsMode defaultPlayerControlsMode;
   final bool defaultVideoCardHoverPlayback;
   final ShortcutSettings defaultShortcuts;
+  final ResponsiveLayoutSettings _defaultResponsiveLayout;
 
   AppSettings get defaults => AppSettings.defaults(
     shortcuts: defaultShortcuts,
@@ -38,6 +46,7 @@ class SqliteSettingsRepository implements SettingsRepository {
       source: defaultRecommendationSource,
     ),
     navigationMode: defaultNavigationMode,
+    responsiveLayout: _defaultResponsiveLayout,
     highEnergyProgressEnabled: defaultHighEnergyProgressEnabled,
     danmakuArea: defaultDanmakuArea,
     danmakuFontScale: defaultDanmakuFontScale,
@@ -46,8 +55,8 @@ class SqliteSettingsRepository implements SettingsRepository {
   );
 
   @override
-  Future<AppSettings> load() async {
-    final value = await database.readSetting('preferences.v1');
+  Future<AppSettings> load() => database.transaction(() async {
+    final value = await database.readSetting(_snapshotKey);
     if (value == null) {
       return defaults;
     }
@@ -69,6 +78,15 @@ class SqliteSettingsRepository implements SettingsRepository {
     List<String> strings(String key, List<String> fallback) {
       final value = decoded[key];
       return value is List ? value.whereType<String>().toList() : fallback;
+    }
+
+    // Version 62 was the first snapshot version exclusive to builds with
+    // Douyin Sans. Keep HarmonyOS Sans choices saved by those builds.
+    if (integer('schemaVersion', 0) < _firstDouyinSnapshotVersion &&
+        decoded['font'] == AppFontPreference.harmonyOsSans.name) {
+      decoded['font'] = AppFontPreference.douyinSans.name;
+      decoded['schemaVersion'] = _snapshotVersion;
+      await database.writeSetting(_snapshotKey, jsonEncode(decoded));
     }
 
     final danmakuArea = number('danmakuArea', defaultDanmakuArea);
@@ -95,12 +113,13 @@ class SqliteSettingsRepository implements SettingsRepository {
           SidebarStyle.values
               .where((item) => item.name == decoded['sidebarStyle'])
               .firstOrNull ??
-          SidebarStyle.automatic,
+          AppSettings.defaultSidebarStyle,
       navigationBarMode:
           NavigationBarMode.values
               .where((item) => item.name == decoded['navigationBarMode'])
               .firstOrNull ??
           NavigationBarMode.automatic,
+      showFeaturedNavigation: boolean('showFeaturedNavigation', true),
       sidebarCollapsed: boolean('sidebarCollapsed', false),
       predictiveBackEnabled: boolean('predictiveBackEnabled', true),
       responsiveLayout: _responsiveLayout(decoded['responsiveLayout']),
@@ -179,6 +198,7 @@ class SqliteSettingsRepository implements SettingsRepository {
           ? danmakuFontScale
           : defaultDanmakuFontScale,
       autoPlay: boolean('autoPlay', true),
+      featuredAutoPlay: boolean('featuredAutoPlay', true),
       backgroundPlayback: boolean('backgroundPlayback', true),
       defaultShowComments: boolean('defaultShowComments', false),
       autoCollapsePlaybackSidebar: boolean(
@@ -198,6 +218,13 @@ class SqliteSettingsRepository implements SettingsRepository {
                 PlaybackMode.pause
           : null,
       resumePlayback: boolean('resumePlayback', true),
+      playbackProgressReporting:
+          PlaybackProgressReporting.values
+              .where(
+                (item) => item.name == decoded['playbackProgressReporting'],
+              )
+              .firstOrNull ??
+          PlaybackProgressReporting.automatic,
       showCollapsedProgress: boolean('showCollapsedProgress', true),
       highEnergyProgressEnabled: boolean(
         'highEnergyProgressEnabled',
@@ -208,6 +235,10 @@ class SqliteSettingsRepository implements SettingsRepository {
               .where((item) => item.name == decoded['playerControlsMode'])
               .firstOrNull ??
           defaultPlayerControlsMode,
+      featuredOverlayBackgroundOpacity: number(
+        'featuredOverlayBackgroundOpacity',
+        defaults.featuredOverlayBackgroundOpacity,
+      ),
       preferredQuality: switch (decoded['preferredQuality']) {
         final int quality => quality,
         _ => 80,
@@ -254,18 +285,7 @@ class SqliteSettingsRepository implements SettingsRepository {
               .where((item) => item.name == decoded['playbackBackend'])
               .firstOrNull ??
           PlaybackBackendPreference.mediaKit,
-      androidAudioOutput: (
-        driver:
-            AndroidAudioDriver.values
-                .where((v) => v.name == decoded['androidAudioDriver'])
-                .firstOrNull ??
-            defaultAndroidAudioOutput.driver,
-        mode:
-            OpenSlPerformanceMode.values
-                .where((v) => v.name == decoded['openSlPerformanceMode'])
-                .firstOrNull ??
-            defaultAndroidAudioOutput.mode,
-      ),
+      androidAudioOutput: _androidAudioOutput(decoded),
       androidVideoOutput:
           AndroidVideoOutputPreference.values
               .where((item) => item.name == decoded['androidVideoOutput'])
@@ -289,6 +309,9 @@ class SqliteSettingsRepository implements SettingsRepository {
       playbackRates: PlaybackRates.fromJson(decoded['playbackRates']),
       rememberPlaybackRate: boolean('rememberPlaybackRate', true),
       fullscreenSwipeControls: boolean('fullscreenSwipeControls', true),
+      swipeVolumeTarget:
+          SwipeVolumeTarget.values.asNameMap()[decoded['swipeVolumeTarget']] ??
+          SwipeVolumeTarget.system,
       playerFullscreenGestureReverse: boolean(
         'playerFullscreenGestureReverse',
         false,
@@ -338,6 +361,14 @@ class SqliteSettingsRepository implements SettingsRepository {
       ),
       danmakuBlockedWords: strings('danmakuBlockedWords', const []),
       subtitlesEnabled: boolean('subtitlesEnabled', false),
+      subtitleFont:
+          SubtitleFontPreference.values
+              .where((font) => font.name == decoded['subtitleFont'])
+              .firstOrNull ??
+          defaults.subtitleFont,
+      subtitleSystemFontFamily: decoded['subtitleSystemFontFamily'] is String
+          ? decoded['subtitleSystemFontFamily'] as String
+          : '',
       subtitleFontScale: number('subtitleFontScale', 1.0),
       subtitleBackgroundOpacity: number('subtitleBackgroundOpacity', 0.45),
       subtitleBottomPadding: number('subtitleBottomPadding', 24.0),
@@ -346,6 +377,9 @@ class SqliteSettingsRepository implements SettingsRepository {
               .where((item) => item.name == decoded['sponsorBlockMode'])
               .firstOrNull ??
           const AppSettings.defaults().sponsorBlockMode,
+      sponsorBlockServerUrl: decoded['sponsorBlockServerUrl'] is String
+          ? decoded['sponsorBlockServerUrl'] as String
+          : defaults.sponsorBlockServerUrl,
       autoSkipPgcIntroOutro: boolean(
         'autoSkipPgcIntroOutro',
         defaults.autoSkipPgcIntroOutro,
@@ -359,18 +393,19 @@ class SqliteSettingsRepository implements SettingsRepository {
         defaults.sponsorBlockBottomPadding,
       ),
     ).normalized();
-  }
+  });
 
   @override
   Future<void> save(AppSettings settings) {
     final value = settings.normalized();
     return database.writeSetting(
-      'preferences.v1',
+      _snapshotKey,
       jsonEncode({
-        'schemaVersion': 62,
+        'schemaVersion': _snapshotVersion,
         'appIcon': value.appIcon.name,
         'recommendations': value.recommendations.toJson(),
         'navigationBarMode': value.navigationBarMode.name,
+        'showFeaturedNavigation': value.showFeaturedNavigation,
         'sidebarStyle': value.sidebarStyle.name,
         'sidebarCollapsed': value.sidebarCollapsed,
         'responsiveLayout': {
@@ -390,10 +425,13 @@ class SqliteSettingsRepository implements SettingsRepository {
           },
           'playbackSideBySideWidth':
               value.responsiveLayout.playbackSideBySideWidth,
+          // Keep the original preference key when sharing the width.
+          'videoSidebarWidth': value.responsiveLayout.playbackSidebarWidth,
           'articleWidthFraction': value.responsiveLayout.articleWidthFraction,
         },
         'defaultDynamicTab': value.defaultDynamicTab.name,
         'fullscreenSwipeControls': value.fullscreenSwipeControls,
+        'swipeVolumeTarget': value.swipeVolumeTarget.name,
         'playerFullscreenGestureReverse': value.playerFullscreenGestureReverse,
         'playerFullscreenGesture': value.playerFullscreenGesture,
         'playerShrinkVideo': value.playerShrinkVideo,
@@ -426,6 +464,7 @@ class SqliteSettingsRepository implements SettingsRepository {
         'danmakuShowVip': value.danmakuShowVip,
         'danmakuFontScale': value.danmakuFontScale,
         'autoPlay': value.autoPlay,
+        'featuredAutoPlay': value.featuredAutoPlay,
         'backgroundPlayback': value.backgroundPlayback,
         'defaultShowComments': value.defaultShowComments,
         'autoCollapsePlaybackSidebar': value.autoCollapsePlaybackSidebar,
@@ -434,9 +473,12 @@ class SqliteSettingsRepository implements SettingsRepository {
         'continuousRelatedPlayback': value.continuousRelatedPlayback,
         'playbackMode': value.playbackMode.name,
         'resumePlayback': value.resumePlayback,
+        'playbackProgressReporting': value.playbackProgressReporting.name,
         'showCollapsedProgress': value.showCollapsedProgress,
         'highEnergyProgressEnabled': value.highEnergyProgressEnabled,
         'playerControlsMode': value.playerControlsMode.name,
+        'featuredOverlayBackgroundOpacity':
+            value.featuredOverlayBackgroundOpacity,
         'preferredQuality': value.preferredQuality,
         'preferredLiveQuality': value.preferredLiveQuality,
         'liveStreamPreference': value.liveStreamPreference.toJson(),
@@ -454,7 +496,7 @@ class SqliteSettingsRepository implements SettingsRepository {
         'mediaCdn': value.mediaCdn.name,
         'videoDecoding': value.videoDecoding.name,
         'androidAudioDriver': value.androidAudioOutput.driver.name,
-        'openSlPerformanceMode': value.androidAudioOutput.mode.name,
+        'androidAudioPerformanceMode': value.androidAudioOutput.mode.name,
         'androidVideoOutput': value.androidVideoOutput.name,
         'videoForwardCacheMiB': value.playbackCache.videoForwardMiB,
         'videoBackwardCacheMiB': value.playbackCache.videoBackwardMiB,
@@ -484,10 +526,13 @@ class SqliteSettingsRepository implements SettingsRepository {
         'danmakuOffsetMs': value.danmakuOffset.inMilliseconds,
         'danmakuBlockedWords': value.danmakuBlockedWords,
         'subtitlesEnabled': value.subtitlesEnabled,
+        'subtitleFont': value.subtitleFont.name,
+        'subtitleSystemFontFamily': value.subtitleSystemFontFamily,
         'subtitleFontScale': value.subtitleFontScale,
         'subtitleBackgroundOpacity': value.subtitleBackgroundOpacity,
         'subtitleBottomPadding': value.subtitleBottomPadding,
         'sponsorBlockMode': value.sponsorBlockMode.name,
+        'sponsorBlockServerUrl': value.sponsorBlockServerUrl,
         'autoSkipPgcIntroOutro': value.autoSkipPgcIntroOutro,
         'sponsorBlockBottomPadding': value.sponsorBlockBottomPadding,
         'sponsorBlockCategories': value.sponsorBlockCategories,
@@ -495,9 +540,41 @@ class SqliteSettingsRepository implements SettingsRepository {
     );
   }
 
+  AndroidAudioOutput _androidAudioOutput(Map<String, Object?> snapshot) {
+    final driver =
+        AndroidAudioDriver.values.asNameMap()[snapshot['androidAudioDriver']] ??
+        defaultAndroidAudioOutput.driver;
+    final modes = AndroidAudioPerformanceMode.values.asNameMap();
+    if (snapshot.containsKey('androidAudioPerformanceMode')) {
+      return (
+        driver: driver,
+        mode:
+            modes[snapshot['androidAudioPerformanceMode']] ??
+            defaultAndroidAudioOutput.mode,
+      );
+    }
+
+    // Resolve old per-driver modes using the Auto order from those versions.
+    final aaudio = modes[snapshot['aaudioPerformanceMode']];
+    final audioTrack = modes[snapshot['audioTrackPerformanceMode']];
+    final openSl = switch (snapshot['openSlPerformanceMode']) {
+      'latency' || 'latencyEffects' => AndroidAudioPerformanceMode.lowLatency,
+      'none' => AndroidAudioPerformanceMode.none,
+      'powerSaving' => AndroidAudioPerformanceMode.powerSaving,
+      _ => null,
+    };
+    final legacyMode = switch (driver) {
+      AndroidAudioDriver.auto => aaudio ?? openSl ?? audioTrack,
+      AndroidAudioDriver.aaudio => aaudio,
+      AndroidAudioDriver.opensles => openSl,
+      AndroidAudioDriver.audiotrack => audioTrack,
+    };
+    return (driver: driver, mode: legacyMode ?? defaultAndroidAudioOutput.mode);
+  }
+
   ResponsiveLayoutSettings _responsiveLayout(Object? value) {
     if (value is! Map<String, Object?>) {
-      return const ResponsiveLayoutSettings.defaults();
+      return _defaultResponsiveLayout;
     }
     final ratios = value['cardCoverRatios'];
     final ratiosByName = CardCoverRatio.values.asNameMap();
@@ -511,6 +588,7 @@ class SqliteSettingsRepository implements SettingsRepository {
           ? widths.cast<int>()
           : null,
       cardCoverRatios: {
+        ..._defaultResponsiveLayout.cardCoverRatios,
         for (final group in CardCoverGroup.values)
           group: ?(ratios is Map<String, Object?>
               ? ratiosByName[ratios[group.name]]
@@ -533,6 +611,10 @@ class SqliteSettingsRepository implements SettingsRepository {
       playbackSideBySideWidth: value['playbackSideBySideWidth'] is int
           ? value['playbackSideBySideWidth'] as int
           : 1000,
+      playbackSidebarWidth: switch (value['videoSidebarWidth']) {
+        final num width => width.toDouble(),
+        _ => ResponsiveLayoutSettings.defaultPlaybackSidebarWidth,
+      },
       articleWidthFraction: switch (value['articleWidthFraction']) {
         final num fraction => fraction.toDouble(),
         _ => null,

@@ -3,6 +3,45 @@
 应用版本号只维护在根 `pubspec.yaml`（`x.y.z+N`），每个可构建的变更都会递增。
 更早版本见 [GitHub Releases](https://github.com/ZakiuC/BiliSail/releases)。
 
+## 1.7.0+23
+
+### 上游同步（CKopoer/BiliSail → 22f6296，146 个提交）
+
+**新增功能**
+
+- **投屏重构**：SSDP 设备发现与按 IP 直连、页面级投屏遥控（选集与连续播放）、
+  跨集进度与 TV 时钟同步、TV 画质切换、Bilibili TV 原生 seek 通道与队列推进。
+- **音频与解码**：Android 音频性能模式（优先 AAudio）、OpenSL ES 模式统一、
+  Linux Wayland HDR 与 HDMI Atmos 透传；Apple 优先 VideoToolbox 解码杜比视界；
+  Windows／Linux 播放固定 FFmpeg 9.1 以修复分片 MP4 seek。
+- **播放交互**：播放器内选集与多 P 导航、队列播放顺序开关、移动端侧滑音量目标、
+  独立字幕字体设置、播放时长显示小时、快进阈值 5 秒、播放中保持屏幕常亮。
+- **推荐与卡片**：App 推荐 3／4 列布局与列数设置、宽屏封面查询、关注/点赞徽标、
+  推荐理由样式、直播徽标、上传者反馈、进度上报设置。
+- **其他**：搜索独立页面与键盘适配、BV 号展示与复制、视频描述自动展开、
+  侧边栏宽度可调、收藏夹排序、投币安全验证流程、自定义 SponsorBlock 服务器。
+
+**许可变更**：上游将项目许可改为 **GNU GPL v3.0**，本次同步引入 `LICENSE`。
+
+**本分支保留**
+
+- PlayView 高画质链路与逐档探测、番剧地区解锁（港澳／台湾推荐服务器 + 匿名检测）、
+  伪装 Wi-Fi、HD 身份与 App 请求头隔离全部保留。
+- `requestAppJson` 同时允许本分支的 App 取流路径与上游新增的投币／心跳／历史路径。
+
+**合并要点**
+
+- `preferences.v1` 快照版本 **74**；Flutter 固定提交更新为 `7ba05dd`（stable 3.50.2）；
+  media-kit 更新至 `679e6c0`；FFmpeg 9.1 播放链路。
+- 修复 `QualityTier.isHdr` 与 `isDolbyVision` 的合并重复定义，HDR 判定统一走
+  `hdrVideoQualities` 与杜比视界编码。
+
+### 未验证
+
+- 投屏链路需真实 Bilibili TV／盒子验证；Linux Wayland HDR 与 HDMI Atmos 未做设备测试。
+- Apple 杜比视界硬解、Android AAudio 性能模式未做实测。
+- 本机 Flutter 为 3.50.1，与固定提交 3.50.2 存在小版本差异，CI 按 `.flutter-version` 构建。
+
 ## 1.6.0+22
 
 ### 上游同步（CKopoer/BiliSail → dd29fcf，135 个提交）

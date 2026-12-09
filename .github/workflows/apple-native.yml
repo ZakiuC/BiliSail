@@ -18,21 +18,21 @@ jobs:
       matrix:
         target: [mac-arm, mac-intel, iphone, sim-arm, sim-intel]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: CKopoer/libmpv-darwin-build
-          ref: 17b615f65b44e674d4d896a2f67e02a010884e78
-      - uses: actions/checkout@v4
+          ref: 2c868b307e361711f705843dd27e842a275a4f11
+      - uses: actions/checkout@v7
         with:
           repository: mpv-player/mpv
           ref: 41f6a645068483470267271e1d09966ca3b9f413
           path: mpv
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: mpvkit/MPVKit
           ref: d9194243bdc68b87d8989376ab52aee7da6c8e0b
           path: kit
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: archives
           key: darwin-edr-inputs-${{ hashFiles('bilisail/dependencies.json') }}
@@ -43,6 +43,8 @@ jobs:
           git -C mpv apply ../kit/Sources/BuildScripts/patch/libmpv/0001-player-add-moltenvk-context.patch
           git -C mpv apply ../bilisail/joc-packet-probe.patch ../bilisail/embedded-cocoa.patch
           git -C mpv apply ../bilisail/apple-joc-output.patch
+          git -C mpv apply ../bilisail/macos-coreaudio.patch ../bilisail/ios-audiounit.patch
+          git -C mpv apply ../bilisail/videotoolbox-dovi.patch
           cp bilisail/ao_apple_joc.m bilisail/joc_dependent.h mpv/audio/out/
           python3 bilisail/build.py build ${{ matrix.target }}
       - name: Exercise compressed JOC renderer
@@ -58,11 +60,11 @@ jobs:
           install_name_tool -change @rpath/Mpv.framework/Mpv "$PWD/slices/mac-arm/Mpv" joc-route-probe
           codesign --force --sign - joc-route-probe
           ./joc-route-probe sample-prefix.mp4
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: slice-${{ matrix.target }}
           path: slices/${{ matrix.target }}/Mpv
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: configure-${{ matrix.target }}
@@ -72,11 +74,11 @@ jobs:
     needs: slice
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: CKopoer/libmpv-darwin-build
-          ref: 17b615f65b44e674d4d896a2f67e02a010884e78
-      - uses: actions/checkout@v4
+          ref: 2c868b307e361711f705843dd27e842a275a4f11
+      - uses: actions/checkout@v7
         with:
           repository: mpv-player/mpv
           ref: 41f6a645068483470267271e1d09966ca3b9f413
@@ -92,7 +94,7 @@ jobs:
           python3 bilisail/build.py package macos
           python3 bilisail/build.py package ios
           shasum -a 256 bilisail-edr-*.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: darwin-edr
           path: bilisail-edr-*.tar.gz

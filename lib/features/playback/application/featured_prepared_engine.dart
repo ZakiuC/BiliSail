@@ -212,9 +212,12 @@ final class FeaturedPreparedEngine {
     return engine;
   }
 
-  Future<void> clear({Object? owner}) {
+  Future<void> clear({Object? owner, Object? exceptKey}) {
     for (final entry in [?_candidate, ?_claim]) {
-      if (owner == null || identical(entry.owner, owner)) _discard(entry);
+      if ((owner == null || identical(entry.owner, owner)) &&
+          entry.key != exceptKey) {
+        _discard(entry);
+      }
     }
     return _releasing;
   }
@@ -383,6 +386,7 @@ bool _sameTrack(MediaTrack? prepared, MediaTrack? actual) {
       prepared.embeddedAudioCodec == actual.embeddedAudioCodec &&
       prepared.bandwidth == actual.bandwidth &&
       prepared.isHdr == actual.isHdr &&
+      prepared.isDolbyVision == actual.isDolbyVision &&
       mapEquals(prepared.requestPolicy.headers, actual.requestPolicy.headers);
 }
 

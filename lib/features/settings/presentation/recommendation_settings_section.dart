@@ -144,6 +144,29 @@ final class _RecommendationSettingsSectionState
           ],
         ),
         const SizedBox(height: 12),
+        const Text('App 推荐请求列数'),
+        Wrap(
+          key: const ValueKey('recommendation-app-column'),
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final column in appRecommendationColumns)
+              ChoiceChip(
+                label: Text('$column'),
+                selected: s.appColumn == column,
+                onSelected: s.source == RecommendationSource.app
+                    ? (selected) {
+                        if (selected) {
+                          _save(
+                            (current) => current.copyWith(appColumn: column),
+                          );
+                        }
+                      }
+                    : null,
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
         const Text('精选视频流来源'),
         Wrap(
           spacing: 8,

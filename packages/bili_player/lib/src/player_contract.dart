@@ -18,8 +18,9 @@ final class MediaTrack {
     this.codec,
     this.embeddedAudioCodec,
     this.bandwidth,
-    this.isHdr = false,
-  });
+    bool isHdr = false,
+    this.isDolbyVision = false,
+  }) : isHdr = isHdr || isDolbyVision;
 
   final Uri uri;
   final MediaRequestPolicy requestPolicy;
@@ -32,6 +33,9 @@ final class MediaTrack {
   /// Resolver hint available before decoding. HDR requires GPU tone mapping
   /// when presented through an SDR Flutter texture rather than HDR passthrough.
   final bool isHdr;
+
+  /// Hint to probe the platform Dolby decoder. The selected stream must confirm it.
+  final bool isDolbyVision;
 }
 
 sealed class ResolvedMediaSource {
@@ -102,6 +106,7 @@ final class OpenOptions {
     this.videoDecoding = VideoDecodingMode.automatic,
     this.androidVideoOutput = AndroidVideoOutputMode.renderedTexture,
     this.openTimeout = const Duration(seconds: 35),
+    this.hasNetworkAlternative = false,
     Duration? maxBufferAhead,
     this.androidAudioOutput = defaultAndroidAudioOutput,
     this.cacheLimits,
@@ -118,6 +123,10 @@ final class OpenOptions {
   final VideoDecodingMode videoDecoding;
   final AndroidVideoOutputMode androidVideoOutput;
   final Duration openTimeout;
+
+  /// The caller can switch to an alternate URI if this network input
+  /// cannot start or repeatedly fails to supply playable media.
+  final bool hasNetworkAlternative;
 
   /// Explicit media-time windows are limited to two minutes. With no override,
   /// VOD uses 16 seconds scaled by the initial rate and live uses mpv's default.
@@ -136,6 +145,7 @@ final class OpenOptions {
 
   /// For paused on-demand sources, confirm both decoded tracks and defer
   /// confirming the first presented video frame until the surface is visible.
+  /// Network video can use a shorter readahead window until presentation.
   final bool preload;
 }
 
@@ -269,6 +279,7 @@ enum PlayerFailureKind {
   nativePlayback,
   networkOpen,
   networkRead,
+  cacheUnderrun,
   liveReadTerminated,
   videoInterrupted,
   disposed,
@@ -326,4 +337,9 @@ abstract interface class AndroidAudioOutputControl {
 
 abstract interface class PlaybackCacheControl {
   Future<void> setCacheLimits(PlaybackCacheLimits limits);
+}
+
+/// Withdraw the current source's alternate-route offer without reloading it.
+abstract interface class PlaybackRouteControl {
+  void disableCacheUnderrunRecovery();
 }

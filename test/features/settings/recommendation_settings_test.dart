@@ -73,6 +73,17 @@ void main() {
       );
     }
     expect((await mobile.load()).recommendations.keepPrevious, isTrue);
+    expect((await mobile.load()).recommendations.appColumn, 4);
+    for (final column in [1, 2, 3, 4]) {
+      await repository.save(
+        AppSettings(recommendations: RecommendationSettings(appColumn: column)),
+      );
+      expect((await mobile.load()).recommendations.appColumn, column);
+    }
+    for (final invalid in <Object?>[null, '1', 1.0, false, -1, 0, 5]) {
+      final restored = RecommendationSettings.fromJson({'appColumn': invalid});
+      expect(restored.appColumn, 4);
+    }
     expect(
       const RecommendationSettings.defaults().source,
       RecommendationSource.web,
@@ -129,7 +140,10 @@ void main() {
         jsonEncode({
           'theme': 'dark',
           'navigationMode': 'singlePage',
-          'recommendations': {'keepPrevious': false},
+          'recommendations': {
+            'keepPrevious': false,
+            'fetchAppWideCovers': true,
+          },
         }),
       );
       final legacy = await repository.load();
@@ -139,7 +153,8 @@ void main() {
         const RecommendationSettings.defaults().toJson(),
       );
       final selected = RecommendationSettings(
-        openStoryCardsInFeed: false,
+        appColumn: 3,
+        openStoryCardsInFeed: true,
         reportInteractions: false,
         keepPrevious: true,
         minimumLikeRatio: 3,
@@ -153,6 +168,10 @@ void main() {
       await repository.save(legacy.copyWith(recommendations: selected));
       final restored = await repository.load();
       expect(restored.recommendations.toJson(), selected.toJson());
+      expect(
+        restored.recommendations.toJson(),
+        isNot(contains('fetchAppWideCovers')),
+      );
       expect(restored.theme, AppThemePreference.dark);
       expect(restored.navigationMode, WorkspaceNavigationMode.singlePage);
       expect(database.schemaVersion, 4);
@@ -172,16 +191,16 @@ void main() {
         jsonDecode(
           (await database.readSetting('preferences.v1'))!,
         )['schemaVersion'],
-        62,
+        74,
       );
     },
   );
 
   for (final failSave in [false, true]) {
     testWidgets(
-      'recommendation tab saves or rolls back its toggle: $failSave',
+      'recommendation tab saves or rolls back its preferences: $failSave',
       (tester) async {
-        final repository = _Settings()..failSave = failSave;
+        final repository = _Settings();
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
@@ -204,20 +223,42 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text('推荐流设置'), findsOneWidget);
+        final columns = find.byKey(const ValueKey('recommendation-app-column'));
+        Finder choice(int column) => find.descendant(
+          of: columns,
+          matching: find.widgetWithText(ChoiceChip, '$column'),
+        );
+        for (final column in [1, 2, 3, 4]) {
+          expect(tester.widget<ChoiceChip>(choice(column)).onSelected, isNull);
+        }
+        expect(tester.widget<ChoiceChip>(choice(4)).selected, isTrue);
+        await tester.tap(find.widgetWithText(ChoiceChip, 'App 推荐'));
+        await tester.pumpAndSettle();
+        repository.failSave = failSave;
+        await tester.tap(choice(3));
+        await tester.pumpAndSettle();
+        final selectedColumn = failSave ? 4 : 3;
+        expect(repository.value.recommendations.appColumn, selectedColumn);
+        expect(tester.widget<ChoiceChip>(choice(3)).selected, !failSave);
         final desktop = find.widgetWithText(ChoiceChip, '桌面端 / PC');
         await tester.tap(desktop);
         await tester.pumpAndSettle();
         expect(tester.widget<ChoiceChip>(desktop).selected, !failSave);
         expect(
           repository.value.recommendations.source,
-          failSave ? RecommendationSource.web : RecommendationSource.desktop,
+          failSave ? RecommendationSource.app : RecommendationSource.desktop,
         );
+        expect(repository.value.recommendations.appColumn, selectedColumn);
         final story = find.widgetWithText(SwitchListTile, '首页 Story 卡进入上下滑模式');
-        expect(tester.widget<SwitchListTile>(story).value, isTrue);
+        await tester.ensureVisible(story);
+        expect(tester.widget<SwitchListTile>(story).value, isFalse);
         await tester.tap(story);
         await tester.pumpAndSettle();
-        expect(repository.value.recommendations.openStoryCardsInFeed, failSave);
-        expect(tester.widget<SwitchListTile>(story).value, failSave);
+        expect(
+          repository.value.recommendations.openStoryCardsInFeed,
+          !failSave,
+        );
+        expect(tester.widget<SwitchListTile>(story).value, !failSave);
         final reporting = find.widgetWithText(SwitchListTile, '上报推荐卡片曝光和点击');
         await tester.ensureVisible(reporting);
         expect(tester.widget<SwitchListTile>(reporting).value, isTrue);
@@ -248,7 +289,11 @@ void main() {
             RecommendationSource.app,
           );
           expect(repository.value.recommendations.keepPrevious, isFalse);
-          expect(repository.value.recommendations.openStoryCardsInFeed, isTrue);
+          expect(repository.value.recommendations.appColumn, 4);
+          expect(
+            repository.value.recommendations.openStoryCardsInFeed,
+            isFalse,
+          );
           expect(repository.value.theme, AppThemePreference.dark);
         }
         expect(tester.takeException(), isNull);

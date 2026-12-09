@@ -22,11 +22,7 @@ final recommendationReporterProvider = Provider<RecommendationReporter?>((ref) {
   }
   final repository = ref.watch(feedRepositoryProvider);
   if (repository is! RecommendationReportingRepository) return null;
-  final key = ref.watch(
-    recommendationQueryKeyProvider.select(
-      (key) => (source: key.source, identity: key.identity),
-    ),
-  );
+  final key = ref.watch(recommendationQueryKeyProvider);
   final epoch = ref.watch(sessionEpochProvider);
   final reporter = RecommendationReporter(
     repository as RecommendationReportingRepository,
@@ -58,6 +54,7 @@ final class RecommendationReporter {
     required int position,
     required int row,
     required int column,
+    ({int width, int height})? viewport,
   }) {
     if (_disposed || !accepts(card)) return;
     if (interaction == RecommendationInteraction.exposure) {
@@ -74,6 +71,7 @@ final class RecommendationReporter {
       position: position,
       row: row,
       column: column,
+      viewport: viewport,
       timestamp: DateTime.now().millisecondsSinceEpoch,
     ));
     _schedule();

@@ -21,6 +21,7 @@ final class ResponsiveLayoutSettings {
     int navigationBarBreakpoint = 600,
     int sidebarExpandedWidth = 1600,
     int playbackSideBySideWidth = 1000,
+    double playbackSidebarWidth = defaultPlaybackSidebarWidth,
     Map<PlaybackSplitPage, PlaybackSplitStyle> playbackSplitStyles = const {},
     double? articleWidthFraction,
   }) : cardCoverRatios = Map.unmodifiable(cardCoverRatios),
@@ -38,9 +39,15 @@ final class ResponsiveLayoutSettings {
            ? sidebarExpandedWidth
            : 1600,
        playbackSideBySideWidth =
-           playbackSideBySideWidth >= 600 && playbackSideBySideWidth <= 6000
+           playbackSideBySideWidth >= minPlaybackSideBySideWidth &&
+               playbackSideBySideWidth <= 6000
            ? playbackSideBySideWidth
            : 1000,
+       playbackSidebarWidth =
+           playbackSidebarWidth >= minPlaybackSidebarWidth &&
+               playbackSidebarWidth <= maxPlaybackSidebarWidth
+           ? playbackSidebarWidth
+           : defaultPlaybackSidebarWidth,
        playbackSplitStyles = Map.unmodifiable(playbackSplitStyles),
        articleWidthFraction =
            articleWidthFraction != null &&
@@ -55,10 +62,15 @@ final class ResponsiveLayoutSettings {
       navigationBarBreakpoint = 600,
       sidebarExpandedWidth = 1600,
       playbackSideBySideWidth = 1000,
+      playbackSidebarWidth = defaultPlaybackSidebarWidth,
       playbackSplitStyles = const {},
       articleWidthFraction = null;
 
   static const defaultPlaybackSplitStyle = PlaybackSplitStyle.right;
+  static const minPlaybackSideBySideWidth = 600;
+  static const minPlaybackSidebarWidth = 300.0;
+  static const defaultPlaybackSidebarWidth = 380.0;
+  static const maxPlaybackSidebarWidth = 420.0;
   static const minArticleWidthFraction = .3;
   static const maxArticleWidthFraction = .7;
 
@@ -87,6 +99,7 @@ final class ResponsiveLayoutSettings {
   final int navigationBarBreakpoint;
   final int sidebarExpandedWidth;
   final int playbackSideBySideWidth;
+  final double playbackSidebarWidth;
   final Map<PlaybackSplitPage, PlaybackSplitStyle> playbackSplitStyles;
 
   PlaybackSplitStyle playbackSplitStyleFor(PlaybackSplitPage page) =>
@@ -112,6 +125,7 @@ final class ResponsiveLayoutSettings {
     int? navigationBarBreakpoint,
     int? sidebarExpandedWidth,
     int? playbackSideBySideWidth,
+    double? playbackSidebarWidth,
     Map<PlaybackSplitPage, PlaybackSplitStyle>? playbackSplitStyles,
     double? articleWidthFraction,
   }) => ResponsiveLayoutSettings(
@@ -125,6 +139,7 @@ final class ResponsiveLayoutSettings {
     playbackSplitStyles: playbackSplitStyles ?? this.playbackSplitStyles,
     playbackSideBySideWidth:
         playbackSideBySideWidth ?? this.playbackSideBySideWidth,
+    playbackSidebarWidth: playbackSidebarWidth ?? this.playbackSidebarWidth,
     articleWidthFraction: articleWidthFraction ?? this.articleWidthFraction,
   );
 }

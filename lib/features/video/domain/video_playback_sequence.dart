@@ -9,6 +9,8 @@ VideoSequenceTarget? adjacentVideoSource(
   String cid,
   int direction, {
   WatchLaterQueue? queue,
+  VideoCollection? collection,
+  bool reverseQueue = false,
   bool reverseCollection = false,
 }) {
   final index = video.parts.indexWhere((part) => part.cid == cid);
@@ -19,10 +21,13 @@ VideoSequenceTarget? adjacentVideoSource(
   }
   // A watch-later entry retains its originating queue as the outer sequence.
   if (queue != null) {
-    final next = queue.adjacent(video.summary.id, direction);
+    final next = queue.adjacent(
+      video.summary.id,
+      reverseQueue ? -direction : direction,
+    );
     return next == null ? null : (id: next.video.id, cid: null);
   }
-  final entries = video.collection?.entries;
+  final entries = (collection ?? video.collection)?.entries;
   if (entries == null) return null;
   final current = entries.indexWhere((entry) => entry.id == video.summary.id);
   final next = current + (reverseCollection ? -direction : direction);
@@ -35,20 +40,24 @@ VideoSequenceTarget? adjacentVideoSource(
 VideoSequenceTarget? firstVideoSource(
   VideoDetail video, {
   WatchLaterQueue? queue,
+  VideoCollection? collection,
+  bool reverseQueue = false,
   bool reverseCollection = false,
 }) {
   if (queue != null) {
-    if (queue.hasPrevious) return null;
-    final first = queue.items.firstOrNull;
+    if (queue.hasPageInDirection(reverseQueue ? 1 : -1)) return null;
+    final first = reverseQueue
+        ? queue.items.lastOrNull
+        : queue.items.firstOrNull;
     return first == null ? null : (id: first.video.id, cid: null);
   }
-  if (video.collection case final collection?) {
-    if (!collection.entries.any((entry) => entry.id == video.summary.id)) {
+  if ((collection ?? video.collection) case final available?) {
+    if (!available.entries.any((entry) => entry.id == video.summary.id)) {
       return null;
     }
     final first = reverseCollection
-        ? collection.entries.lastOrNull
-        : collection.entries.firstOrNull;
+        ? available.entries.lastOrNull
+        : available.entries.firstOrNull;
     return first == null
         ? null
         : (id: first.id, cid: first.parts.firstOrNull?.cid);

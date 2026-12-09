@@ -104,15 +104,17 @@ extension FeaturedSessionPreparation on PlaybackSession {
             saved.scope == accountScope() &&
             saved.epoch == sessionEpoch()
         ? saved.desiredPlaying
-        : _settings.autoPlay;
+        : _settings.featuredAutoPlay;
   }
 
   void leaveFeatured(Object owner) {
     if (!identical(owner, _featuredOwner)) return;
+    _featuredWaitingForBuffer = false;
     _featuredOwner = null;
     _featuredCurrent = null;
     _featuredNeighbor = null;
     _featuredSwipePreview = null;
+    _cancelFeaturedComments();
     unawaited(featuredStandby?.clear(owner: this));
     _discardFeaturedPaused();
     _discardFeaturedClaimed();
@@ -120,11 +122,13 @@ extension FeaturedSessionPreparation on PlaybackSession {
 
   void clearFeaturedVisits(Object owner) {
     if (!identical(owner, _featuredHistoryOwner)) return;
+    _featuredWaitingForBuffer = false;
     _featuredHistoryOwner = null;
     _featuredVisits.clear();
     _featuredPlaying = null;
     _featuredPresentation = null;
     _featuredSwipePreview = null;
+    _cancelFeaturedComments();
     unawaited(featuredStandby?.clear(owner: this));
     _discardFeaturedPaused();
     _discardFeaturedClaimed();
@@ -397,7 +401,28 @@ extension FeaturedSessionPreparation on PlaybackSession {
     return paused.engine;
   }
 
+  bool _canStartFeaturedPreparation(PlaybackSnapshot snapshot) {
+    if (!_desiredPlaying || snapshot.phase == PlaybackPhase.ended) return true;
+    if (_featuredSwipePreview case final clip? when !_isFeaturedCurrent(clip)) {
+      return true;
+    }
+    if (snapshot.phase != PlaybackPhase.playing ||
+        snapshot.isBuffering ||
+        snapshot.isSeeking) {
+      return false;
+    }
+    final ahead = snapshot.buffered - snapshot.position;
+    // Keep five seconds of wall-clock playback for the foreground DASH pair.
+    // At EOF the last decoded packet can precede the container duration.
+    return ahead >= const Duration(seconds: 5) * snapshot.rate ||
+        (ahead > Duration.zero &&
+            snapshot.duration > Duration.zero &&
+            snapshot.duration - snapshot.buffered <
+                const Duration(milliseconds: 250));
+  }
+
   void _prepareFeaturedNeighbor() {
+    _featuredWaitingForBuffer = false;
     final selected = _featuredCurrent;
     final standby = featuredStandby;
     final resolve = resolveFeatured;
@@ -415,31 +440,36 @@ extension FeaturedSessionPreparation on PlaybackSession {
         (selected.$2 != null && selected.$2 != part?.cid)) {
       return;
     }
-    final preview = _featuredSwipePreview;
-    // Don't replace the incoming decoder before the selected card takes it.
-    final neighbor = preview != null && !_isFeaturedCurrent(preview)
-        ? preview
-        : _featuredNeighbor;
+    final neighbor = _featuredPreparationNeighbor;
     if (neighbor == null || _listeningMode.enabled || neighbor == selected) {
+      _cancelFeaturedComments();
       unawaited(standby.clear(owner: this));
       return;
     }
+    if (_featuredComments?.clip != neighbor) _cancelFeaturedComments();
     final (id, cid) = neighbor;
     final scope = accountScope();
     final settings = _settings;
     final epoch = sessionEpoch();
+    final generation = _generation;
+    if (!_canStartFeaturedPreparation(engine.currentSnapshot)) {
+      _featuredWaitingForBuffer = true;
+      unawaited(standby.clear(owner: this, exceptKey: (scope, epoch, id, cid)));
+      return;
+    }
     final visit = _featuredVisits[neighbor];
     final cached = _usableFeaturedVisit(visit, _featuredProfile)
         ? visit?.media
         : null;
-    if (_featuredPaused?.clip == neighbor && cached != null) {
-      return;
-    }
     final checkpoint =
         visit?.checkpoint ?? _navigationCheckpoints[(id, (cid, null), null)];
     final restored = checkpoint?.scope == scope && checkpoint?.epoch == epoch
         ? checkpoint
         : null;
+    if (restored != null || !settings.resumePlayback) {
+      _prepareFeaturedComments(neighbor, restored?.position ?? Duration.zero);
+    }
+    if (_featuredPaused?.clip == neighbor && cached != null) return;
     if (restored?.voice.isOriginal == false) {
       unawaited(standby.clear(owner: this));
       return;
@@ -467,7 +497,17 @@ extension FeaturedSessionPreparation on PlaybackSession {
         restored != null
             ? Future<Duration?>.value(restored.position)
             : settings.resumePlayback
-            ? progress.read(scope, id, cid)
+            ? progress.read(scope, id, cid).then((position) {
+                if (!cancel.isCancelled &&
+                    generation == _generation &&
+                    scope == accountScope() &&
+                    epoch == sessionEpoch() &&
+                    (_featuredPreparationNeighbor == neighbor ||
+                        _isFeaturedCurrent(neighbor))) {
+                  _prepareFeaturedComments(neighbor, position ?? Duration.zero);
+                }
+                return position;
+              })
             : Future<Duration?>.value(),
       ).wait;
       check();
@@ -510,6 +550,68 @@ extension FeaturedSessionPreparation on PlaybackSession {
       );
     }, owner: this);
     _syncFeaturedSwipePreview();
+  }
+
+  // Keep the incoming preview ahead of the next nominated decoder until handoff.
+  (VideoId, String)? get _featuredPreparationNeighbor =>
+      switch (_featuredSwipePreview) {
+        final preview? when !_isFeaturedCurrent(preview) => preview,
+        _ => _featuredNeighbor,
+      };
+
+  void _prepareFeaturedComments((VideoId, String) clip, Duration position) {
+    if (!commentsEnabled || !_ownerVisible || !sourceMatchesAccount) return;
+    final segment = _commentSegmentAt(position);
+    if (_featuredComments case final prepared?
+        when prepared.matches(clip, _scope, _epoch, segment, _clock.elapsed)) {
+      return;
+    }
+    _cancelFeaturedComments();
+    final token = RequestCancellation();
+    Future<CommentSegment?> fetch() async {
+      try {
+        final events = await repository.comments(
+          clip.$2,
+          segment,
+          cancellation: token,
+        );
+        return token.isCancelled ? null : CommentSegment(events);
+      } on Object {
+        // A failed preload can be retried by the selected card's request.
+        return null;
+      }
+    }
+
+    _featuredComments = _FeaturedCommentPreparation(
+      clip: clip,
+      scope: _scope,
+      epoch: _epoch,
+      segment: segment,
+      started: _clock.elapsed,
+      cancellation: token,
+      result: fetch(),
+    );
+  }
+
+  void _cancelFeaturedComments() {
+    _featuredComments?.cancellation.cancel();
+    _featuredComments = null;
+  }
+
+  void _loadFeaturedOpeningComments((VideoId, String) clip, Duration position) {
+    final segment = _commentSegmentAt(position);
+    final prepared = _featuredComments;
+    if (prepared != null &&
+        prepared.matches(clip, _scope, _epoch, segment, _clock.elapsed)) {
+      // Transfer cancellation to the active source along with the request.
+      _featuredComments = null;
+      unawaited(
+        _loadComments(_generation, clip.$2, segment, prepared: prepared),
+      );
+    } else {
+      _cancelFeaturedComments();
+      unawaited(_loadComments(_generation, clip.$2, segment));
+    }
   }
 
   Future<bool> _useFeaturedEngine(
@@ -721,6 +823,38 @@ final class _FeaturedVisit {
   final _PlaybackCheckpoint checkpoint;
   final PlaybackMedia media;
   final Object profile;
+}
+
+final class _FeaturedCommentPreparation {
+  const _FeaturedCommentPreparation({
+    required this.clip,
+    required this.scope,
+    required this.epoch,
+    required this.segment,
+    required this.started,
+    required this.cancellation,
+    required this.result,
+  });
+
+  final (VideoId, String) clip;
+  final String scope;
+  final int epoch, segment;
+  final Duration started;
+  final RequestCancellation cancellation;
+  final Future<CommentSegment?> result;
+
+  bool matches(
+    (VideoId, String) clip,
+    String scope,
+    int epoch,
+    int segment,
+    Duration now,
+  ) =>
+      this.clip == clip &&
+      this.scope == scope &&
+      this.epoch == epoch &&
+      this.segment == segment &&
+      now - started < featuredStandbyMaximumAge;
 }
 
 final class _FeaturedPausedEngine {

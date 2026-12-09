@@ -1,6 +1,10 @@
 name: Apple media playback
 on:
   workflow_dispatch:
+    inputs:
+      native_run_id:
+        description: Optional Darwin native build run to exercise before publishing a bundle
+        type: string
   push:
     branches: [codex/apple-edr-joc, codex/apple-joc-output]
     paths:
@@ -8,6 +12,8 @@ on:
       - 'apple/**'
       - 'tool/validation/apple_*'
       - 'tool/native_tests/apple_joc_continuity.m'
+      - 'tool/native_tests/macos_coreaudio_*.c'
+      - 'tool/test-macos-coreaudio-route.sh'
       - 'packages/bili_player/lib/src/*dolby*'
       - 'packages/bili_player/lib/src/native_hdr_output.dart'
       - 'pubspec.lock'
@@ -15,10 +21,26 @@ on:
       - 'tool/media-kit-patches/**'
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: apple-media-test-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  iphone:
+    if: inputs.native_run_id == ''
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/restore-flutter
+      - name: Build the shipping iPhone entry point against the pinned library
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash packages/bili_mux/tool/build.sh ios-arm64
+          flutter pub get --enforce-lockfile
+          flutter build ios --release --no-codesign
+          xcrun lipo build/ios/iphoneos/Runner.app/Frameworks/Mpv.framework/Mpv -verify_arch arm64
   exercise:
     runs-on: macos-15
     timeout-minutes: 45
@@ -27,7 +49,7 @@ jobs:
       matrix:
         platform: [macos, ios-simulator]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Fetch the checked Dolby sample
         run: |
           mkdir -p build/fixtures
@@ -57,6 +79,25 @@ jobs:
             pwsh -NoProfile -File tool/build-download-mux.ps1 -Target macos-arm64
           fi
           flutter pub get --enforce-lockfile
+      - name: Select the candidate Apple frameworks
+        if: inputs.native_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_RUN_ID: ${{ inputs.native_run_id }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          [[ "$NATIVE_RUN_ID" =~ ^[0-9]+$ ]]
+          gh run download "$NATIVE_RUN_ID" -n darwin-edr -D build/candidate
+          mkdir -p build/candidate/framework
+          platform=${PLATFORM%%-*}
+          tar -xf "build/candidate/bilisail-edr-$platform.tar.gz" -C build/candidate/framework
+          cat >> pubspec.yaml <<'YAML'
+          hooks:
+            user_defines:
+              media_kit:
+                source: local
+                library-directory: build/candidate/framework
+          YAML
       - name: Build and exercise the application surface
         env:
           GH_TOKEN: ${{ github.token }}
@@ -73,10 +114,11 @@ jobs:
             ffmpeg -v error -i audio.m4a -ac 2 -ar 48000 -c:a aac stereo48.m4a
             ffprobe -v error -select_streams a:0 -show_entries stream=profile -of csv=p=0 joc.m4a | grep 'Dolby Atmos'
           )
+          python3 tool/validation/apple_dovi_rpu.py prepare build/fixtures
           base=http://127.0.0.1:18085
-          args=(--target tool/validation/apple_hdr_probe.dart
+          args=(--target tool/validation/apple_hdr_probe.dart --dart-define=APPLE_REQUIRE_VT=true
                 --dart-define=APPLE_JOC_BASE=$base/ --dart-define=APPLE_P5=$base/p5-joc.mp4 --dart-define=APPLE_P8=$base/p84.mp4
-                --dart-define=APPLE_HDR10=$base/hdr10.mp4 --dart-define=APPLE_HLG=$base/hlg.mp4
+                --dart-define=APPLE_P8_MISSING=$base/p84-missing.mp4 --dart-define=APPLE_HDR10=$base/hdr10.mp4 --dart-define=APPLE_HLG=$base/hlg.mp4
                 --dart-define=APPLE_COMPANION_AUDIO=$base/audio.m4a)
           if [[ -n "$APPLE_SIMULATOR" ]]; then
             flutter build ios --simulator --debug "${args[@]}"
@@ -101,11 +143,13 @@ jobs:
               print((exc.stdout or b"").decode(errors="replace"))
               raise
           print(result.stdout)
+          pathlib.Path("build/apple-playback.log").write_text(result.stdout)
           if result.returncode or "APPLE_MEDIA_PASSED" not in result.stdout:
               if not simulator and result.returncode < 0:
                   subprocess.run(["xcrun", "lldb", "--batch", "-o", "run", "-k", "thread backtrace all", "--", *command], timeout=120)
               raise SystemExit(f"Apple presentation probe exited with {result.returncode}")
           PY
+          python3 tool/validation/apple_dovi_rpu.py verify build/fixtures build/apple-playback.log
       - name: Apple process diagnostics
         if: failure()
         run: |
@@ -114,11 +158,16 @@ jobs:
         if: matrix.platform == 'macos'
         run: |
           brew install switchaudio-osx
-          brew install --cask blackhole-2ch
+          brew install --cask blackhole-2ch blackhole-16ch
           sudo killall coreaudiod || true
-          for n in {1..30}; do SwitchAudioSource -a | grep -q 'BlackHole 2ch' && break; sleep 1; done
+          for n in {1..30}; do
+            outputs=$(SwitchAudioSource -t output -a)
+            [[ $outputs == *'BlackHole 2ch'* && $outputs == *'BlackHole 16ch'* ]] && break
+            sleep 1
+          done
           SwitchAudioSource -s 'BlackHole 2ch' -t output
           frameworks="$PWD/build/macos/Build/Products/Release/BiliSail.app/Contents/Frameworks"
+          bash tool/test-macos-coreaudio-route.sh "$frameworks" build/apple-plugins/macos/media_kit_video/common/mpv/include
           clang -I build/apple-plugins/macos/media_kit_video/common/mpv/include \
             tool/native_tests/apple_joc_continuity.m -F "$frameworks" -framework Mpv \
             -framework AVFoundation -framework Foundation -framework CoreMedia \
@@ -147,7 +196,7 @@ jobs:
           done
       - name: Preserve failed audio comparison
         if: failure() && matrix.platform == 'macos'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: joc-system-output
           path: |

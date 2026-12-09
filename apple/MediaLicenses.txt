@@ -1,6 +1,6 @@
 BiliSail Apple media dependency notices
 
-https://github.com/CKopoer/libmpv-darwin-build/releases/tag/apple-joc-dependent-2026-11-28
+macOS / iOS: https://github.com/CKopoer/libmpv-darwin-build/releases/tag/apple-videotoolbox-dovi-2026-12-03
 
 SOURCES.md
 

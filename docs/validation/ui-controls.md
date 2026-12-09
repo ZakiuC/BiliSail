@@ -52,7 +52,8 @@ SQLite 的 `settings` 表和数据库版本仍为 1。本轮仅扩展 `preferenc
 - 动态：`api.bilibili.com/x/polymer/web-dynamic/v1/feed/all`，沿用 Web 会话与 cursor 分页，增加现有响应中的展示字段，不添加账号写操作。
 - 推荐直播（未选分区）：Web profile、游客可用的 HTTPS GET `api.live.bilibili.com/xlive/web-interface/v1/index/getList?platform=web`，无签名；合并 `recommend_room_list` 与 `room_list[].list`，按房间 ID 去重并排除明确广告/非房间卡；该端点没有分页游标，`hasMore=false`。沿用只读总 deadline 和最多 2 次额外网络/指定 5xx 重试；风控不重试、不自动改端点。
 - 直播分区：`api.live.bilibili.com/room/v1/Area/getList`；分区房间列表：`api.live.bilibili.com/xlive/web-interface/v1/second/getList`，父/子分区分别传 `parent_area_id` / `area_id`，按页请求。选中父区/子区后仍使用该分页端点，不将推荐首页数据冒充筛选结果。
-- 空降助手：独立只读第三方 `https://bsbsb.top/api/skipSegments`，按 BV、CID 和类别查询，8 秒超时；404 视为无片段。使用独立无账号传输，不附 Bilibili Cookie，不提交片段、不上报跳过次数。类别为 `sponsor/intro/outro/selfpromo/interaction/preview`。UI 明示第三方查询，提供关闭、手动提示和自动跳过。
+- 空降助手默认对 `https://bsbsb.top/api/skipSegments` 发起单次 HTTPS GET，传递 BV、CID 和类别，8 秒超时。响应是 JSON 片段列表，无分页，404 视为无片段。独立无凭据传输仅读取片段。类别为 `sponsor/intro/outro/selfpromo/interaction/preview`。工作模式提供关闭、手动提示和自动跳过。
+- 全局设置和播放器设置的「空降助手」页均可填写兼容服务器的 HTTP／HTTPS 基地址。支持端口和路径前缀，客户端在基地址后追加 `/api/skipSegments`。留空恢复默认服务器，账号信息、查询参数和片段标识不可用于基地址。设置存入 `preferences.v1`（版本 74），旧快照或无效地址使用默认服务器。切换服务器会取消正在进行的查询，当前视频重新获取社区片段。
 - 空降响应限制 512 KiB / 512 段，验证 CID、动作、类别、时间范围与视频时长；异步结果需在当前源和取消令牌仍有效时应用。自动跳过通过播放位置驱动，手动回看已跳过片段不应循环跳转。已补 source generation、取消和微任务执行时的播放状态复核。
 
 2026-10-05 发布版复查：原 `second/getList` 推荐路径存在 `-352` 风控，已有记录见 [首页子频道](home-subtabs.md)。只读参考 UWP `Models/Requests/Api/Home/LiveAPI.cs` 的 `LiveHomeItems` 定位独立 Web 首页端点；本机无凭据单次 GET `index/getList` 返回 `code=0`，核对 `recommend_room_list`（5 条）与 `room_list`（11 个模块）及房间/主播/分区字段。未读取真实账号或复制源码/响应资源，未执行写请求；分区分页端点的风控限制仍保留。推荐首页结构和房间去重用手写 fixture 验证。
@@ -98,7 +99,9 @@ Windows 发布版已实机查看原有会话恢复后的用户头像、三列视
 | 收藏状态 | GET /x/v2/fav/video/favoured | aid；data.favoured；无分页 |
 | 收藏夹选择 | GET /x/v3/fav/folder/created/list-all | up_mid、rid=aid、type=2；data.list[].id/title/fav_state；无分页，最多1000个 |
 | 点赞/取消点赞 | POST /x/web-interface/archive/like | bvid、like=1/2、csrf；JSON code=0 确认成功 |
-| 投币 | POST /x/web-interface/coin/add | bvid、multiply=1/2、select_like=0、csrf；用户选择后提交 |
+| App 投币 | POST app.bilibili.com/x/v2/view/coin/add | 同账号有效 App 授权，Android 手机端签名，表单 aid、multiply=1/2、select_like=0、access_key、appkey、ts、sign；JSON code=0 确认成功 |
+| Web 投币 | POST api.bilibili.com/x/web-interface/coin/add | 仅在没有同账号有效 App 授权时选择。Web Cookie 和 CSRF；aid、multiply=1/2、select_like=0、cross_domain=true、source=web_normal、ga=1 |
+| 投币验证 | POST /x/gaia-vgate/v1/register、/x/gaia-vgate/v1/validate | Web Cookie 和 CSRF；注册传 `-401` 的 `ga_data` 作为 `json_payload`，校验传极验的 challenge／validate／seccode 与注册 token；仅在 `is_valid=1` 后提交确认过的投币 |
 | 收藏夹变更 | POST /x/v3/fav/resource/deal | rid=aid、type=2、add_media_ids/del_media_ids、csrf；只发差集 |
 | 稍后再看 | POST /x/v2/history/toview/add | bvid、csrf；成功后按钮标记已加入 |
 | 发送弹幕 | POST /x/v2/dm/post | bvid、oid=cid、type=1、msg、progress毫秒、mode=1/4/5、color、fontsize=25、pool=0、plat=1、rnd秒、csrf；最多100字符 |
@@ -106,6 +109,14 @@ Windows 发布版已实机查看原有会话恢复后的用户头像、三列视
 协议定位参考相邻 UWP 的 PlayerAPI.cs、User/WatchLaterAPI.cs、User/FavoriteAPI.cs 和 VideoAPI.cs 中的读取接口；其中 App 写入不能直接用于 Web 会话，本次 Web 参数独立实现并以 fixture 验证。补充核对 [Web like/favorite 源码](https://github.com/SmallPeaches/BiliCheater/blob/main/videoapi.py)、[Web coin 调用源码](https://github.com/Dawnnnnnn/bilibili-tools/blob/master/main.py)，没有复制其实现或重试策略。空降字段依据 [BilibiliSponsorBlock API](https://github.com/hanydd/BilibiliSponsorBlock/wiki/API)，无源码复制。
 
 账号头像来自 nav.face，UP头像来自 view.owner.face / 动态作者字段，保留在类型化模型直至 NetworkAvatar；图片加载失败显示姓名首个完整字素。可选头像字段兼容旧安全会话快照。账号识别在页面作用域加入 mid，避免同名账号之间混用状态。
+
+2026-11-29 核对官网视频页投币逻辑后，Android 与 Windows 共用的 Web 写入改用详情返回的 `aid`。投币总上限按详情 `copyright` 计算，`1` 或 `3` 为两枚，其他已知值为一枚，缺失时沿用两枚。弹窗根据已投枚数限制选项，提交前再次核对。服务端业务拒绝显示对应原因，未识别的错误显示业务码。离线测试覆盖参数、枚数上限及单次写入，Android 原始失败的业务码与真实账号投币仍待实机核实。 [官网视频页脚本](https://s1.hdslb.com/bfs/static/jinkela/video/video.1c844672f6c28a9d90567bb0d4993ae0069bda16.js)
+
+2026-11-30 在 Android 16 的现装正式版 1.3.1+2 上，用已登录账号向普通视频提交一枚硬币，界面显示业务码 `-401`，已投状态未变化。官网视频页通过安全验证码模块处理 `-401`，并用用户完成验证后取得的凭证提交。确切的服务端触发条件未取得。Android、iOS、Windows、macOS 和 Linux 共用 Web 投币接口，设备标识按安装单独保存，设备初始化携带实际操作系统。
+
+投币收到带 Gaia v1 极验挑战的 `-401` 后，哔帆复用隔离的验证码弹窗。应用 Cookie 仅随原生 API 请求发送，弹窗只接收验证码配置。验证成功后带 `token`、`gaia_vtoken` 和表单 `tk` 提交一次原稿件与枚数，按服务器确认更新已投状态。关闭弹窗、换页、账号切换、缺失或不支持的挑战均结束本次流程，写入结果不明时仍走状态核对。移除了投币专用官网跳转及返回刷新。离线测试覆盖成功、取消、旧账号、拒绝和结果不明，修复版实机验证待完成。 [官网视频页脚本](https://s1.hdslb.com/bfs/static/jinkela/video/video.1c844672f6c28a9d90567bb0d4993ae0069bda16.js) · [Gaia 验证脚本](https://s1.hdslb.com/bfs/static/jinkela/risk-captcha-sdk/CaptchaLoader.logic.d883af7c.js)
+
+2026-11-30 对照 PiliPlus `217fb54f51f6764176319bbdedab2a7522d75401` 的 `VideoHttp.coinVideo` 与账号请求拦截器，在提交前优先选择同账号有效 App 授权。端点和投币字段参考 PiliPlus，签名沿用哔帆现有的 Android 手机端 profile。请求复用 App 设备标识和账号信息，保留 Web-only 会话的应用内 Gaia 流程。App POST 单次提交，App 拒绝、风控和结果不明都结束本次操作。回读仍用现有 Web 已投币状态。离线替身覆盖签名、Web Cookie 隔离、过期／异账号凭据、切换账号取消和写入无重放，App 端点未做登录态线上写入验收。 [PiliPlus 投币接口迁移](https://github.com/bggRGjQaUbCoE/PiliPlus/commit/4aba65c90)
 
 ## 本地产物与平台范围
 

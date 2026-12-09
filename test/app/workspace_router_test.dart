@@ -124,6 +124,7 @@ void main() {
         settings.settings = settings.settings.copyWith(
           danmakuEnabled: false,
           allowConcurrentPlayback: mode == WorkspaceNavigationMode.multipleTabs,
+          playerControlsMode: PlayerControlsMode.click,
         );
         final window = WindowService();
         final router = createBiliRouter(
@@ -199,6 +200,10 @@ void main() {
           expect(session.detail?.summary.id, first);
 
           (session.engine as _WindowPlaybackEngine).advance(position);
+          final surface = tester.getRect(find.byType(PlaybackPanel));
+          await tester.tapAt(surface.centerLeft + Offset(surface.width / 3, 0));
+          await tester.pump(const Duration(milliseconds: 350));
+          await settle();
           await tester.tap(findMaterialTooltip('进入视频详情'));
           await settle();
           final details = find.byType(VideoScreen);
@@ -1463,10 +1468,11 @@ void main() {
             await tester.pumpAndSettle();
             await tester.binding.handlePopRoute();
             await tester.pumpAndSettle();
-            expect(find.text('退出哔帆？'), findsOneWidget);
+            final location = router.routeInformationProvider.value.uri;
+            expect(location.path, '/');
+            expect(location.queryParameters['channel'], 'popular');
+            expect(find.byType(AlertDialog), findsNothing);
             expect(inbox.read(messagesControllerProvider).selected, isNotNull);
-            await tester.tap(find.text('取消'));
-            await tester.pumpAndSettle();
           }
           expect(messages.sends, 0);
           expect(tester.takeException(), isNull);
@@ -2641,7 +2647,7 @@ void main() {
     HomeChannel.live,
   ]) {
     _workspaceTestWidgets(
-      '${channel.label} card opens the in-app content player',
+      '${channel.label} card opens the in-app content player with a named tab',
       (tester) async {
         final auth = _AuthRepository();
         final isLive = channel == HomeChannel.live;
@@ -2661,6 +2667,11 @@ void main() {
           ProviderScope(
             overrides: [
               authRepositoryProvider.overrideWithValue(auth),
+              settingsRepositoryProvider.overrideWithValue(
+                _SettingsRepository(
+                  navigationMode: WorkspaceNavigationMode.multipleTabs,
+                ),
+              ),
               feedRepositoryProvider.overrideWithValue(_FeedRepository()),
               homeRepositoryProvider.overrideWithValue(
                 _HomeRepository(
@@ -2684,6 +2695,13 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('频道播放样本').last);
         await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('workspace-tab-tab-1')),
+            matching: find.text(isLive ? '主播' : '作品样本'),
+          ),
+          findsOneWidget,
+        );
         if (isLive) {
           expect(find.byType(LiveScreen), findsOneWidget);
           expect(find.text('直播播放器 42'), findsOneWidget);
@@ -2720,7 +2738,11 @@ void main() {
         ProviderScope(
           overrides: [
             authRepositoryProvider.overrideWithValue(auth),
-            settingsRepositoryProvider.overrideWithValue(_SettingsRepository()),
+            settingsRepositoryProvider.overrideWithValue(
+              _SettingsRepository(
+                navigationMode: WorkspaceNavigationMode.multipleTabs,
+              ),
+            ),
             pgcRepositoryProvider.overrideWithValue(pgc),
           ],
           child: InputTestApp.router(routerConfig: router),
@@ -2729,6 +2751,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(pgc.reads, 1);
       expect(find.text('影视播放器 123'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('workspace-tab-tab-1')),
+          matching: find.text('作品样本'),
+        ),
+        findsOneWidget,
+      );
       await tester.pump();
       await tester.sendKeyEvent(LogicalKeyboardKey.f5);
       await tester.pumpAndSettle();

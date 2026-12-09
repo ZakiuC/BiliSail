@@ -91,8 +91,10 @@
 | [Android fvp 原生进程隔离](validation/android-fvp-process-isolation-2026-11-07.md) | 子进程崩溃保留主界面、脱敏诊断、显式重新打开及受控故障验证 |
 | [两后端统一缓冲窗口](validation/unified-buffer-window-2026-11-07.md) | 普通播放最多 2 分钟、预览 5 秒、相同素材的原生对照验证 |
 | [Predidit 播放链路](validation/predidit-playback-2026-11-23.md) | 当前依赖、每源加载和跨平台生命周期修复 |
+| [Windows FFmpeg 9.1 播放库](validation/windows-ffmpeg-9.1-seek.md) | 分片 MP4 回跳对照、HLS 补丁移植、10 位 HDR 与 DD+ 透传验证 |
 | [Windows 与 Android 原生 HDR 输出](validation/windows-android-native-hdr.md) | 杜比视界 RPU、10 位视频面、SDR 回退与实机合成层验证 |
 | [杜比全景声播放方案](dolby-atmos-playback.md) | Windows、Android 首期及 Linux、iOS、macOS 路线，片源与设备验收条件 |
+| [Linux 原生 HDR 与 HDMI 全景声](validation/linux-hdr-atmos.md) | Wayland 10 位呈现、P5／P8 逐帧 RPU、HDMI DD+ 与实机验收 |
 | [个人媒体 fork 统一维护](validation/media-kit-personal-fork-2026-11-07.md) | 官方基线、八个固定 Git 包、libmpv 源码／资产、平台修复和验证边界 |
 | [整体架构](architecture.md) | 产品范围、技术栈、模块依赖、目录、状态管理、存储和平台适配 |
 | [设置页日志压缩导出](validation/log-export-2026-11-06.md) | 核心与播放日志、脱敏和容量限制、各平台默认保存位置及验证边界 |
@@ -144,6 +146,7 @@
 | [1080P60 播放请求对照](validation/playurl-quality-2026-11-01.md) | PiliPlus 请求上下文、最高档发现／缺档补取、普通账号在线证据与大会员验收边界 |
 | [播放地址内容不可用重试](validation/playurl-unavailable-retry-2026-11-05.md) | DASH 缺失／未分类业务错误恢复、网络与 WBI 共享次数预算、取消／账号／超时边界 |
 | [无音轨视频播放](validation/silent-video-playback-2026-11-08.md) | BV1fTnZ6LEvr 的明确无音轨响应、完整播放契约和 Windows 两后端在线验证 |
+| [投屏遥控与连播](validation/casting-remote-player.md) | 官方 Android 投屏协议、电视进度与画质、独立选集和连播归属 |
 | [DLNA 投屏](validation/dlna-casting.md) | 视频／影视／直播、默认兼容播放、可选电视弹幕、生命周期及设备验收边界 |
 | [DLNA 多网卡与 IPv4／IPv6](validation/dlna-multicast-dual-stack-2026-11-14.md) | 每接口组播出口、链路本地 scope、多端点回退、搜索资源与自动测试边界 |
 | [云视听投屏加载失败修复](validation/casting-compatibility-regression-2026-11-14.md) | 自动身份投屏导致的回归、恢复直链默认路径、显式实验模式与回归验证 |

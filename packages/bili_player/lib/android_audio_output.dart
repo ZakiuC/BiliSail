@@ -1,17 +1,27 @@
 /// Android PCM output selection. mpv tries the Auto list in order.
 enum AndroidAudioDriver {
-  auto('Auto', 'opensles,aaudio,audiotrack'),
-  opensles('OpenSL ES', 'opensles'),
+  auto('Auto', 'audiotrack,aaudio,opensles'),
   aaudio('AAudio', 'aaudio'),
+  opensles('OpenSL ES', 'opensles'),
   audiotrack('AudioTrack', 'audiotrack');
 
   const AndroidAudioDriver(this.label, this.mpvValue);
   final String label;
   final String mpvValue;
-
-  bool get mayUseOpenSl => this == auto || this == opensles;
 }
 
+enum AndroidAudioPerformanceMode {
+  none('系统默认', 'none', OpenSlPerformanceMode.none),
+  lowLatency('低延迟', 'low-latency', OpenSlPerformanceMode.latency),
+  powerSaving('省电', 'power-saving', OpenSlPerformanceMode.powerSaving);
+
+  const AndroidAudioPerformanceMode(this.label, this.mpvValue, this.openSlMode);
+  final String label;
+  final String mpvValue;
+  final OpenSlPerformanceMode openSlMode;
+}
+
+/// Native OpenSL ES values, including modes a device may report.
 enum OpenSlPerformanceMode {
   latency('LATENCY'),
   none('NONE'),
@@ -24,10 +34,17 @@ enum OpenSlPerformanceMode {
 
 typedef AndroidAudioOutput = ({
   AndroidAudioDriver driver,
-  OpenSlPerformanceMode mode,
+  AndroidAudioPerformanceMode mode,
 });
 
 const defaultAndroidAudioOutput = (
   driver: AndroidAudioDriver.auto,
-  mode: OpenSlPerformanceMode.latency,
+  mode: AndroidAudioPerformanceMode.none,
 );
+
+extension AndroidAudioOutputCopy on AndroidAudioOutput {
+  AndroidAudioOutput copyWith({
+    AndroidAudioDriver? driver,
+    AndroidAudioPerformanceMode? mode,
+  }) => (driver: driver ?? this.driver, mode: mode ?? this.mode);
+}

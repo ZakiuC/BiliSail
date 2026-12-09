@@ -1,10 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../domain/recommendation_settings.dart';
-import '../../../domain/responsive_layout_settings.dart';
 import '../../../domain/app_failure.dart';
 import '../../../shared/application/recommendation_filter_provider.dart';
-import '../../settings/application/settings_controller.dart';
 import '../domain/app_recommendation_identity_repository.dart';
 
 final appRecommendationIdentityRepositoryProvider =
@@ -47,27 +45,27 @@ final class AppRecommendationIdentityController
   Future<void> randomizeBuvid() => _update(_repository.randomizeBuvid);
 }
 
-final recommendationQueryKeyProvider = Provider((ref) {
-  final source = ref.watch(
-    recommendationSettingsProvider.select((value) => value.source),
+typedef RecommendationQueryKey = ({
+  RecommendationSource source,
+  int identity,
+  int appColumn,
+});
+
+final recommendationQueryKeyProvider = Provider<RecommendationQueryKey>((ref) {
+  final (source, appColumn) = ref.watch(
+    recommendationSettingsProvider.select(
+      (value) => (
+        value.source,
+        value.source == RecommendationSource.app
+            ? value.appColumn
+            : defaultAppRecommendationColumn,
+      ),
+    ),
   );
   final identity = source == RecommendationSource.app
       ? ref.watch(appRecommendationIdentityChangesProvider).asData?.value ??
             ref.watch(appRecommendationIdentityRepositoryProvider)?.revision ??
             0
       : 0;
-  final appCoverRatio = source == RecommendationSource.app
-      ? ref.watch(
-              settingsControllerProvider.select(
-                (state) => state.value?.responsiveLayout.cardCoverRatioFor(
-                  CardCoverGroup.home,
-                ),
-              ),
-            ) ??
-            ref
-                .watch(settingsDefaultsProvider)
-                .responsiveLayout
-                .cardCoverRatioFor(CardCoverGroup.home)
-      : null;
-  return (source: source, identity: identity, appCoverRatio: appCoverRatio);
+  return (source: source, identity: identity, appColumn: appColumn);
 });

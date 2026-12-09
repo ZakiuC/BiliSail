@@ -13,9 +13,12 @@ import 'package:media_kit_video/media_kit_video.dart' as mkv;
 import 'player_contract.dart';
 import 'android_video_viewport.dart';
 import 'background_playback_frame.dart';
+import 'mobile_screen_wake_lock.dart';
 import 'native_video_surface.dart';
 import 'native_hdr_output.dart';
+import 'native_video_color.dart';
 import 'native_player_properties.dart';
+import 'playback_backend.dart';
 import 'video_composition.dart';
 import 'video_decoder_configuration.dart';
 
@@ -45,10 +48,41 @@ final class MediaKitVideoOutput
   bool _selectingHdr = false;
   bool _appleTextureMapped = false;
 
-  Future<void> get videoFramePresented =>
-      usesAppleMetalOutput && hasNativeSurface && _sourceFrame != null
+  Future<void> get _videoFramePresented =>
+      usesPresentationFeedback && hasNativeSurface && _sourceFrame != null
       ? _sourceFrame!.future
       : _presentation ?? Future.error(StateError('No video output is bound.'));
+
+  Future<void> waitForPresentation(PlaybackOperation operation) async {
+    if (defaultTargetPlatform != TargetPlatform.android) {
+      return operation.wait(_videoFramePresented);
+    }
+    bool isBackground(AppLifecycleState? state) =>
+        state == AppLifecycleState.hidden || state == AppLifecycleState.paused;
+
+    // A SurfaceTexture can receive decoded frames in the background, but only
+    // Flutter's rasterizer can acknowledge consuming one. Keep the presentation
+    // mask waiting for that acknowledgement independently of playback startup.
+    if (isBackground(WidgetsBinding.instance.lifecycleState)) {
+      operation.check();
+      return;
+    }
+    final backgrounded = Completer<void>();
+    final lifecycle = AppLifecycleListener(
+      onStateChange: (state) {
+        if (isBackground(state) && !backgrounded.isCompleted) {
+          backgrounded.complete();
+        }
+      },
+    );
+    try {
+      await operation.wait(
+        Future.any([_videoFramePresented, backgrounded.future]),
+      );
+    } finally {
+      lifecycle.dispose();
+    }
+  }
 
   @override
   ValueListenable<bool> get frameReady => _frameReady;
@@ -71,13 +105,13 @@ final class MediaKitVideoOutput
       final rect = controller.rect.value;
       final state = controller.player.state;
       // Match Video's visibility gate and its mask over the initial 1px texture.
-      if (usesAppleMetalOutput) {
+      if (usesPresentationFeedback) {
         if (_hdr.value != null) {
           return hasNativeSurface &&
               !_selectingHdr &&
               _sourceFrame?.isCompleted == true;
         }
-        if (_hdrDolby && _hdrProfile != '8' && !_appleTextureMapped) {
+        if (usesAppleMetalOutput && _hdrDolby && !_appleTextureMapped) {
           return false;
         }
       }
@@ -170,6 +204,7 @@ final class MediaKitVideoOutput
   Timer? _hdrDisplayTimer;
   bool _hdrRetired = false;
   bool _hdrDolby = false;
+  VideoDecodingMode _decoding = VideoDecodingMode.automatic;
   String _hdrProfile = '';
   bool _hdrSource = false;
   ({int view, String? transfer})? _hdrDisplay;
@@ -215,7 +250,10 @@ final class MediaKitVideoOutput
 
   void identifyHdrSource({required bool hinted}) {
     final player = _player;
-    if ((!Platform.isAndroid && !Platform.isWindows && !usesAppleMetalOutput) ||
+    if ((!Platform.isAndroid &&
+            !Platform.isWindows &&
+            !Platform.isLinux &&
+            !usesAppleMetalOutput) ||
         player == null ||
         _hdrRetired ||
         _disposed) {
@@ -283,15 +321,25 @@ final class MediaKitVideoOutput
     final views = WidgetsBinding.instance.platformDispatcher.views;
     final view = _viewId ?? (views.length == 1 ? views.first.viewId : null);
     if (player == null || view == null || _hdrRetired || _disposed) return;
-    final transfer = await NativeHdrOutput.supportedTransfer(view);
+    final transfer = await NativeHdrOutput.supportedTransfer(
+      view,
+      sourceTransfer: Platform.isLinux && !_hdrDolby
+          ? player.getProperty('video-params/gamma')
+          : null,
+    );
     if (_hdrRetired || _disposed || !identical(player, _player)) return;
     final display = (view: view, transfer: transfer);
-    if (display == _hdrDisplay) return;
+    final old = _hdr.value;
+    if (display == _hdrDisplay) {
+      if (!Platform.isLinux || old == null || await old.stillPresented()) {
+        return;
+      }
+      if (_hdrRetired || _disposed || !identical(player, _player)) return;
+    }
     final size = nativeVideoSurfaceDimensions(player.getProperty) ?? dimensions;
     if (size == null || size.width < 2 || size.height < 2) return;
     _hdrDisplay = display;
-    final old = _hdr.value;
-    if (usesAppleMetalOutput && (old != null || transfer != null)) {
+    if (usesPresentationFeedback && (old != null || transfer != null)) {
       _frameReady.value = false;
     }
     if (old != null) {
@@ -309,12 +357,13 @@ final class MediaKitVideoOutput
             view,
             targetTransfer,
             dolby: _hdrDolby,
+            decoding: _decoding,
             profile: _hdrProfile,
-            mountAppleLayer: (target) {
+            mountNativeLayer: (target) {
               _appleLayerVisible.value = false;
               _hdr.value = target;
             },
-            showNegotiatedAppleLayer: () => _appleLayerVisible.value = true,
+            showNegotiatedLayer: () => _appleLayerVisible.value = true,
           );
       _hdr.value = await open(transfer);
       if (usesAppleMetalOutput &&
@@ -324,10 +373,27 @@ final class MediaKitVideoOutput
         _hdr.value = await open('srgb');
       }
     }
-    if (usesAppleMetalOutput && !_hdrRetired) {
-      if (_hdr.value == null) _appleLayerVisible.value = false;
+    if (usesPresentationFeedback && !_hdrRetired) {
+      if (_hdr.value == null) {
+        _appleLayerVisible.value = false;
+        if (usesAppleMetalOutput && _hdrDolby) {
+          configureAppleTextureColor(player);
+        }
+      } else {
+        _appleTextureMapped = false;
+      }
       _refreshReadiness?.call();
     }
+  }
+
+  bool configureAppleTextureColor(mk.Player player, {String? codecHint}) {
+    if (_appleTextureMapped) return true;
+    return _appleTextureMapped = configureNativeVideoColor(
+      read: player.getProperty,
+      write: player.setProperty,
+      appleTexture: true,
+      codecHint: codecHint,
+    );
   }
 
   Future<void> retireHdr() async {
@@ -509,6 +575,7 @@ final class MediaKitVideoOutput
   }) async {
     if (_disposed) throw StateError('Video output is disposed.');
     _player = player;
+    _decoding = decoding;
     _sourceGeneration = generation;
     final revision = ++_bindingRevision;
     _androidViewportSizer?.invalidate();
@@ -660,7 +727,7 @@ final class MediaKitVideoOutput
     _appleTextureMapped = appleTextureMapped;
     final frame = _sourceFrame;
     if (frame != null && !frame.isCompleted) frame.complete();
-    if (usesAppleMetalOutput && hasNativeSurface) _refreshReadiness?.call();
+    if (usesPresentationFeedback && hasNativeSurface) _refreshReadiness?.call();
   }
 
   void resetSource() {
@@ -746,6 +813,9 @@ final class MediaKitVideoOutput
                     key: ObjectKey(controller),
                     controller: controller,
                     controls: mkv.NoVideoControls,
+                    // On mobile the shared surface owns the screen lock for
+                    // every backend and follows foreground visibility.
+                    wakelock: !MobileScreenWakeLock.isSupported,
                     // PlaybackSession owns lifecycle and the user's pause intent.
                     // The old surface may still be mounted while switching to audio.
                     pauseUponEnteringBackgroundMode: false,
@@ -753,18 +823,24 @@ final class MediaKitVideoOutput
                   ),
                 ),
               ),
-              builder: (_, ready, child) => usesAppleMetalOutput
+              builder: (_, ready, child) => usesPresentationFeedback
                   ? ValueListenableBuilder<bool>(
                       valueListenable: _appleLayerVisible,
                       child: child,
-                      builder: (_, visible, surface) => Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          ?surface,
-                          if (!ready && !visible)
-                            const ColoredBox(color: Color(0xff000000)),
-                        ],
-                      ),
+                      builder: (_, visible, surface) => Platform.isLinux
+                          ? _VideoFrameMask(
+                              key: const ValueKey('video-first-frame-mask'),
+                              ready: ready || (visible && _hdr.value != null),
+                              child: surface,
+                            )
+                          : Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                ?surface,
+                                if (!ready && !visible)
+                                  const ColoredBox(color: Color(0xff000000)),
+                              ],
+                            ),
                     )
                   : _VideoFrameMask(
                       key: const ValueKey('video-first-frame-mask'),
@@ -777,7 +853,10 @@ final class MediaKitVideoOutput
 
   @override
   void attach(Object owner) {
-    if ((!Platform.isWindows && !Platform.isAndroid && !usesAppleMetalOutput) ||
+    if ((!Platform.isWindows &&
+            !Platform.isAndroid &&
+            !Platform.isLinux &&
+            !usesAppleMetalOutput) ||
         _disposed) {
       return;
     }

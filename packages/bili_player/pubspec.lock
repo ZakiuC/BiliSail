@@ -289,8 +289,8 @@ packages:
     dependency: "direct main"
     description:
       path: media_kit
-      ref: ccf5fafaa1c78c8c1ab65d4ce62728c2a5d1eb5b
-      resolved-ref: ccf5fafaa1c78c8c1ab65d4ce62728c2a5d1eb5b
+      ref: "679e6c07ae560a1cafde48f1a671de99b29d3891"
+      resolved-ref: "679e6c07ae560a1cafde48f1a671de99b29d3891"
       url: "https://github.com/CKopoer/media-kit.git"
     source: git
     version: "1.1.11"
@@ -298,8 +298,8 @@ packages:
     dependency: "direct main"
     description:
       path: media_kit_video
-      ref: ccf5fafaa1c78c8c1ab65d4ce62728c2a5d1eb5b
-      resolved-ref: ccf5fafaa1c78c8c1ab65d4ce62728c2a5d1eb5b
+      ref: "679e6c07ae560a1cafde48f1a671de99b29d3891"
+      resolved-ref: "679e6c07ae560a1cafde48f1a671de99b29d3891"
       url: "https://github.com/CKopoer/media-kit.git"
     source: git
     version: "1.2.5"
@@ -464,10 +464,10 @@ packages:
     dependency: transitive
     description:
       name: test_api
-      sha256: "47481c58bb92d0b1d218f0510ff5647e768f8e1256d07077a151fb520923b51d"
+      sha256: "0a10344e901e5b2e63819567951cb6a06673ed6b84f40462188ff5a0c41f371f"
       url: "https://pub.dev"
     source: hosted
-    version: "0.7.15"
+    version: "0.7.14"
   typed_data:
     dependency: transitive
     description:
@@ -517,7 +517,7 @@ packages:
     source: hosted
     version: "15.3.0"
   wakelock_plus:
-    dependency: "direct overridden"
+    dependency: "direct main"
     description:
       name: wakelock_plus
       sha256: "9a91139ee876c24a9ebe1484e4b9b7923b07d368566a5e0b2301870b0f5029c8"
@@ -533,7 +533,7 @@ packages:
     source: hosted
     version: "0.0.3"
   wakelock_plus_platform_interface:
-    dependency: transitive
+    dependency: "direct dev"
     description:
       name: wakelock_plus_platform_interface
       sha256: "764c25504562abc8ac3406f5d175f126b276e6ba916c7c2675690b73368ca384"

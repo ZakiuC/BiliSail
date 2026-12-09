@@ -1,5 +1,7 @@
 # 第三方来源与分发检查
 
+BiliSail 自有源码采用 [GNU General Public License v3.0](LICENSE)（`GPL-3.0-only`）。本文件记录第三方组件与素材各自适用的许可及权利范围。
+
 Android 的杜比音轨使用 Google AndroidX Media3 ExoPlayer 1.9.2（Apache License 2.0）调用系统媒体组件。播放所需的杜比解码器由设备提供。[AndroidX Media3 源码和许可](https://github.com/androidx/media/tree/1.9.2)
 
 ## 2026-11-23 播放组件
@@ -36,7 +38,7 @@ Windows ARM64 的 libmpv 改用 [Carapacik/libmpv-win32-video-cmake 20261031](ht
 
 
 
-记录日期：2026-10-05。本文件用于本地 0.1.0 预览的来源追踪，不表示已经完成对外发行所需的全部原生许可证归档。项目尚未确定自己的开源许可证。
+记录日期：2026-10-05。本文件用于本地 0.1.0 预览的来源追踪，不表示已经完成对外发行所需的全部原生许可证归档。
 
 ## 2026-11-01 Windows ANGLE 硬解回退修复
 
@@ -68,6 +70,8 @@ Windows 保留以下 PiliPlus 核心／视频／库插件和 ANGLE 来源，完�
 新 Windows 来源及分发边界见 [Native Assets 来源](windows/native/PREDIDIT_SOURCE.md)。下文 2026-10-16 自有 fork、旧 Android 资产与 Windows ANGLE/LGPL DLL 的描述属于历史实现，不能作为新二进制的许可或性能证明。目标 fork 的 MIT 只覆盖其源码；mpv、FFmpeg 和子依赖仍须保留各自许可、源码与重建材料。迁移方案与实际验证见[切换记录](docs/predidit-media-migration.md)。
 
 ## 2026-10-26 iOS 与 Linux 预览包
+
+Linux 的现行 libmpv 随应用从固定源码构建，包含 Wayland HDR 上下文、逐帧 RPU 检查和实际 HDMI 端口探测。构建脚本、补丁、输入版本及版权文本随包置于 `data/licenses/mpv/linux/`。[当前 Linux 来源](linux/native/mpv/SOURCE.md)
 
 iOS 原生播放器沿用锁定 media-kit 依赖，独立 bili_mux 继续从固定 FFmpeg 源码构建，原始归档与构建材料随 `.mux-source.zip` 提供。Linux 从 Ubuntu 24.04 软件源安装 libmpv，使用 linuxdeploy 收集运行依赖；这些二进制不沿用 Windows LGPL 资产的配置声明，各自许可以包内 `usr/share/doc/bilisail/dependencies/*.copyright` 为准，`packages.tsv` 记录实际 binary/source 名称与版本。正式分发仍需归档实际子依赖的对应源码和许可材料。
 
@@ -129,4 +133,4 @@ media_kit 的 Dart 包许可不能替代 mpv、FFmpeg、ANGLE 和其子依赖的
 
 ## Apple HDR 视频与 JOC 验证依赖
 
-macOS、iOS 应用嵌入固定的 Mpv 动态框架，包含 FFmpeg、libplacebo 和 MoltenVK。发布归档附组件来源、固定摘要和重建配方。许可文本以 `MediaLicenses.txt` 随应用资源分发。[原生媒体依赖](https://github.com/CKopoer/libmpv-darwin-build/releases/tag/apple-joc-dependent-2026-11-28) · [组件许可](apple/MediaLicenses.txt)
+macOS、iOS 应用嵌入固定的 Mpv 动态框架，包含 FFmpeg、libplacebo 和 MoltenVK。发布归档附组件来源、固定摘要和重建配方。许可文本以 `MediaLicenses.txt` 随应用资源分发。[Apple 原生依赖](https://github.com/CKopoer/libmpv-darwin-build/releases/tag/apple-videotoolbox-dovi-2026-12-03) · [组件许可](apple/MediaLicenses.txt)

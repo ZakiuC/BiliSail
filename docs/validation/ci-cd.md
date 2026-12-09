@@ -25,7 +25,7 @@
 
 PowerShell 7 是跨平台 shell；Ubuntu 上复用 `.ps1` 不要求 Windows。Windows 原生构建需要对应架构的 Windows 主机与 Visual Studio 工具链，macOS 构建需要 macOS/Xcode 主机。`enable_macos` 同时控制 arm64 和 x64；两项现在均使用 Apple Silicon runner 及 ARM64 Flutter SDK，产物和 mux 按目标架构隔离，SDK／Pub 按宿主 ABI 共享。arm64 启用 `--enable-macos-arm64-only`，x64 显式关闭；两者通过固定 SDK 的 `FLUTTER_XCODE_ARCHS` 指定 `arm64`／`x86_64`，mux 同步交叉编译对应切片。Intel Mac 上的本地 x64 打包入口仍保留。参见 [Flutter Windows 构建](https://docs.flutter.dev/platform-integration/windows/building)、[GitHub runner 范围](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)。
 
-Flutter 使用 main channel。所有构建从[项目 SDK 固定值](../../.flutter-version)读取同一完整 Git 提交，通过[安装脚本](../../tool/setup-flutter-main.ps1)签出 main 并下载对应引擎。发布复用校验检查构建信息中的频道和提交。根及各包保留各自 `pubspec.lock`，pub 缓存键包含锁文件哈希。Actions 使用已查询的提交 SHA，并以注释标明主版本。Android SDK/NDK 由该 SDK 的 Flutter Gradle 配置选择，AGP/Gradle 版本沿用工程。Apple 构建按目标从矩阵读取 Xcode 版本，在 Flutter 和 mux 编译前通过 `DEVELOPER_DIR` 选择工具链，并打印 Xcode、Swift 和 SDK 版本。系统映像仍由对应 runner 提供，不能据此宣称完全可重现的原生工具链。
+Flutter 使用 stable channel。所有构建从[项目 SDK 固定值](../../.flutter-version)读取同一完整 Git 提交，通过[安装脚本](../../tool/setup-flutter-stable.ps1)签出该版本并下载对应引擎。发布复用校验检查构建信息中的频道和提交。根及各包保留各自 `pubspec.lock`，pub 缓存键包含锁文件哈希。Actions 使用已查询的提交 SHA，并以注释标明主版本。Android SDK/NDK 由该 SDK 的 Flutter Gradle 配置选择，AGP/Gradle 版本沿用工程。Apple 构建按目标从矩阵读取 Xcode 版本，在 Flutter 和 mux 编译前通过 `DEVELOPER_DIR` 选择工具链，并打印 Xcode、Swift 和 SDK 版本。系统映像仍由对应 runner 提供，不能据此宣称完全可重现的原生工具链。
 
 iOS 使用 27.1 SDK，让系统在 iPhone Duo 展开时提供完整内屏窗口。CI 从最终 IPA 读取 `DTSDKName` 和 `MinimumOSVersion`，检查打包使用的 SDK 和 iOS 15.0 部署下限。[GitHub runner 镜像清单](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md) · [Apple 适配说明](https://developer.apple.com/iphone-duo/prepare/)
 
@@ -54,6 +54,21 @@ macOS 原生插件按根 `pubspec.yaml` 的项目级开关统一使用 CocoaPods
 本地临时使用镜像运行 `pub get` 可能改写锁文件中的 hosted URL；不要将这类改动混入提交。恢复官方源后重新验证五份锁文件，并确认依赖版本、约束、内容哈希没有意外变化。`FLUTTER_STORAGE_BASE_URL` 控制 Flutter SDK 下载，与 Pub 包源是不同设置。
 
 Dart 3.13.5 内置的 [Pub 源码](https://github.com/dart-lang/pub/blob/ec276d10a7fa0f6c6ec005340fb9ad29f3b012d0/lib/src/source/hosted.dart#L40) 会将官方旧域名 `https://pub.dartlang.org` 规范化为 `https://pub.dev`，再用于 hosted 来源身份比较；两者的文本差异不等于来源冲突。`pub.flutter-io.cn` 是另一来源，不能依赖这种官方别名规范化消除镜像冲突。验证以固定 Flutter 3.47.6 的实际解析、内容哈希与 `--enforce-lockfile` 为准。
+
+## Flutter 3.50.2 stable（2026-12-06）
+
+项目固定 Flutter stable 提交 `7ba05ddf9b7af365a5d690bd7c42718d74a17a75`，随 SDK 使用 Dart 3.14.2。发布标签指定的引擎 `243fd893673d44defeb76ee3f6d310a5f386b419` 同时包含以下两个回移提交。[Flutter 3.50.2 更新记录](https://github.com/flutter/flutter/blob/3.50.2/CHANGELOG.md#3502)
+
+- Windows 的 `ec45c676296` 在 ANGLE 使用的 D3D11 immediate context 上启用多线程保护，包含此前切换到 main 所需的修复。[Flutter #196991](https://github.com/flutter/flutter/pull/196991)
+- Linux 的 `87209c93024` 在可能等待 GTK 提交的 EGL 呈帧前释放帧互斥锁，并添加 `ResizeWhilePresentIsBlocked` 回归用例，覆盖调整大小时光栅线程正阻塞于呈帧的情况。[Flutter #197353](https://github.com/flutter/flutter/pull/197353) 的发布说明列出相关的子表面死锁，此前跟踪重复调整窗口大小的 [Flutter #196663](https://github.com/flutter/flutter/issues/196663) 仍开放。[BiliSail #214](https://github.com/CKopoer/BiliSail/issues/214) 的报告者使用 3.50.2 重编译 BiliSail 后，连续调整六次窗口未再卡死。
+
+Windows x64 本地验证确认 SDK 频道、提交和 Dart 版本。格式、静态分析、打包脚本检查以及五份锁文件的严格和普通解析一致性检查均通过。Flutter SDK 将四份锁文件的传递测试依赖 `test_api` 固定到 0.7.14。全量检查按要求在根应用测试阶段停止，两个原生故障场景的本机复验仍待进行。
+
+## 2026-12-03：Android Gradle 依赖下载限流
+
+默认分支提交 `7df6eee6` 的 Android arm64 构建未命中 Gradle 依赖缓存。Flutter 的 Gradle 插件经 Gradle Plugin Portal 请求 Kotlin BOM 时，Maven Central 返回 HTTP 429。Flutter 内置重试仍收到相同响应，发布脚本未识别 Gradle 的 `Received status code 429 from server`，在第一次 Flutter 命令退出后终止构建。[失败的 Android 构建](https://github.com/CKopoer/BiliSail/actions/runs/47008197933/job/143920481554)
+
+发布脚本识别 Gradle 报告的 HTTP 429 及临时 5xx 下载错误。Android 的两次外层重试分别等待 30 秒和 60 秒。依赖仓库和版本沿用现有配置，校验、编译及链接错误仍立即终止。[依赖下载回归](../../tool/test-build-dependency-command.ps1)
 
 ## 2026-11-23：Linux 安装回归夹具补齐播放器构建输入
 
@@ -241,7 +256,7 @@ Windows MSVC／Visual Studio 下，CI 的 runner 与 WebView 私有 `/MP` 并行
 
 2026-11-07 新增 `windows-arm64`。现有 `enable_windows` 同时选择 x64 和 ARM64；push／PR 默认构建两种架构，复用调用方的 `build_targets` 可单独选择其中一种。目标、产物名、诊断目录、Release 缺失目标重建和 SHA-256 校验均独立。
 
-Windows ARM64 使用 `windows-11-arm` runner。Flutter main 从源码签出后用 SDK 自带的脚本下载原生 Dart。安装脚本校验 Dart PE 架构，打包时再次按目标检查，防止将 x64 应用作为 ARM64 产物发布。
+Windows ARM64 使用 `windows-11-arm` runner。Flutter stable 从源码签出后用 SDK 自带的脚本下载原生 Dart。安装脚本校验 Dart PE 架构，打包时再次按目标检查，防止将 x64 应用作为 ARM64 产物发布。
 
 - mux 使用 MSYS2 CLANGARM64 的 Clang／LLVM，从既定 FFmpeg n9.0.2 源码构建，输出到 `native/prebuilt/windows-arm64`。
 - media-kit 的库插件按 `FLUTTER_TARGET_PLATFORM` 选择完整 SDK 和 ANGLE，镜像、归档和逐文件 SHA-256 均由个人 fork 维护，详见[媒体来源](media-kit-personal-fork-2026-11-07.md)。ARM64 mpv 使用 7-Zip 解压 ARM64 BCJ 过滤器，保留标准 OpenGL render API。
@@ -259,7 +274,13 @@ Windows ARM64 使用 `windows-11-arm` runner。Flutter main 从源码签出后�
 
 ## 版本与产物
 
-手动输入版本使用 Flutter 的 `x.y.z+N`，例如 `0.1.0+1`；留空取根 `pubspec.yaml`。脚本通过 `--build-name` 和 `--build-number` 传入，不改源码版本或锁文件。Windows MSIX 与 EXE Bundle 映射为 `x.y.z.N`；MSI 使用三段 `x.y.(z*1000+N)`，例如 `0.3.0+1` → `0.3.1`、`0.3.0+2` → `0.3.2`、`0.3.1+1` → `0.3.1001`。选择 Windows 时要求 `x/y <= 255`、`0 <= N <= 999`、`z*1000+N <= 65535`，版本解析阶段即拒绝超限值。MSI 只比较前三段，不能直接采用 MSIX 的第四段构建号；依据 [Microsoft ProductVersion](https://learn.microsoft.com/en-us/windows/win32/msi/productversion)。Android 保留 arm64 split APK，但在 `android/gradle.properties` 设置 `force-version-code-ignoring-abi=true`，关闭 Flutter 的 ABI 偏移。Gradle 从 `--build-name x.y.z` 与原始 `--build-number N` 计算 `versionCode = x*10000 + y*1000 + z*100 + N`，例如 `0.5.5+2` → `5502`，不再额外加 2000，也不要将已编码值传给 `--build-number`。CI 与打包脚本共用 [Android 版本校验](../../tool/android-version.ps1)，要求 `0 <= x <= 209999`、`0 <= y,z <= 9`、`0 <= N <= 99`，禁止前导零及最终编码为零（`0.0.0+0`）；Gradle 独立校验相同范围，直接 Flutter 构建也不能绕过数值限制。构建号满 99 后提升补丁号并重置构建号；补丁/次版本满 9 后相应提升上一段，避免进位碰撞。最大编码为 2099999999，低于 Android 上限 2100000000。打包后使用 SDK `aapt dump badging` 校验实际 APK 的 applicationId、versionName 和 versionCode；仅校验成功才将编码写入 metadata 并生成校验文件。MSIX 升级要求递增包版本并保持 identity/publisher。已有同名 tag 时拒绝附加新构建，重跑草稿遇到冲突时也需使用新版本或显式处理旧草稿。
+手动输入版本使用 Flutter 的 `x.y.z+N`，例如 `0.1.0+1`；留空取根 `pubspec.yaml`。打包脚本通过 `--build-name` 和 `--build-number` 传入，不改源码版本或锁文件。Windows MSIX 与 EXE Bundle 映射为 `x.y.z.N`；MSI 使用三段 `x.y.(z*1000+N)`，例如 `0.3.0+1` → `0.3.1`、`0.3.0+2` → `0.3.2`、`0.3.1+1` → `0.3.1001`。选择 Windows 时要求 `x/y <= 255`、`0 <= N <= 999`、`z*1000+N <= 65535`，版本解析阶段即拒绝超限值。MSI 只比较前三段，不能直接采用 MSIX 的第四段构建号；依据 [Microsoft ProductVersion](https://learn.microsoft.com/en-us/windows/win32/msi/productversion)。Android 保留 arm64 split APK，但在 `android/gradle.properties` 设置 `force-version-code-ignoring-abi=true`，关闭 Flutter 的 ABI 偏移。Gradle 从 `--build-name x.y.z` 与原始 `--build-number N` 计算 `versionCode = x*10000 + y*1000 + z*100 + N`，例如 `0.5.5+2` → `5502`，不再额外加 2000，也不要将已编码值传给 `--build-number`。CI 与打包脚本共用 [Android 版本校验](../../tool/android-version.ps1)，要求 `0 <= x <= 209999`、`0 <= y,z <= 9`、`0 <= N <= 99`，禁止前导零及最终编码为零（`0.0.0+0`）；Gradle 独立校验相同范围，直接 Flutter 构建也不能绕过数值限制。最大编码为 2099999999，低于 Android 上限 2100000000。打包后使用 SDK `aapt dump badging` 校验实际 APK 的 applicationId、versionName 和 versionCode；仅校验成功才将编码写入 metadata 并生成校验文件。MSIX 升级要求递增包版本并保持 identity/publisher。已有同名 tag 时拒绝附加新构建，重跑草稿遇到冲突时也需使用新版本或显式处理旧草稿。
+
+从分支触发 Release 时，草稿、附件上传及保留数量校验全部成功后，独立任务 `Bump source branch version` 更新该分支根 `pubspec.yaml`。它读取本次发布提交的源码版本，手动输入的版本只用于打包。源码四段各占一位，从构建号开始逢 9 进位，例如 `1.3.2+9 → 1.3.3+0`、`1.9.9+9 → 2.0.0+0`。达到 `9.9.9+9` 或源码版本格式无效时，回写任务报错。通过 tag 触发时跳过回写。
+
+[版本回写脚本](../../tool/bump_release_version.py) 从发布提交创建版本提交，再 rebase 到触发分支的最新提交并快进推送。发生冲突时执行 `git rebase --abort`，回写任务失败；先前创建的草稿和附件仍可使用。分支在推送期间继续前进时最多尝试三次，修复阻塞后可单独重跑失败任务。同一发布提交重新执行时，已合入的相同版本改动不会重复递增。
+
+回写任务通过仓库的 `GITHUB_TOKEN` 推送，遵守目标分支的保护规则。这次推送本身不会触发普通 push CI；如果下一次发布恰好选中这个版本提交，可以手动运行该提交的 CI。[GitHub Actions 的工作流触发规则](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow)
 
 每个平台的 `artifacts/<target>/release/` 中包含：
 

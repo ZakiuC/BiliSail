@@ -232,6 +232,104 @@ void main() {
     },
   );
 
+  test(
+    'App card reasons keep follow status independent and fall back to legacy text',
+    () async {
+      final cases = <(Object?, String?, String?, bool?)>[
+        ({'text': ' 8千点赞 '}, '旧理由', '8千点赞', null),
+        ({'text': '8千点赞'}, '已关注', '8千点赞', true),
+        ({'text': '新关注'}, '8千点赞', '8千点赞', true),
+        ({'text': '竖屏'}, '8千点赞', '8千点赞', null),
+        ({'text': '  '}, '旧理由', '旧理由', null),
+        ({'text': 7}, '已关注', null, true),
+        ('malformed', null, null, null),
+      ];
+      final transport = _Transport()
+        ..entries = [
+          for (final (styled, legacy, _, _) in cases)
+            _entry(extra: {'rcmd_reason_style': styled, 'rcmd_reason': legacy}),
+        ];
+      final api = BiliApiClient(transport: transport);
+      addTearDown(api.close);
+      final page = await AppRecommendationClient(api).load(buvid: _device);
+      expect(
+        page.items.map(
+          (item) => (item.video.recommendationReason, item.video.isFollowed),
+        ),
+        cases.map((row) => (row.$3, row.$4)),
+      );
+      expect(page.items.every((item) => item.video.likeCount == null), isTrue);
+    },
+  );
+
+  test(
+    'single-column follow state uses uploader, args and card fields in order',
+    () async {
+      final cases = <(Map<String, Object?>, bool?)>[
+        (
+          {
+            'up_args': {'selected': 1},
+          },
+          true,
+        ),
+        (
+          {
+            'args': {'is_follow': 1},
+          },
+          true,
+        ),
+        ({'is_atten': true}, true),
+        (
+          {
+            'up_args': {'selected': 0},
+            'args': {'is_follow': 1},
+          },
+          null,
+        ),
+        (
+          {
+            'args': {'is_follow': 0},
+            'is_atten': true,
+          },
+          null,
+        ),
+        (
+          {
+            'up_args': {'up_id': 7},
+            'is_atten': true,
+          },
+          true,
+        ),
+        (
+          {
+            'like_button': {'selected': 1},
+          },
+          null,
+        ),
+        (
+          {
+            'up_args': {'selected': 2},
+          },
+          null,
+        ),
+      ];
+      final transport = _Transport()
+        ..entries = [
+          for (final (metadata, _) in cases)
+            _entry(extra: {'card_type': 'large_cover_single_v9', ...metadata}),
+        ];
+      final api = BiliApiClient(transport: transport);
+      addTearDown(api.close);
+      final page = await AppRecommendationClient(
+        api,
+      ).load(buvid: _device, standardCover: false);
+      expect(
+        page.items.map((item) => item.video.isFollowed),
+        cases.map((row) => row.$2),
+      );
+    },
+  );
+
   test('aid conversion handles known old and new IDs without detail reads', () {
     expect(VideoIdentifiers.bvidFromAid('170001'), 'BV17x411w7KC');
     expect(VideoIdentifiers.bvidFromAid('455017605'), 'BV1Q541167Qg');
@@ -452,6 +550,38 @@ void main() {
     },
   );
 
+  test(
+    'explicit columns are sent and response layout determines style',
+    () async {
+      final transport = _Transport()
+        ..entries = [
+          _entry(extra: {'card_type': 'large_cover_single_v9'}),
+        ];
+      final api = BiliApiClient(transport: transport);
+      addTearDown(api.close);
+      final client = AppRecommendationClient(api);
+
+      final single = await client.load(buvid: _device, column: 3);
+      expect(transport.uris.last.queryParameters['column'], '3');
+      expect(single.items.single.reportFields['style'], '3');
+
+      transport
+        ..configColumn = 4
+        ..entries = [
+          _entry(extra: {'card_type': 'small_cover_v2'}),
+        ];
+      final dual = await client.load(buvid: _device, column: 3);
+      expect(transport.uris.last.queryParameters['column'], '3');
+      expect(dual.items.single.reportFields['style'], '2');
+
+      await expectLater(
+        client.load(buvid: _device, column: 0),
+        throwsArgumentError,
+      );
+      expect(transport.uris, hasLength(2));
+    },
+  );
+
   test('phone small card supplies its own 4:3 URL per card', () async {
     final transport = _Transport()
       ..entries = [
@@ -531,6 +661,55 @@ void main() {
       expect(page.items.first.video.previewCid, '99');
     },
   );
+
+  test('live cards read the uploader and only accept room links', () async {
+    const cases = [
+      ('live', 'bilibili://live/777', ' 主播 ', '备用主播', '777', '主播'),
+      (
+        'live',
+        'https://live.bilibili.com/778/?trackid=test',
+        '  ',
+        '备用主播',
+        '778',
+        '备用主播',
+      ),
+      (
+        'web',
+        'https://live.bilibili.com/blanc/779?liteVersion=true',
+        null,
+        '备用主播',
+        '779',
+        '备用主播',
+      ),
+      ('live', 'https://live.bilibili.com/0', null, null, null, ''),
+      ('live', 'https://live.bilibili.com/777/extra', null, null, null, ''),
+      ('live', 'https://live.bilibili.com:444/777', null, null, null, ''),
+      ('live', 'https://name@live.bilibili.com/777', null, null, null, ''),
+      ('live', 'https://live.bilibili.com.example/777', null, null, null, ''),
+    ];
+    final transport = _Transport()
+      ..entries = [
+        for (final (cardGoto, uri, primary, fallback, _, _) in cases)
+          _entry(
+            extra: {
+              'card_goto': cardGoto,
+              'uri': uri,
+              'args': {'up_name': ?primary},
+              'up_args': {'up_name': ?fallback},
+              'desc_button': {'text': '进入直播间'},
+            },
+          ),
+      ];
+    final api = BiliApiClient(transport: transport);
+    addTearDown(api.close);
+    final page = await AppRecommendationClient(api).load(buvid: _device);
+
+    expect(page.items.map((item) => item.liveRoomId), cases.map((c) => c.$5));
+    expect(
+      page.items.map((item) => item.video.ownerName),
+      cases.map((c) => c.$6),
+    );
+  });
 
   test(
     'playable non-ad cards retain their type and original identity',
@@ -830,6 +1009,7 @@ final class _Session implements ApiSessionProvider {
 
 final class _Transport implements ApiTransport, ApiFormTransport {
   List<Map<String, Object?>> entries = [];
+  int? configColumn;
   final uris = <Uri>[];
   final headers = <Map<String, String>>[];
   final posts = <Map<String, String>>[];
@@ -847,7 +1027,13 @@ final class _Transport implements ApiTransport, ApiFormTransport {
     this.headers.add(headers);
     return pending?.future ??
         _response(
-          uri.path == '/x/v2/feed/index' ? {'items': entries} : null,
+          uri.path == '/x/v2/feed/index'
+              ? {
+                  'items': entries,
+                  if (configColumn case final column?)
+                    'config': {'column': column},
+                }
+              : null,
           status: status,
         );
   }

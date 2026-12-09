@@ -1,81 +1,74 @@
+import 'package:bilisail/features/playback/domain/casting.dart';
 import 'package:bilisail/app/theme.dart';
 import 'package:bilisail/features/playback/presentation/casting_dialog.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/casting_fakes.dart';
+import '../../support/material_tooltip_finder.dart';
 
 void main() {
-  testWidgets(
-    'experimental mode reconnect remains reachable in a short large-text dialog',
-    (tester) async {
-      final h = CastingHarness();
-      addTearDown(h.dispose);
-      h.devices.found = [castDevice('tv', bilibili: true)];
-      await h.controller.search();
-      await h.controller.connect(h.devices.found.single);
-      h.controller.setTelevisionDanmaku(true);
-      tester.view.physicalSize = const Size(320, 280);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      await tester.pumpWidget(
-        MaterialApp(
-          home: MediaQuery(
-            data: const MediaQueryData(textScaler: TextScaler.linear(2)),
-            child: Scaffold(body: CastingDialog(controller: h.controller)),
-          ),
-        ),
-      );
-      final reconnect = find.text('按当前设置重新投屏');
-      await tester.ensureVisible(reconnect);
-      await tester.tap(reconnect);
-      await tester.pumpAndSettle();
-      expect(h.media.receiversResolve, [false, true]);
-      expect(tester.takeException(), isNull);
-    },
-  );
+  testWidgets('an entered IP finds a device and uses the usual cast handoff', (
+    tester,
+  ) async {
+    final h = CastingHarness();
+    addTearDown(h.dispose);
+    h.devices.found = [];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: CastingDialog(controller: h.controller)),
+      ),
+    );
+    final field = find.byType(TextField);
+    await tester.enterText(field, '192.168.1.2');
+    await tester.tap(findMaterialTooltip('按 IP 查找设备'));
+    await tester.pumpAndSettle();
+    expect(h.devices.searchedAddress, '192.168.1.2');
+    expect(find.text('指定 IP 地址未发现 DLNA 投屏设备'), findsOneWidget);
+    h.devices.found = [castDevice('manual', bilibili: true)];
+    await tester.tap(field);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(h.devices.media, isEmpty);
+    await tester.tap(find.text('客厅电视 manual'));
+    await tester.pumpAndSettle();
+    expect(h.devices.calls, [
+      'set:manual',
+      'play:manual',
+      'danmaku:manual:true',
+    ]);
+    expect(h.localPauses, 1);
+  });
 
-  testWidgets(
-    'TV danmaku is opt-in and switching back requires an explicit reconnect',
-    (tester) async {
-      final h = CastingHarness();
-      addTearDown(h.dispose);
-      h.devices.found = [castDevice('tv', bilibili: true)];
-      await h.controller.search();
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: BiliTheme.light(),
-          home: Scaffold(body: CastingDialog(controller: h.controller)),
-        ),
-      );
-      final toggle = find.widgetWithText(SwitchListTile, '电视弹幕（实验）');
-      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
-      await tester.ensureVisible(find.text('客厅电视 tv'));
-      await tester.tap(find.text('客厅电视 tv'));
-      await tester.pumpAndSettle();
-      expect(h.media.receiversResolve, [false]);
-      await tester.ensureVisible(toggle);
-      await tester.tap(toggle);
-      await tester.pumpAndSettle();
-      expect(h.devices.calls, ['set:tv', 'play:tv']);
-      await tester.tap(find.text('按当前设置重新投屏'));
-      await tester.pumpAndSettle();
-      expect(h.media.receiversResolve, [false, true]);
-      await tester.ensureVisible(toggle);
-      await tester.tap(toggle);
-      await tester.pumpAndSettle();
-      expect(h.media.receiversResolve, [false, true]);
-      await tester.tap(find.text('按当前设置重新投屏'));
-      await tester.pumpAndSettle();
-      expect(h.media.receiversResolve, [false, true, false]);
-      expect(tester.takeException(), isNull);
-    },
-  );
+  for (final compatible in [false, true]) {
+    testWidgets(
+      'selecting a receiver negotiates its controls on the first handoff (compatible=$compatible)',
+      (tester) async {
+        final h = CastingHarness();
+        addTearDown(h.dispose);
+        h.devices.found = [castDevice('tv', bilibili: compatible)];
+        await h.controller.search();
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: BiliTheme.light(),
+            home: Scaffold(body: CastingDialog(controller: h.controller)),
+          ),
+        );
+        expect(find.byType(SwitchListTile), findsNothing);
+        await tester.tap(find.text('客厅电视 tv'));
+        await tester.pumpAndSettle();
+        expect(h.media.calls, 1);
+        expect(h.devices.media.single.receiverDanmaku, compatible);
+        expect(h.controller.canSetReceiverDanmaku, compatible);
+        expect(h.localPauses, 1);
+        await h.controller.control(CastCommand.stop);
+      },
+    );
+  }
 
   for (final brightness in Brightness.values) {
     testWidgets(
-      'device selection and controls adapt to narrow $brightness dialog',
+      'device selection opens the remote only after handoff on narrow $brightness dialog',
       (tester) async {
         final h = CastingHarness();
         addTearDown(h.dispose);
@@ -84,28 +77,32 @@ void main() {
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
         await h.controller.search();
+        var connected = false;
         await tester.pumpWidget(
           MaterialApp(
             theme: brightness == Brightness.dark
                 ? BiliTheme.dark()
                 : BiliTheme.light(),
-            home: Scaffold(body: CastingDialog(controller: h.controller)),
+            home: Scaffold(
+              body: CastingDialog(
+                controller: h.controller,
+                onConnected: () => connected = true,
+              ),
+            ),
           ),
         );
-        expect(find.text('客厅电视 a'), findsOneWidget);
+        h.devices.failCommand = CastCommand.play;
         await tester.tap(find.text('客厅电视 a'));
         await tester.pumpAndSettle();
-        expect(find.text('正在投屏'), findsOneWidget);
+        expect(connected, isFalse);
+        expect(h.localPauses, 0);
+        h.devices.failCommand = null;
+        await tester.tap(find.text('客厅电视 a'));
+        await tester.pumpAndSettle();
+        expect(connected, isTrue);
         expect(h.localPauses, 1);
-        await tester.tap(find.text('暂停'));
-        await tester.pumpAndSettle();
-        expect(find.text('投屏已暂停'), findsOneWidget);
-        await tester.tap(find.text('继续'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('停止投屏'));
-        await tester.pumpAndSettle();
-        expect(find.text('正在投屏'), findsNothing);
         expect(tester.takeException(), isNull);
+        await h.controller.control(CastCommand.stop);
       },
     );
   }

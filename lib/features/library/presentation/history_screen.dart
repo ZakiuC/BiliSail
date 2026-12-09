@@ -7,6 +7,7 @@ import '../../../core/network/api_requests.dart';
 import '../../../core/presentation/workspace_activity.dart';
 import '../../../shared/ui/app_dialog.dart';
 import '../../../shared/ui/app_notice.dart';
+import '../../../shared/ui/app_refresh_indicator.dart';
 import '../../../shared/ui/content_section_tabs.dart';
 import '../../../shared/ui/paged_scroll_viewport.dart';
 import '../../../shared/ui/responsive_card_grid.dart';
@@ -162,13 +163,12 @@ final class _HistoryScreenState extends ConsumerState<HistoryScreen> {
           history.hasMore &&
           !history.loadingMore &&
           history.pageError == null &&
-          !history.writeBusy &&
-          !history.writeUncertain,
+          !history.writeBusy,
       contentVersion: history.items,
       onLoadMore: controller.loadMore,
       onRefresh: controller.refresh,
       refreshTooltip: '刷新云端观看历史',
-      builder: (scrollController) => RefreshIndicator(
+      builder: (scrollController) => AppRefreshIndicator(
         onRefresh: controller.refresh,
         child: CustomScrollView(
           controller: scrollController,
@@ -253,7 +253,7 @@ final class _HistoryScreenState extends ConsumerState<HistoryScreen> {
                                           : controller.selectCategory,
                                     ),
                                     if (history.writeUncertain)
-                                      const Text('操作结果待确认，请刷新核对'),
+                                      const Text('清空结果待确认，请刷新核对'),
                                   ],
                                 ),
                               ),
@@ -470,9 +470,7 @@ final class _HistoryEntriesSliver extends ConsumerWidget {
     );
     final controller = ref.read(historyProvider.notifier);
     final writeBlocked = ref.watch(
-      historyProvider.select(
-        (state) => state.writeBusy || state.writeUncertain,
-      ),
+      historyProvider.select((state) => state.writeBusy),
     );
     return items.when(
       loading: () => const SliverToBoxAdapter(

@@ -133,7 +133,7 @@ final class BiliApiClient {
 
   static final _api = Uri.https('api.bilibili.com', '/');
   static final _passport = Uri.https('passport.bilibili.com', '/');
-  static const _readAttemptTimeout = Duration(seconds: 2);
+  static const _initialReadAttemptTimeout = Duration(seconds: 2);
   static const _messageSendPath = '/web_im/v1/web_im/send_msg';
   // Reuse one Web IM device ID for all sends from this client.
   late final String _messageDeviceId = [
@@ -231,9 +231,9 @@ final class BiliApiClient {
     if (_transport is! ApiHeadTransport) return null;
     final uri = Uri.https('www.bilibili.com', '/read/cv$id/');
     final remaining = deadline.difference(_clock());
-    final limit = remaining < _readAttemptTimeout
+    final limit = remaining < _initialReadAttemptTimeout
         ? remaining
-        : _readAttemptTimeout;
+        : _initialReadAttemptTimeout;
     try {
       final response = await _readAttempt(
         uri,
@@ -375,14 +375,23 @@ final class BiliApiClient {
     };
     final passport = passportPaths.contains(path);
     final playback = path == '/x/player/playurl';
-    if (!passport && !feedPaths.contains(path) && !playback) {
+    final coin = path == '/x/v2/view/coin/add';
+    final heartbeat = path == '/x/report/heartbeat/mobile';
+    final history = path == '/x/v2/history/report';
+    if (!passport &&
+        !coin &&
+        !heartbeat &&
+        !history &&
+        !feedPaths.contains(path) &&
+        !playback) {
       throw ArgumentError('Unsupported App destination');
     }
     if (!RegExp(r'^[A-Za-z0-9_-]{16,128}$').hasMatch(buvid)) {
       throw ArgumentError('Invalid App device identity');
     }
     final feedback = path.startsWith('/x/feed/dislike');
-    if (feedback && (accessToken == null || accessToken.isEmpty)) {
+    if ((feedback || coin || heartbeat || history) &&
+        (accessToken == null || accessToken.isEmpty)) {
       throw ApiFailure(ApiFailureCategory.authentication, endpoint);
     }
     if (appAccountMid != null &&
@@ -413,9 +422,13 @@ final class BiliApiClient {
       'Accept': 'application/json',
       'User-Agent': AndroidPhoneProfile.userAgentFor(device),
       'buvid': buvid,
-      'app-key': 'android64',
+      'app-key': AndroidPhoneProfile.appKeyHeader,
       'env': 'prod',
-      if (path == '/x/v2/feed/index' || path == '/x/v2/feed/index/story')
+      if (coin || history) ...{
+        'referer': 'https://www.bilibili.com/',
+        'x-bili-aurora-zone': 'sh001',
+        if (appAccountMid != null) ...appAccountHeaders(appAccountMid),
+      } else if (path == '/x/v2/feed/index' || path == '/x/v2/feed/index/story')
         ...AndroidPhoneProfile.recommendationHeaders(
           appAccountMid,
           sessionId: _appSessionId,
@@ -425,14 +438,14 @@ final class BiliApiClient {
     final uri = Uri.https(
       passport
           ? 'passport.bilibili.com'
-          : playback
+          : playback || heartbeat || history
           ? 'api.bilibili.com'
           : 'app.bilibili.com',
       path,
     );
     _riskControl.check(uri, endpoint, epoch, _clock());
     ApiHttpResponse response;
-    if (passport) {
+    if (passport || coin || heartbeat || history) {
       final transport = _transport;
       if (transport is! ApiFormTransport) {
         throw ApiFailure(ApiFailureCategory.unavailable, endpoint);
@@ -492,7 +505,9 @@ final class BiliApiClient {
       }
     }
     final value = _decodeJson(response, endpoint);
-    return value == null ? const {} : _map(value, endpoint);
+    return coin || heartbeat || history || value == null
+        ? const {}
+        : _map(value, endpoint);
   }
 
   /// Passport login responses retain explicit captcha and verification states.
@@ -539,14 +554,14 @@ final class BiliApiClient {
       'Accept': 'application/json',
       'User-Agent': device == null
           ? webUserAgent
-          : AppProfile.userAgentFor(device),
+          : AndroidPhoneProfile.userAgentFor(device),
       // This Web registration endpoint chooses Geetest 4 when given App buvid
       // headers. Like the reference flow, request its Web/fullpage registration
       // separately, then use that registration's token for the signed SMS form.
       if (!isCaptchaRegistration) ...{
         'buvid': buvid,
         'env': 'prod',
-        'app-key': 'android_hd',
+        'app-key': AndroidPhoneProfile.appKeyHeader,
         'x-bili-trace-id': '${_appRandomHex(16)}:${_appRandomHex(8)}:0:0',
         'x-bili-aurora-eid': '',
         'x-bili-aurora-zone': '',
@@ -566,7 +581,7 @@ final class BiliApiClient {
               uri,
               fields: isCaptchaRegistration
                   ? parameters
-                  : AppProfile.sign(parameters, _clock()),
+                  : AndroidPhoneProfile.sign(parameters, _clock()),
               headers: headers,
               timeout: budget,
               cancellation: active.cancellation,
@@ -744,6 +759,8 @@ final class BiliApiClient {
     if (!const {
       '/x/web-interface/archive/like',
       '/x/web-interface/coin/add',
+      '/x/gaia-vgate/v1/register',
+      '/x/gaia-vgate/v1/validate',
       '/x/v3/fav/resource/deal',
       '/x/v3/fav/resource/batch-deal',
       '/x/v3/fav/folder/del',
@@ -781,6 +798,26 @@ final class BiliApiClient {
       throw ArgumentError('Unsupported mutation');
     }
     return _submitForm(_api.replace(path: path), endpoint, fields, context);
+  }
+
+  Future<void> submitVideoCoinForm(
+    Map<String, String> fields, {
+    required bool captureChallenge,
+    String? verifiedToken,
+    ApiRequestContext? context,
+  }) async {
+    await _submitForm(
+      _api.replace(
+        path: '/x/web-interface/coin/add',
+        queryParameters: verifiedToken == null
+            ? null
+            : {'token': verifiedToken, 'gaia_vtoken': verifiedToken},
+      ),
+      'video_coin',
+      {...fields, 'tk': ?verifiedToken},
+      context,
+      captureCoinChallenge: captureChallenge && verifiedToken == null,
+    );
   }
 
   /// Reports profile fields through the space site's legacy status envelope.
@@ -1081,6 +1118,7 @@ final class BiliApiClient {
     Map<String, Object?>? jsonBody,
     ({Uint8List bytes, String mimeType})? upload,
     Map<String, String>? wbiParameters,
+    bool captureCoinChallenge = false,
   }) async {
     final live = uri.host == 'api.live.bilibili.com';
     final message = uri.host == 'api.vc.bilibili.com';
@@ -1177,6 +1215,10 @@ final class BiliApiClient {
       throw ApiFailure(ApiFailureCategory.timeout, endpoint);
     }
     check();
+    if (captureCoinChallenge) {
+      final challenge = ApiVideoCoinChallenge.fromResponse(response);
+      if (challenge != null) throw challenge;
+    }
     _riskControl.inspect(uri, endpoint, response, epoch, _clock());
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw ApiFailure(
@@ -2623,6 +2665,10 @@ final class BiliApiClient {
           : _id(_optionalMap(data['owner'])?['mid'], 'video_detail'),
       likeCount: _count(stats?['like']),
       coinCount: _count(stats?['coin']),
+      coinLimit: switch (_int(data['copyright'])) {
+        null || 1 || 3 => 2,
+        _ => 1,
+      },
       favoriteCount: _count(stats?['favorite']),
       shareCount: _count(stats?['share']),
       replyCount: _count(stats?['reply']),
@@ -2755,7 +2801,7 @@ final class BiliApiClient {
         for (final value in _list(
           episode['pages'] ?? arc?['pages'] ?? const [],
           endpoint,
-        ).take(100)) {
+        )) {
           final page = _map(value, endpoint);
           pages.add(
             ApiVideoPage(
@@ -3779,10 +3825,10 @@ final class BiliApiClient {
           ? attempt
           : attemptBudget.used - 1;
       try {
-        // A stalled read must leave room for another attempt in the same budget.
-        final attemptTimeout = readOnly && remaining > _readAttemptTimeout
-            ? _readAttemptTimeout
+        final limit = readOnly
+            ? _initialReadAttemptTimeout * (1 << retryIndex)
             : remaining;
+        final attemptTimeout = limit < remaining ? limit : remaining;
         final response = await _readAttempt(
           uri,
           endpoint,

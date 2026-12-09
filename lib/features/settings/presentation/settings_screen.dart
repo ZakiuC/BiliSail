@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/platform/system_media_volume.dart';
 import '../../../shared/ui/page_tab_style.dart';
 import '../../../shared/ui/paging_tab_strip.dart';
 import '../../../shared/ui/smooth_scroll_behavior.dart';
@@ -16,6 +17,7 @@ import '../../../shared/ui/player_controls_mode_setting.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../../../shared/ui/app_dialog.dart';
 import '../../../shared/ui/playback_rate_options_setting.dart';
+import '../../../shared/ui/sponsor_block_server_setting.dart';
 import '../application/settings_controller.dart';
 import '../data/bili_api_pgc_resolver_health.dart';
 import '../application/app_update_controller.dart';
@@ -425,13 +427,19 @@ final class _SettingsCategoryPageState
                             '自动模式根据窗口宽度切换底栏和侧边栏；也可固定使用底栏或侧边栏。',
                             style: TextStyle(fontSize: 12),
                           ),
+                          _toggle(
+                            '显示精选入口',
+                            s.showFeaturedNavigation,
+                            controller.setShowFeaturedNavigation,
+                            '在底栏和侧边栏显示精选入口。',
+                          ),
                           _choices('侧栏样式', s.sidebarStyle, const {
                             SidebarStyle.automatic: '随窗口宽度',
                             SidebarStyle.expanded: '完整侧栏',
                             SidebarStyle.compact: '图标文字上下',
                           }, controller.setSidebarStyle),
                           const Text(
-                            '使用侧边栏时生效；随窗口宽度模式按下方导航栏阈值展开。可用左上角按钮完全收起或展开，保留当前页面和侧栏样式。',
+                            '随窗口宽度模式按下方阈值展开。左上角可收放侧栏，移动端横屏时仅在侧栏已收起时显示展开按钮。',
                             style: TextStyle(fontSize: 12),
                           ),
                           for (final (group, label, description) in const [
@@ -474,6 +482,24 @@ final class _SettingsCategoryPageState
                                 controller.setNavigationBreakpoints,
                             onPlaybackChanged:
                                 controller.setPlaybackSideBySideWidth,
+                          ),
+                          _slider(
+                            '播放页右侧栏宽度',
+                            s.responsiveLayout.playbackSidebarWidth,
+                            ResponsiveLayoutSettings.minPlaybackSidebarWidth,
+                            ResponsiveLayoutSettings.maxPlaybackSidebarWidth,
+                            controller.setPlaybackSidebarWidth,
+                            ' 逻辑像素',
+                            false,
+                            true,
+                            (ResponsiveLayoutSettings.maxPlaybackSidebarWidth -
+                                    ResponsiveLayoutSettings
+                                        .minPlaybackSidebarWidth) ~/
+                                10,
+                          ),
+                          const Text(
+                            '视频、影视、直播和课程的左右布局共用，默认 380。窗口较窄时会为播放器保留空间。',
+                            style: TextStyle(fontSize: 12),
                           ),
                           for (final (page, label) in const [
                             (PlaybackSplitPage.video, '视频页左右布局样式'),
@@ -694,12 +720,29 @@ final class _SettingsCategoryPageState
                             controller.setFullscreenSwipeControls,
                             '普通和全屏画面均可用，触摸左侧三分之一调亮度，右侧三分之一调音量',
                           ),
+                          if (SystemMediaVolume.isSupported)
+                            _choices('右侧滑动调节', s.swipeVolumeTarget, const {
+                              SwipeVolumeTarget.system: '系统音量',
+                              SwipeVolumeTarget.player: '应用内播放音量',
+                            }, controller.setSwipeVolumeTarget),
                           PlayerControlsModeSetting(
                             value: s.playerControlsMode,
                             onChanged: (mode) => unawaited(
                               _save(
                                 () => controller.setPlayerControlsMode(mode),
                               ),
+                            ),
+                          ),
+                          _SettingSlider(
+                            title: '精选／上下滑背景不透明度',
+                            value: s.featuredOverlayBackgroundOpacity,
+                            min: 0,
+                            max: 100,
+                            suffix: '%',
+                            fractionDigits: 0,
+                            save: (value) => _save(
+                              () => controller
+                                  .setFeaturedOverlayBackgroundOpacity(value),
                             ),
                           ),
                           _toggle(
@@ -724,7 +767,13 @@ final class _SettingsCategoryPageState
                             '自动播放',
                             s.autoPlay,
                             controller.setAutoPlay,
-                            '打开点播内容后开始播放；进入新直播间时会自动起播',
+                            '打开普通点播内容后开始播放。进入新直播间时会自动起播',
+                          ),
+                          _toggle(
+                            '精选／上下滑自动播放',
+                            s.featuredAutoPlay,
+                            controller.setFeaturedAutoPlay,
+                            '在精选和上下滑观看中，打开或切换到新视频时自动播放',
                           ),
                           _toggle(
                             '自动跳过官方片头／片尾',
@@ -755,10 +804,8 @@ final class _SettingsCategoryPageState
                               },
                               (driver) => controller.update(
                                 (c) => c.copyWith(
-                                  androidAudioOutput: (
-                                    driver: driver,
-                                    mode: c.androidAudioOutput.mode,
-                                  ),
+                                  androidAudioOutput: c.androidAudioOutput
+                                      .copyWith(driver: driver),
                                 ),
                               ),
                             ),
@@ -767,21 +814,19 @@ final class _SettingsCategoryPageState
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
                             _choices(
-                              'OpenSL ES 性能模式',
+                              '音频性能模式',
                               s.androidAudioOutput.mode,
                               {
-                                for (final mode in OpenSlPerformanceMode.values)
+                                for (final mode
+                                    in AndroidAudioPerformanceMode.values)
                                   mode: mode.label,
                               },
                               (mode) => controller.update(
                                 (c) => c.copyWith(
-                                  androidAudioOutput: (
-                                    driver: c.androidAudioOutput.driver,
-                                    mode: mode,
-                                  ),
+                                  androidAudioOutput: c.androidAudioOutput
+                                      .copyWith(mode: mode),
                                 ),
                               ),
-                              enabled: s.androidAudioOutput.driver.mayUseOpenSl,
                             ),
                             Text(
                               s.androidAudioOutput.modeHint,
@@ -849,6 +894,20 @@ final class _SettingsCategoryPageState
                             s.resumePlayback,
                             controller.setResumePlayback,
                             '优先从本地记录继续观看，没有本地记录时使用云端进度',
+                          ),
+                          _choices(
+                            '进度上报接口',
+                            s.playbackProgressReporting,
+                            const {
+                              PlaybackProgressReporting.automatic: '自动',
+                              PlaybackProgressReporting.app: '客户端',
+                              PlaybackProgressReporting.web: '网页端',
+                            },
+                            controller.setPlaybackProgressReporting,
+                          ),
+                          const Text(
+                            '自动模式下，App 推荐优先使用客户端接口，其他来源使用网页端。客户端接口需要 App 登录凭据。',
+                            style: TextStyle(fontSize: 12),
                           ),
                           _choices(
                             '视频默认清晰度',
@@ -1100,13 +1159,20 @@ final class _SettingsCategoryPageState
                       if (widget.category == SettingsCategory.sponsorBlock)
                         _section('空降助手', [
                           const Text(
-                            '开启后向第三方 bsbsb.top 查询当前视频片段，不传账号。默认手动提示并选中全部类别，也可关闭或改为自动跳过。',
+                            '开启后向所选服务器查询当前视频片段，不传账号。默认手动提示并选中全部类别，也可关闭或改为自动跳过。',
                           ),
                           _choices('工作模式', s.sponsorBlockMode, const {
                             SponsorBlockMode.disabled: '关闭',
                             SponsorBlockMode.manual: '手动提示',
                             SponsorBlockMode.automatic: '自动跳过',
                           }, controller.setSponsorBlockMode),
+                          SponsorBlockServerSetting(
+                            serverUrl: s.sponsorBlockServerUrl,
+                            contentPadding: EdgeInsets.zero,
+                            onChanged: (value) => _save(
+                              () => controller.setSponsorBlockServerUrl(value),
+                            ),
+                          ),
                           _slider(
                             '跳过按钮底部距离',
                             s.sponsorBlockBottomPadding,
@@ -1225,7 +1291,7 @@ final class _AboutSettingsContent extends ConsumerWidget {
           label: Text(update.checking ? '正在检查更新…' : '检查更新'),
         ),
         const SizedBox(height: 8),
-        const Text('每天首次打开应用时会自动检查更新，同一版本仅自动提醒一次（不区分构建号）。'),
+        const Text('每天首次打开应用时会自动检查更新，每个新版本（含构建号）仅自动提醒一次。'),
         if (update.message case final message?) ...[
           const SizedBox(height: 8),
           Text(message),
@@ -1246,6 +1312,7 @@ final class _SettingSlider extends StatefulWidget {
     this.continuous = false,
     this.enabled = true,
     this.divisions,
+    this.fractionDigits,
   });
   final String title, suffix;
   final double value, min, max;
@@ -1253,6 +1320,7 @@ final class _SettingSlider extends StatefulWidget {
   final bool continuous;
   final bool enabled;
   final int? divisions;
+  final int? fractionDigits;
   @override
   State<_SettingSlider> createState() => _SettingSliderState();
 }
@@ -1262,11 +1330,12 @@ final class _SettingSliderState extends State<_SettingSlider> {
   @override
   Widget build(BuildContext context) {
     final value = (_draft ?? widget.value).clamp(widget.min, widget.max);
+    final fractionDigits = widget.fractionDigits ?? (value < 4 ? 2 : 0);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '${widget.title} · ${value.toStringAsFixed(value < 4 ? 2 : 0)}${widget.suffix}',
+          '${widget.title} · ${value.toStringAsFixed(fractionDigits)}${widget.suffix}',
         ),
         Slider(
           value: value,

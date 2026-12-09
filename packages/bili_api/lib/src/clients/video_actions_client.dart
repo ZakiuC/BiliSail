@@ -1,5 +1,18 @@
 import '../api_client.dart';
 import '../models.dart';
+import '../risk_control.dart' show ApiVideoCoinChallenge;
+
+export '../risk_control.dart' show ApiVideoCoinChallenge;
+
+final class ApiVideoCoinCaptcha {
+  const ApiVideoCoinCaptcha._(this.gt, this.challenge, this._token);
+  final String gt, challenge, _token;
+}
+
+final class ApiVideoCoinToken {
+  const ApiVideoCoinToken._(this._value);
+  final String _value;
+}
 
 final class ApiVideoActionState {
   const ApiVideoActionState({
@@ -23,7 +36,7 @@ final class ApiFavoriteFolder {
   final bool containsVideo;
 }
 
-/// Web Cookie/CSRF endpoints. No App token assumptions or mutation retries.
+/// Video interactions with Web credentials and an explicit App coin entry.
 final class VideoActionsClient {
   const VideoActionsClient(this.api, {DateTime Function() clock = DateTime.now})
     : _clock = clock;
@@ -129,18 +142,93 @@ final class VideoActionsClient {
   }
 
   Future<void> coin(
-    String bvid,
+    String aid,
     int count, {
+    bool captureChallenge = false,
+    ApiVideoCoinToken? verification,
     ApiRequestContext? context,
   }) async {
-    _bvid(bvid);
-    if (count < 1 || count > 2) throw ArgumentError('Invalid coin count');
-    await api.submitForm('/x/web-interface/coin/add', 'video_coin', {
-      'bvid': bvid,
-      'multiply': '$count',
-      'select_like': '0',
-    }, context: context);
+    await api.submitVideoCoinForm(
+      {
+        ..._coinFields(aid, count),
+        'cross_domain': 'true',
+        'source': 'web_normal',
+        'ga': '1',
+      },
+      captureChallenge: captureChallenge,
+      verifiedToken: verification?._value,
+      context: context,
+    );
   }
+
+  Future<void> coinWithApp(
+    String aid,
+    int count, {
+    required String buvid,
+    required String accessToken,
+    required String accountMid,
+    ApiRequestContext? context,
+  }) async {
+    await api.requestAppJson(
+      '/x/v2/view/coin/add',
+      _coinFields(aid, count),
+      endpoint: 'video_coin_app',
+      buvid: buvid,
+      accessToken: accessToken,
+      appAccountMid: accountMid,
+      context: context,
+    );
+  }
+
+  static Map<String, String> _coinFields(String aid, int count) {
+    _id(aid);
+    if (count < 1 || count > 2) throw ArgumentError('Invalid coin count');
+    return {'aid': aid, 'multiply': '$count', 'select_like': '0'};
+  }
+
+  Future<ApiVideoCoinCaptcha> registerCoinCaptcha(
+    ApiVideoCoinChallenge challenge, {
+    ApiRequestContext? context,
+  }) async {
+    const endpoint = 'video_coin_verification';
+    final data = await api.submitForm('/x/gaia-vgate/v1/register', endpoint, {
+      'json_payload': challenge.registrationPayload,
+    }, context: context);
+    if (data case {
+      'type': 'geetest',
+      'token': final String token,
+      'geetest': {'gt': final String gt, 'challenge': final String prompt},
+    } when [token, gt, prompt].every(_captchaValue)) {
+      return ApiVideoCoinCaptcha._(gt, prompt, token);
+    }
+    throw const ApiFailure(ApiFailureCategory.unavailable, endpoint);
+  }
+
+  Future<ApiVideoCoinToken> validateCoinCaptcha(
+    ApiVideoCoinCaptcha captcha, {
+    required String challenge,
+    required String validate,
+    required String seccode,
+    ApiRequestContext? context,
+  }) async {
+    const endpoint = 'video_coin_verification';
+    if (![challenge, validate, seccode].every(_captchaValue)) {
+      throw const ApiFailure(ApiFailureCategory.protocol, endpoint);
+    }
+    final result = await api.submitForm('/x/gaia-vgate/v1/validate', endpoint, {
+      'token': captcha._token,
+      'challenge': challenge,
+      'validate': validate,
+      'seccode': seccode,
+    }, context: context);
+    if (result case {'is_valid': 1}) return ApiVideoCoinToken._(captcha._token);
+    throw const ApiFailure(ApiFailureCategory.unavailable, endpoint);
+  }
+
+  static bool _captchaValue(String value) =>
+      value.isNotEmpty &&
+      value.length <= 4096 &&
+      !RegExp(r'[\r\n\x00]').hasMatch(value);
 
   Future<void> favorite(
     String aid,

@@ -9,7 +9,6 @@ import '../../../shared/data/video_access_mapper.dart';
 import '../../../core/network/api_requests.dart';
 import '../../../domain/page_result.dart';
 import '../../../domain/request_cancellation.dart';
-import '../../../domain/responsive_layout_settings.dart';
 import '../../../domain/video.dart';
 import '../../../domain/recommendation_settings.dart';
 import '../../../domain/app_failure.dart';
@@ -82,6 +81,8 @@ class ApiFeedRepository
             cardType: e.card.cardType,
             cardGoto: e.card.cardGoto,
             freshType: e.card.freshType,
+            appCardFields: e.card.appReportFields,
+            viewport: e.viewport,
             position: e.card.responsePosition ?? e.position,
             row: e.row,
             column: e.column,
@@ -165,6 +166,12 @@ class ApiFeedRepository
         goto: feedback.goto,
         trackId: feedback.trackId,
         ownerMid: feedback.ownerMid,
+        reason: switch (feedback.target) {
+          RecommendationFeedbackTarget.content =>
+            ApiRecommendationFeedbackReason.content,
+          RecommendationFeedbackTarget.uploader =>
+            ApiRecommendationFeedbackReason.uploader,
+        },
       );
       if (undo) {
         await client.undoRecommendationFeedback(value, context: context);
@@ -248,7 +255,7 @@ class ApiFeedRepository
     try {
       result = await AppRecommendationClient(api).load(
         cursor: request.cursor,
-        standardCover: request.coverRatio == CardCoverRatio.standard,
+        column: request.column,
         reason: switch (request.reason) {
           AppRecommendationLoadReason.initial =>
             ApiAppRecommendationLoadReason.initial,
@@ -337,16 +344,21 @@ class ApiFeedRepository
               trackId: item.cardTrackId ?? trackId ?? '',
               clickTrackId: item.clickTrackId,
               responsePosition: item.responsePosition,
+              appReportFields: item.reportFields,
               cid: video.previewCid,
             ),
             recommendationTarget: target,
             recommendationPlayback:
-                trackId != null && (targetVideo != null || episodeId != null)
+                (trackId != null || identity.accountMid != null) &&
+                    (targetVideo != null || episodeId != null)
                 ? RecommendationPlaybackContext(
                     videoId: targetVideo ?? '',
                     episodeId: episodeId,
                     trackId: trackId,
-                    sessionEpoch: requests.sessionEpoch,
+                    sessionEpoch: epoch,
+                    appIdentityRevision: identity.accountMid == null
+                        ? null
+                        : identity.revision,
                   )
                 : null,
             title: video.title,
@@ -376,6 +388,9 @@ class ApiFeedRepository
                       kind: reason.kind == ApiAppFeedbackKind.dislike
                           ? RecommendationFeedbackReasonKind.dislike
                           : RecommendationFeedbackReasonKind.feedback,
+                      target: reason.targetsUploader
+                          ? RecommendationFeedbackTarget.uploader
+                          : RecommendationFeedbackTarget.content,
                     ),
                   )
                   .toList(),
@@ -403,6 +418,12 @@ class ApiFeedRepository
       return RecommendationTarget(
         kind: RecommendationTargetKind.episode,
         id: item.param,
+      );
+    }
+    if (item.liveRoomId case final roomId?) {
+      return RecommendationTarget(
+        kind: RecommendationTargetKind.live,
+        id: roomId,
       );
     }
     final uri = item.navigationUri;
@@ -450,12 +471,6 @@ class ApiFeedRepository
         }
         if (parts.length == 1) {
           final id = positiveId(parts.single);
-          if (id != null && uri.host == 'live') {
-            return RecommendationTarget(
-              kind: RecommendationTargetKind.live,
-              id: id,
-            );
-          }
           if (id != null &&
               const {'following', 'opus', 'dynamic'}.contains(uri.host)) {
             return RecommendationTarget(
@@ -708,6 +723,7 @@ class ApiFeedRepository
                 goto: feedback.goto,
                 trackId: feedback.trackId,
                 ownerMid: feedback.ownerMid,
+                source: source ?? RecommendationSource.web,
               ),
               null => null,
             },

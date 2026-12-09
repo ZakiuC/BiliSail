@@ -14,6 +14,7 @@ class BottomNavigationScrollRegion extends StatefulWidget {
     required this.navigation,
     required this.navigationHeight,
     required this.keyboardOpen,
+    required this.frameBuilder,
     required this.child,
     this.manualToggle = false,
     this.featuredSidebarNavigation,
@@ -23,6 +24,12 @@ class BottomNavigationScrollRegion extends StatefulWidget {
   final Widget? navigation;
   final double navigationHeight;
   final bool keyboardOpen;
+  final Widget Function(
+    BuildContext context,
+    Widget body,
+    bool featuredBottomNavigationCollapsed,
+  )
+  frameBuilder;
   final Widget child;
   final bool manualToggle;
   final FeaturedNavigation? featuredSidebarNavigation;
@@ -152,9 +159,12 @@ class _BottomNavigationScrollRegionState
     binding.ensureVisualUpdate();
   }
 
-  void _toggleFeaturedNavigation() {
-    if (_active && _usesFeaturedNavigation) {
-      setState(() => _visible = !_visible);
+  void _showFeaturedNavigation() => _setFeaturedNavigationVisible(true);
+  void _hideFeaturedNavigation() => _setFeaturedNavigationVisible(false);
+
+  void _setFeaturedNavigationVisible(bool visible) {
+    if (_active && _usesFeaturedNavigation && _visible != visible) {
+      setState(() => _visible = visible);
     }
   }
 
@@ -162,7 +172,7 @@ class _BottomNavigationScrollRegionState
   Widget build(BuildContext context) {
     final navigation = widget.navigation;
     final showBar = navigation != null && _visible && !widget.keyboardOpen;
-    return Stack(
+    final body = Stack(
       fit: StackFit.expand,
       children: [
         // Resize the viewport once per toggle. Only the bar moves on animation ticks.
@@ -175,7 +185,9 @@ class _BottomNavigationScrollRegionState
                 ? (
                     placement: FeaturedNavigationPlacement.bottom,
                     visible: _visible,
-                    onToggle: _toggleFeaturedNavigation,
+                    onToggle: _visible
+                        ? _hideFeaturedNavigation
+                        : _showFeaturedNavigation,
                   )
                 : widget.featuredSidebarNavigation,
             child: NotificationListener<ScrollNotification>(
@@ -198,6 +210,11 @@ class _BottomNavigationScrollRegionState
             ),
           ),
       ],
+    );
+    return widget.frameBuilder(
+      context,
+      body,
+      _usesFeaturedNavigation && !_visible,
     );
   }
 

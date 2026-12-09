@@ -6,17 +6,28 @@ import 'dart:typed_data';
 
 import 'package:bili_api/bili_api.dart';
 import 'package:bilisail/core/network/api_requests.dart';
+import 'package:bilisail/core/platform/external_links.dart';
 import 'package:bilisail/core/storage/app_database.dart';
 import 'package:bilisail/core/storage/credential_store.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
+import 'package:bilisail/domain/responsive_layout_settings.dart';
 import 'package:bilisail/domain/video.dart';
-import 'package:bilisail/domain/recommendation_source.dart';
+import 'package:bilisail/domain/recommendation_settings.dart';
 import 'package:bilisail/features/auth/domain/app_session_credentials.dart';
 import 'package:bilisail/features/auth/domain/auth_repository.dart';
+import 'package:bilisail/features/feed/application/feed_controller.dart';
 import 'package:bilisail/features/feed/data/api_feed_repository.dart';
 import 'package:bilisail/features/feed/data/app_recommendation_identity_store.dart';
+import 'package:bilisail/features/feed/domain/home_channel.dart';
+import 'package:bilisail/features/feed/presentation/feed_video_grid.dart';
+import 'package:bilisail/shared/ui/app_cover_image.dart';
+import 'package:bilisail/shared/ui/responsive_layout_scope.dart';
+import 'package:bilisail/shared/ui/video_card.dart';
 import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
 
 const _device = 'fixture_device_0123456789';
 Map<String, Object?> _entry(String type, {String param = '42', String? uri}) =>
@@ -68,6 +79,161 @@ void main() {
     await database.close();
   });
 
+  for (final (column, ratio) in [
+    for (final column in appRecommendationColumns)
+      for (final ratio in CardCoverRatio.values) (column, ratio),
+  ]) {
+    testWidgets(
+      '$column uses the feed artwork and report style with $ratio cards',
+      (tester) async {
+        final singleColumn = column == 1 || column == 3;
+        await tester.binding.setSurfaceSize(const Size(390, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        const cover = 'https://i0.hdslb.com/bfs/archive/cover.jpg';
+        const cover43 = 'https://i0.hdslb.com/bfs/archive/cover43.jpg';
+        transport.entries = [
+          for (final (aid, reason) in [
+            ('170001', '已关注'),
+            ('170002', '3万点赞'),
+            ('170003', null),
+          ])
+            {
+              ..._entry('av', param: aid),
+              'card_type': singleColumn
+                  ? 'large_cover_single_v9'
+                  : 'small_cover_v2',
+              'title': '视频 $aid',
+              'player_args': {'aid': aid, 'cid': 99},
+              'cover': cover,
+              'cover43': cover43,
+              'pubdate': 1793505600,
+              if (reason != null) 'rcmd_reason_style': {'text': reason},
+              'like_button': {'aid': aid, 'count': 23100, 'show_count': true},
+            },
+        ];
+        final page = await tester.runAsync(
+          () => repository.loadAppRecommendations(
+            request: AppRecommendationRequest(column: column),
+            cancellation: RequestCancellation(),
+          ),
+        );
+        expect(transport.uris.single.queryParameters['column'], '$column');
+        expect(
+          page!.items.first.recommendationCard!.appReportFields['style'],
+          singleColumn ? '3' : '2',
+        );
+        expect(page.items.last.recommendationReason, isNull);
+        expect(
+          page.items.last.recommendationCard!.appReportFields.containsKey(
+            'rcmd_reason',
+          ),
+          isFalse,
+        );
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [feedRepositoryProvider.overrideWithValue(repository)],
+            child: MaterialApp(
+              home: Scaffold(
+                body: ResponsiveLayoutScope(
+                  settings: ResponsiveLayoutSettings(
+                    cardCoverRatios: {CardCoverGroup.home: ratio},
+                  ),
+                  child: CustomScrollView(
+                    slivers: [
+                      FeedVideoGrid(
+                        items: page.items,
+                        channel: HomeChannel.recommended,
+                        onReject: (_, _) {},
+                        onUndo: (_) {},
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('已关注'), findsOneWidget);
+        expect(find.text('3万点赞'), findsOneWidget);
+        expect(find.text('视频 170003'), findsOneWidget);
+        expect(find.text('2.3万点赞'), findsNothing);
+        final thumbnail = find.descendant(
+          of: find.byType(VideoCard).first,
+          matching: find.byType(AppCoverImage),
+        );
+        final size = tester.getSize(thumbnail);
+        expect(size.aspectRatio, closeTo(ratio.aspectRatio, .001));
+        final image = tester.widget<AppCoverImage>(thumbnail);
+        expect(image.url, ratio == CardCoverRatio.standard ? cover43 : cover);
+        expect(image.fit, BoxFit.cover);
+        expect(transport.uris.single.path, '/x/v2/feed/index');
+      },
+    );
+  }
+
+  testWidgets('App live recommendation shows the anchor and opens its room', (
+    tester,
+  ) async {
+    transport.entries = [
+      {
+        ..._entry('live', uri: 'https://live.bilibili.com/777?trackid=test'),
+        'title': '直播推荐',
+        'args': {'up_id': 7, 'up_name': '测试主播'},
+        'desc_button': {'text': '进入直播间'},
+      },
+    ];
+    final page = await tester.runAsync(
+      () => repository.loadAppRecommendations(
+        request: const AppRecommendationRequest(),
+        cancellation: RequestCancellation(),
+      ),
+    );
+    final opened = <Uri>[];
+    final router = GoRouter(
+      routes: [
+        GoRoute(
+          path: '/',
+          builder: (_, _) => Scaffold(
+            body: CustomScrollView(
+              slivers: [
+                FeedVideoGrid(
+                  items: page!.items,
+                  channel: HomeChannel.recommended,
+                  onReject: (_, _) {},
+                  onUndo: (_) {},
+                ),
+              ],
+            ),
+          ),
+        ),
+        GoRoute(
+          path: '/live/:roomId',
+          builder: (_, state) => Text('房间 ${state.pathParameters['roomId']}'),
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          feedRepositoryProvider.overrideWithValue(repository),
+          externalLinkOpenerProvider.overrideWithValue((uri) async {
+            opened.add(uri);
+            return true;
+          }),
+        ],
+        child: MaterialApp.router(routerConfig: router),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('测试主播'), findsOneWidget);
+    await tester.tap(find.text('直播推荐'));
+    await tester.pumpAndSettle();
+    expect(find.text('房间 777'), findsOneWidget);
+    expect(opened, isEmpty);
+  });
+
   test(
     'App card attribution preserves the URI track, target and account epoch',
     () async {
@@ -76,7 +242,16 @@ void main() {
         {
           ..._entry('av', uri: 'bilibili://video/170001?trackid=av%252Ftrack'),
           'track_id': 'card-track',
-          'args': {'track_id': 'click-track'},
+          'args': {
+            'track_id': 'click-track',
+            'up_id': 8,
+            'tid': '19',
+            'rid': '20',
+            'extra_info': {'secret': 'ignored'},
+          },
+          'pos_rec_unique_id': 'rank-5',
+          'material_id': 23,
+          'rcmd_reason_style': {'text': '已关注'},
         },
 
         _entry(
@@ -93,6 +268,20 @@ void main() {
       expect(card.trackId, 'card-track');
       expect(card.clickTrackId, 'click-track');
       expect(card.responsePosition, 2);
+      expect(card.appReportFields, {
+        'style': '2',
+        'title': 'av 推荐',
+        'up_id': '8',
+        'tid': '19',
+        'rid': '20',
+        'card_rel_id': 'rank-5',
+        'card_material_id': '23',
+        'rcmd_reason': '已关注',
+      });
+      expect(
+        page.items.first.recommendationPlayback?.appIdentityRevision,
+        identity.revision,
+      );
       expect(card.source, RecommendationSource.app);
       expect(card.identityRevision, identity.revision);
       expect(page.items[1].recommendationCard?.id, '7');
@@ -151,6 +340,32 @@ void main() {
     final pc = desktop.items.single.recommendationCard!;
     expect((pc.source, pc.freshType), (RecommendationSource.desktop, 0));
   });
+  test(
+    'paginated double-column cards retain their App origin without a track id',
+    () async {
+      transport.entries = [_entry('av')];
+      final page = await repository.loadAppRecommendations(
+        request: const AppRecommendationRequest(
+          cursor: '123',
+          reason: AppRecommendationLoadReason.loadMore,
+        ),
+        cancellation: RequestCancellation(),
+      );
+      expect(transport.uris.single.queryParameters['column'], '4');
+      expect(transport.uris.single.queryParameters['idx'], '123');
+      final video = page.items.single;
+      expect(video.recommendationCard!.appReportFields, {
+        'style': '2',
+        'title': 'av 推荐',
+      });
+      expect(
+        video.recommendationPlayback!.appIdentityRevision,
+        identity.revision,
+      );
+      expect(video.recommendationPlayback!.trackId, isNull);
+    },
+  );
+
   test(
     'inline AV cards open as videos and retain their feed identity',
     () async {
@@ -354,6 +569,56 @@ void main() {
     expect(transport.uris.last.queryParameters['id'], '42');
     expect(transport.uris.last.queryParameters['goto'], 'bangumi');
   });
+
+  test(
+    'App uploader shortcut uses only the returned dislike reason 4',
+    () async {
+      const feedbackGroup = {
+        'type': 'feedback',
+        'reasons': [
+          {'id': 4, 'name': '封面党'},
+        ],
+      };
+      transport.entries = [
+        {
+          ..._entry('av', param: '170001'),
+          'three_point_v2': [
+            feedbackGroup,
+            {
+              'type': 'dislike',
+              'reasons': [
+                {'id': 4, 'name': 'UP主:测试作者'},
+              ],
+            },
+          ],
+        },
+        {
+          ..._entry('av', param: '170002'),
+          'three_point_v2': [feedbackGroup],
+        },
+      ];
+      final page = await repository.loadAppRecommendations(
+        request: const AppRecommendationRequest(),
+        cancellation: RequestCancellation(),
+      );
+      final available = page.items.first.recommendationFeedback!;
+      final unavailable = page.items.last.recommendationFeedback!;
+      expect(available.supportsUploaderFeedback, isTrue);
+      expect(unavailable.supportsUploaderFeedback, isFalse);
+      expect(unavailable.selectUploader(), isNull);
+      final selected = available.selectUploader()!;
+      expect(selected.selectedReason?.name, 'UP主:测试作者');
+      expect(selected.target, RecommendationFeedbackTarget.uploader);
+      await repository.rejectRecommendation(
+        selected,
+        cancellation: RequestCancellation(),
+      );
+      final uri = transport.uris.last;
+      expect(uri.path, '/x/feed/dislike');
+      expect(uri.queryParameters['reason_id'], '4');
+      expect(uri.queryParameters['feedback_id'], isNull);
+    },
+  );
 
   test(
     'playable URI variants map without trusting malformed or non-public links',

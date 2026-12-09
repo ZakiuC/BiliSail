@@ -197,8 +197,8 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Could not read Flutter SDK version.' }
   $sdk = $sdkJson | ConvertFrom-Json
   $flutterRevision = (Get-Content -LiteralPath (Join-Path $repoRoot '.flutter-version') -Raw).Trim()
-  if ($sdk.channel -cne 'main' -or $sdk.frameworkRevision -cne $flutterRevision) {
-    throw "This checkout requires Flutter main at $flutterRevision. Found $($sdk.channel) at $($sdk.frameworkRevision)."
+  if ($sdk.channel -cne 'stable' -or $sdk.frameworkRevision -cne $flutterRevision) {
+    throw "This checkout requires Flutter stable at $flutterRevision. Found $($sdk.channel) at $($sdk.frameworkRevision)."
   }
   if ($isWindowsTarget) {
     $flutterRoot = Split-Path (Split-Path (Get-Command flutter).Source -Parent) -Parent
@@ -321,7 +321,11 @@ try {
       $signing = 'unsigned-sha256'
     }
     'android-arm64' {
-      Invoke-BuildStage 'Flutter Android build' { Invoke-BuildDependencyCommand flutter (@('build', 'apk', '--target-platform', 'android-arm64', '--split-per-abi') + $versionArgs) }
+      Invoke-BuildStage 'Flutter Android build' {
+        # Give Maven repositories time to recover after Flutter retries Gradle.
+        $buildArgs = @('build', 'apk', '--target-platform', 'android-arm64', '--split-per-abi') + $versionArgs
+        Invoke-BuildDependencyCommand flutter $buildArgs -RetryDelaySeconds 30
+      }
       $package = Join-Path $releaseDir "$name.apk"
       Invoke-BuildStage 'APK artifact copy' { Copy-Item -LiteralPath 'build/app/outputs/flutter-apk/app-arm64-v8a-release.apk' -Destination $package }
       $apk = [System.IO.Compression.ZipFile]::OpenRead($package)

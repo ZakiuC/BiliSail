@@ -28,6 +28,9 @@ final class VideoActionsState {
   final bool loading, loaded, signedIn, busy, watchLaterAdded;
   final String? message;
   final Set<String> uncertain;
+
+  int remainingCoins(int limit) => (limit - interaction.coins).clamp(0, limit);
+
   VideoActionsState copyWith({
     VideoInteraction? interaction,
     bool? loading,
@@ -85,14 +88,12 @@ class VideoActionsController extends Notifier<VideoActionsState> {
     try {
       final value = await repo.load(target, _cancellation);
       if (!_current(generation, scope)) return;
-      // Reads reconcile like/coin/favorites; sending cannot be reconciled by these reads.
+      // This read can confirm the coin count but cannot confirm a sent danmaku.
       state = state.copyWith(
         interaction: value,
         loading: false,
         loaded: true,
-        uncertain: Set.unmodifiable(
-          state.uncertain.where((a) => a == 'send' || a == 'watchLater'),
-        ),
+        uncertain: Set.unmodifiable(state.uncertain.where((a) => a == 'send')),
       );
     } catch (e) {
       if (!_current(generation, scope)) return;
@@ -117,8 +118,9 @@ class VideoActionsController extends Notifier<VideoActionsState> {
     String action,
     Future<void> Function(VideoActionsRepository, RequestCancellation)
     operation,
-    VideoActionsState Function(VideoActionsState) success,
-  ) async {
+    VideoActionsState Function(VideoActionsState) success, {
+    RequestCancellation? lifetime,
+  }) async {
     if (!state.signedIn || state.busy || state.uncertain.contains(action)) {
       return false;
     }
@@ -127,6 +129,7 @@ class VideoActionsController extends Notifier<VideoActionsState> {
     final generation = ++_generation;
     _cancellation.cancel();
     _cancellation = RequestCancellation();
+    final detach = lifetime?.onCancel(_cancellation.cancel);
     state = state.copyWith(busy: true, loading: false);
     try {
       await operation(repo, _cancellation);
@@ -139,16 +142,21 @@ class VideoActionsController extends Notifier<VideoActionsState> {
         state = state.copyWith(busy: false, loading: false);
         return false;
       }
+      final unknown = e is UnknownWriteOutcome;
       state = state.copyWith(
         busy: false,
-        message: e is UnknownWriteOutcome
-            ? '结果暂时无法确认，未自动重试。请核对状态后再操作。'
+        message: unknown
+            ? action == 'watchLater'
+                  ? '添加结果暂时无法确认，可刷新稍后再看列表核对或重试'
+                  : '结果暂时无法确认，未自动重试。请核对状态后再操作。'
             : _message(e),
-        uncertain: e is UnknownWriteOutcome
+        uncertain: unknown && (action == 'coin' || action == 'send')
             ? Set.unmodifiable({...state.uncertain, action})
             : state.uncertain,
       );
       return false;
+    } finally {
+      detach?.call();
     }
   }
 
@@ -162,19 +170,22 @@ class VideoActionsController extends Notifier<VideoActionsState> {
     );
   }
 
-  Future<bool> coin(int count) {
-    if (!state.loaded ||
-        count < 1 ||
-        count > 2 ||
-        state.interaction.coins + count > 2) {
+  Future<bool> coin(
+    int count, {
+    required int limit,
+    VideoCoinCaptchaSolver? solveCaptcha,
+    RequestCancellation? lifetime,
+  }) {
+    if (!state.loaded || count < 1 || count > state.remainingCoins(limit)) {
       return Future.value(false);
     }
     return _perform(
       'coin',
-      (r, c) => r.coin(target, count, c),
+      (r, c) => r.coin(target, count, c, solveCaptcha: solveCaptcha),
       (s) => s.copyWith(
         interaction: s.interaction.copyWith(coins: s.interaction.coins + count),
       ),
+      lifetime: lifetime,
     );
   }
 
@@ -202,6 +213,14 @@ class VideoActionsController extends Notifier<VideoActionsState> {
     (r, c) => r.watchLater(target, c),
     (s) => s.copyWith(watchLaterAdded: true),
   );
+
+  void acknowledgeDanmaku() {
+    if (state.busy || !state.uncertain.contains('send')) return;
+    state = state.copyWith(
+      uncertain: Set.unmodifiable(state.uncertain.where((a) => a != 'send')),
+    );
+  }
+
   Future<bool> send(
     String cid,
     String message,

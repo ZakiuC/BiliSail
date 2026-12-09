@@ -41,11 +41,18 @@ void main() {
     container.dispose();
     await identity.events.close();
   });
-  Future<void> source(RecommendationSource value) async {
+  Future<void> source(
+    RecommendationSource value, {
+    int column = defaultAppRecommendationColumn,
+  }) async {
     await container
         .read(settingsControllerProvider.notifier)
         .setRecommendations(
-          RecommendationSettings(source: value, keepPrevious: true),
+          RecommendationSettings(
+            source: value,
+            appColumn: column,
+            keepPrevious: true,
+          ),
         );
     await container.pump();
   }
@@ -201,7 +208,84 @@ void main() {
   );
 
   test(
-    'changing cover ratio reloads App only and discards the old cursor',
+    'changing App columns discards pending pages and restarts pagination',
+    () async {
+      await source(RecommendationSource.app);
+      expect(feed.appRequests.last.column, 4);
+      complete('dual', cursor: '123');
+      await container.pump();
+
+      final load = controller.loadMore();
+      final oldPage = feed.calls.last;
+      expect(feed.appRequests.last.cursor, '123');
+      expect(feed.appRequests.last.column, 4);
+
+      await source(RecommendationSource.app, column: 3);
+      expect(oldPage.cancellation.isCancelled, isTrue);
+      expect(feed.appRequests.last.column, 3);
+      expect(feed.appRequests.last.reason, AppRecommendationLoadReason.initial);
+      expect(feed.appRequests.last.cursor, '0');
+      complete('single', cursor: '456');
+      await container.pump();
+      oldPage.result.complete(
+        const PageResult(
+          items: [
+            VideoSummary(
+              id: VideoId('stale'),
+              title: 'stale',
+              coverUrl: '',
+              author: '',
+              duration: Duration.zero,
+            ),
+          ],
+          hasMore: false,
+          nextCursor: '789',
+        ),
+      );
+      await load;
+      expect(ids(), ['single']);
+
+      final next = controller.loadMore();
+      expect(feed.appRequests.last.column, 3);
+      expect(feed.appRequests.last.cursor, '456');
+      complete('single-next');
+      await next;
+      expect(ids(), ['single', 'single-next']);
+    },
+  );
+
+  test(
+    'changing App columns preserves Web and visible popular pages',
+    () async {
+      final web = controller.refresh();
+      complete('web');
+      await web;
+      await source(RecommendationSource.web, column: 1);
+      expect(feed.calls, hasLength(1));
+      expect(ids(), ['web']);
+
+      await source(RecommendationSource.app, column: 1);
+      complete('app-single', cursor: '123');
+      await container.pump();
+      final popular = controller.selectPopular();
+      complete('popular');
+      await popular;
+      final count = feed.calls.length;
+
+      await source(RecommendationSource.app, column: 4);
+      expect(feed.calls, hasLength(count));
+      expect(ids(), ['popular']);
+      final back = controller.selectRecommended();
+      expect(feed.appRequests.last.column, 4);
+      expect(feed.appRequests.last.cursor, '0');
+      complete('app-dual');
+      await back;
+      expect(ids(), ['app-dual']);
+    },
+  );
+
+  test(
+    'cover ratio changes preserve the App feed, in-flight load and cursor',
     () async {
       final settings = container.read(settingsControllerProvider.notifier);
       final first = controller.refresh();
@@ -215,13 +299,11 @@ void main() {
       expect(feed.calls, hasLength(1));
 
       await source(RecommendationSource.app);
-      expect(feed.appRequests.last.coverRatio, CardCoverRatio.standard);
       complete('standard', cursor: '123');
       await container.pump();
       final more = controller.loadMore();
-      final stale = feed.calls.last;
+      final pending = feed.calls.last;
       expect(feed.appRequests.last.cursor, '123');
-      expect(feed.appRequests.last.coverRatio, CardCoverRatio.standard);
 
       final requests = feed.calls.length;
       await settings.setCardCoverRatio(
@@ -233,7 +315,7 @@ void main() {
         CardCoverRatio.standard,
       );
       await container.pump();
-      expect(stale.cancellation.isCancelled, isFalse);
+      expect(pending.cancellation.isCancelled, isFalse);
       expect(feed.calls, hasLength(requests));
 
       await settings.setCardCoverRatio(
@@ -241,15 +323,20 @@ void main() {
         CardCoverRatio.widescreen,
       );
       await container.pump();
-      expect(stale.cancellation.isCancelled, isTrue);
-      expect(feed.appRequests.last.coverRatio, CardCoverRatio.widescreen);
-      expect(feed.appRequests.last.cursor, '0');
-      expect(feed.appRequests.last.reason, AppRecommendationLoadReason.initial);
-      complete('wide');
-      await container.pump();
-      stale.result.complete(const PageResult(items: [], hasMore: false));
+      expect(pending.cancellation.isCancelled, isFalse);
+      expect(feed.calls, hasLength(requests));
+      expect(ids(), ['standard']);
+      complete('second', cursor: '200');
       await more;
-      expect(ids(), ['wide']);
+      expect(ids(), ['standard', 'second']);
+      final next = controller.loadMore();
+      expect(feed.appRequests.last.cursor, '123');
+      expect(
+        feed.appRequests.last.reason,
+        AppRecommendationLoadReason.loadMore,
+      );
+      complete('third');
+      await next;
     },
   );
 }

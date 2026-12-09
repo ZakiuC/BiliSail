@@ -8,11 +8,14 @@ final class AppRecommendationClient {
   AppRecommendationClient(this.api);
   final BiliApiClient api;
 
+  /// [column] selects the request layout. [standardCover] defaults it to 2 or 1
+  /// for callers that omit the explicit column.
   Future<ApiPage<ApiAppRecommendation>> load({
     String cursor = '0',
     ApiAppRecommendationLoadReason reason =
         ApiAppRecommendationLoadReason.initial,
     bool standardCover = true,
+    int? column,
     required String buvid,
     String? accessToken,
     String? appAccountMid,
@@ -22,6 +25,10 @@ final class AppRecommendationClient {
         BigInt.parse(cursor) < -(BigInt.one << 63) ||
         BigInt.parse(cursor) >= (BigInt.one << 63)) {
       throw ArgumentError.value(cursor, 'cursor');
+    }
+    final requestedColumn = column ?? (standardCover ? 2 : 1);
+    if (requestedColumn < 1) {
+      throw ArgumentError.value(requestedColumn, 'column', 'Must be positive');
     }
     final active = api.boundedReadContext(context);
     final device = await api.appDeviceInfo(context: active);
@@ -35,7 +42,7 @@ final class AppRecommendationClient {
         's_locale': 'zh_CN',
         'splash_id': '',
         'channel': 'master',
-        'column': standardCover ? '2' : '1',
+        'column': '$requestedColumn',
         'device': 'phone',
         'device_name': AndroidPhoneProfile.deviceName(device),
         'device_type': '0',
@@ -69,6 +76,11 @@ final class AppRecommendationClient {
     if (entries is! List || entries.length > 100) {
       throw const ApiFailure(ApiFailureCategory.protocol, 'app_recommended');
     }
+    final responseColumn = _map(data['config'])['column'];
+    final effectiveColumn = responseColumn is int && responseColumn > 0
+        ? responseColumn
+        : requestedColumn;
+    final singleColumn = effectiveColumn == 1 || effectiveColumn == 3;
     final items = <ApiAppRecommendation>[];
     String? anchor;
     for (final (index, entry) in entries.indexed) {
@@ -91,7 +103,7 @@ final class AppRecommendationClient {
           entry['can_play'] != 1) {
         continue;
       }
-      final item = _parse(entry, index + 1, standardCover: standardCover);
+      final item = _parse(entry, index + 1, standardCover: !singleColumn);
       if (item != null) items.add(item);
     }
     return ApiPage(
@@ -167,12 +179,6 @@ final class AppRecommendationClient {
     }
     final title = entry['title'];
     if (bvid == null || title is! String || title.trim().isEmpty) return null;
-    final reason = _text(entry['rcmd_reason']);
-    final followReason = const {'已关注', '新关注'}.contains(reason);
-    final followed =
-        entry['is_followed'] == 1 ||
-        entry['is_followed'] == true ||
-        followReason;
     final reasons = <ApiAppFeedbackReason>[];
     final groups = entry['three_point_v2'];
     if (groups is List) {
@@ -203,7 +209,10 @@ final class AppRecommendationClient {
     final navigation = entry['uri'] is String
         ? Uri.tryParse(entry['uri'] as String)
         : null;
-    String? track(Object? value) =>
+    final liveRoomId = isVideo ? null : _liveRoomId(navigation);
+    final isLive =
+        cardGoto == 'live' || entry['goto'] == 'live' || liveRoomId != null;
+    String? boundedText(Object? value) =>
         value is String &&
             value.isNotEmpty &&
             value.length <= 2048 &&
@@ -211,7 +220,23 @@ final class AppRecommendationClient {
         ? value
         : null;
     String? label(Object? value) =>
-        value is String && value.length <= 64 ? track(value) : null;
+        value is String && value.length <= 64 ? boundedText(value) : null;
+    final styleText = boundedText(_map(entry['rcmd_reason_style'])['text']);
+    final styledReason = _text(styleText);
+    final legacyReason = _text(entry['rcmd_reason']);
+    const followLabels = {'已关注', '新关注'};
+    String? displayReason(String? text) =>
+        followLabels.contains(text) || text == '竖屏' ? null : text;
+    final singleCoverVideo =
+        !standardCover &&
+        isVideo &&
+        entry['card_type'] == 'large_cover_single_v9';
+    final followed =
+        entry['is_followed'] == 1 ||
+        entry['is_followed'] == true ||
+        (singleCoverVideo && _singleCoverFollowed(entry, args)) ||
+        followLabels.contains(styledReason) ||
+        followLabels.contains(legacyReason);
     final trackValues = navigation?.queryParametersAll['trackid'];
     final cover = _image(entry['cover']);
     // Pegasus supplies the small card's cover in the requested layout.
@@ -222,20 +247,35 @@ final class AppRecommendationClient {
       goto: label(entry['goto']),
       cardType: label(entry['card_type']),
       responsePosition: position,
-      cardTrackId: track(entry['track_id']),
-      clickTrackId: track(args['track_id']),
+      reportFields: Map.unmodifiable(<String, String>{
+        'style': standardCover ? '2' : '3',
+        'title': ?boundedText(title),
+        'up_id': ?_id(args['up_id']),
+        'rid': ?_id(args['rid']),
+        'tid': ?_id(args['tid']),
+        'state': ?label(args['state']),
+        'from_type': ?label(entry['from_type']),
+        'card_rel_id': ?boundedText(entry['pos_rec_unique_id']),
+        'card_material_id': ?_id(entry['material_id']),
+        'rcmd_reason': ?styleText,
+      }),
+      cardTrackId: boundedText(entry['track_id']),
+      clickTrackId: boundedText(args['track_id']),
       param: param,
       navigationUri: navigation,
+      liveRoomId: liveRoomId,
       trackId:
-          (trackValues?.length == 1 ? track(trackValues?.single) : null) ??
-          track(entry['track_id']),
+          (trackValues?.length == 1
+              ? boundedText(trackValues?.single)
+              : null) ??
+          boundedText(entry['track_id']),
       reasons: List.unmodifiable(reasons),
       video: ApiVideoSummary(
         bvid: bvid,
         title: title,
         coverUrl: cover,
         cover43Url: _image(entry['cover43']) ?? (smallCover ? cover : null),
-        ownerName: isVideo
+        ownerName: isVideo || isLive
             ? _text(args['up_name']) ??
                   _text(_map(entry['up_args'])['up_name']) ??
                   ''
@@ -254,9 +294,43 @@ final class AppRecommendationClient {
         publishedAt: _publishedAt(entry['pubdate']),
         categoryName: args['tname'] is String ? args['tname'] as String : null,
         isFollowed: followed ? true : null,
-        recommendationReason: followReason || reason == '竖屏' ? null : reason,
+        recommendationReason:
+            displayReason(styledReason) ?? displayReason(legacyReason),
       ),
     );
+  }
+
+  static bool _singleCoverFollowed(
+    Map<String, Object?> entry,
+    Map<String, Object?> args,
+  ) {
+    // Pegasus checks the uploader selection, then the card args, then is_atten.
+    for (final value in [
+      _map(entry['up_args'])['selected'],
+      args['is_follow'],
+      entry['is_atten'],
+    ]) {
+      if (value == true || value == 1) return true;
+      if (value == false || value == 0) return false;
+    }
+    return false;
+  }
+
+  static String? _liveRoomId(Uri? uri) {
+    if (uri == null || uri.userInfo.isNotEmpty) return null;
+    final path = uri.pathSegments.where((part) => part.isNotEmpty).toList();
+    if (uri.scheme == 'bilibili' && uri.host == 'live' && !uri.hasPort) {
+      return path.length == 1 ? _id(path.single) : null;
+    }
+    if (uri.scheme == 'https' &&
+        uri.host == 'live.bilibili.com' &&
+        uri.port == 443) {
+      return switch (path) {
+        [final id] || ['blanc', final id] => _id(id),
+        _ => null,
+      };
+    }
+    return null;
   }
 
   static Map<String, Object?> _map(Object? value) =>

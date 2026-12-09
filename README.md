@@ -13,7 +13,7 @@
   <a href="https://github.com/ZakiuC/BiliSail/actions/workflows/auto-release-preview.yml"><img src="https://img.shields.io/github/actions/workflow/status/ZakiuC/BiliSail/auto-release-preview.yml?branch=master&amp;label=CI" alt="CI 状态"></a>
   <a href="pubspec.yaml"><img src="https://img.shields.io/badge/dynamic/yaml?url=https%3A%2F%2Fraw.githubusercontent.com%2FZakiuC%2FBiliSail%2Fmaster%2Fpubspec.yaml&amp;query=%24.version&amp;label=version&amp;color=fb7299" alt="源码版本（pubspec.yaml）"></a>
   <a href="https://github.com/ZakiuC/BiliSail/releases"><img src="https://img.shields.io/github/v/release/ZakiuC/BiliSail?include_prereleases&amp;sort=date&amp;label=release&amp;color=fb7299" alt="最新公开发布版本（含预发布）"></a>
-  <a href="docs/validation/ci-cd.md"><img src="https://img.shields.io/badge/Flutter-main-02569B?logo=flutter&amp;logoColor=white" alt="Flutter main"></a>
+  <a href="docs/validation/ci-cd.md"><img src="https://img.shields.io/badge/Flutter-stable-02569B?logo=flutter&amp;logoColor=white" alt="Flutter stable"></a>
   <a href="https://github.com/ZakiuC/BiliSail/stargazers"><img src="https://img.shields.io/github/stars/ZakiuC/BiliSail?style=flat" alt="GitHub Stars"></a>
   <a href="https://github.com/ZakiuC/BiliSail/forks"><img src="https://img.shields.io/github/forks/ZakiuC/BiliSail?style=flat" alt="GitHub Forks"></a>
 </p>
@@ -46,7 +46,7 @@ BiliSail（哔帆）支持视频、影视、直播和课程播放，提供双／
 
 本应用是哔哩哔哩第三方客户端，视频、影视、直播、课程及相关内容均来自哔哩哔哩，与官方无隶属关系。
 
-本程序仅供学习交流与编程技术研究使用。
+本项目可作为学习交流与编程技术研究的参考。
 
 如果侵犯了您的合法权益，请及时联系开发者，我们会第一时间处理并删除相关内容。可通过[项目问题反馈](https://github.com/ZakiuC/BiliSail/issues)联系我们。
 
@@ -108,16 +108,16 @@ BiliSail（哔帆）支持视频、影视、直播和课程播放，提供双／
 推送到本仓库会自动构建 Android / Windows / macOS 安装包并创建 Release 草稿（iOS / Linux 可在 Actions 手动勾选构建）。下表由 Release 发布后自动读取附件并更新，无需手动修改版本号。各安装包的 SHA-256 校验文件与构建信息见 [Releases](https://github.com/ZakiuC/BiliSail/releases)；也可按[源码运行说明](#从源码运行)自行构建。
 
 <!-- release-downloads:start -->
-下载版本：[v1.3.1+0](https://github.com/ZakiuC/BiliSail/releases/tag/v1.4.5+21)。
+下载版本：[v1.3.2+8](https://github.com/ZakiuC/BiliSail/releases/tag/v1.3.2%2B8)。
 
 | 平台 | 最新正式版下载 | 安装说明 |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.5+21/BiliSail-1.3.1%2B0-windows-x64.exe) / [MSI](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.5+21/BiliSail-1.3.1%2B0-windows-x64.msi) / [MSIX](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.5+21/BiliSail-1.3.1%2B0-windows-x64.msix) / [证书 CER](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.5+21/BiliSail-1.3.1%2B0-windows-x64.cer) | 使用msix安装时，需要先信任对应证书；具体步骤见 [MSIX 签名与安装](docs/validation/ci-cd.md#windows-msix-签名与安装) |
-| Windows ARM64 | [EXE](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.5+21/BiliSail-1.3.1%2B0-windows-arm64.exe) / [MSI](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.5+21/BiliSail-1.3.1%2B0-windows-arm64.msi) / [MSIX](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.5+21/BiliSail-1.3.1%2B0-windows-arm64.msix) / [证书 CER](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.5+21/BiliSail-1.3.1%2B0-windows-arm64.cer) | 新增 CI 构建目标；已发布版本不会自动补齐该架构 |
-| Android arm64 | [APK](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.5+21/BiliSail-1.3.1%2B0-android-arm64.apk) | 固定 release 密钥，跨签名切换与覆盖升级说明见 [Android 签名](docs/validation/ci-cd.md#android-固定签名与覆盖升级) |
-| macOS arm64 / Intel x64 | [Apple Silicon DMG](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.5+21/BiliSail-1.3.1%2B0-macos-arm64.dmg) / [Intel x64 DMG](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.5+21/BiliSail-1.3.1%2B0-macos-x64.dmg) | 按芯片选择对应包；打开后将 `BiliSail.app` 拖到 `Applications`；当前配置使用 ad-hoc 签名，安装后启动需要`设置-隐私与安全性-允许BiliSail运行` |
-| iOS arm64 | [未签名 IPA](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.5+21/BiliSail-1.3.1%2B0-ios-arm64-unsigned.ipa) | 安装前须自行使用 Apple 证书及 provisioning profile 签名；GitHub token 仅供 CI 上传产物使用 |
-| Linux x64 | [Flatpak](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.5+21/BiliSail-1.3.1%2B0-linux-x64.flatpak) / [AppImage](https://github.com/ZakiuC/BiliSail/releases/download/v1.4.5+21/BiliSail-1.3.1%2B0-linux-x64.AppImage) | Flatpak 通过 `flatpak install --user 文件.flatpak` 安装；AppImage 赋予执行权限后运行。运行库、密钥环及沙盒说明见[平台扩展记录](docs/validation/ios-linux.md) |
+| Windows x64 | [EXE](https://github.com/ZakiuC/BiliSail/releases/download/v1.3.2%2B8/BiliSail-1.3.2%2B8-windows-x64.exe) / [MSI](https://github.com/ZakiuC/BiliSail/releases/download/v1.3.2%2B8/BiliSail-1.3.2%2B8-windows-x64.msi) / [MSIX](https://github.com/ZakiuC/BiliSail/releases/download/v1.3.2%2B8/BiliSail-1.3.2%2B8-windows-x64.msix) / [证书 CER](https://github.com/ZakiuC/BiliSail/releases/download/v1.3.2%2B8/BiliSail-1.3.2%2B8-windows-x64.cer) | 使用msix安装时，需要先信任对应证书；具体步骤见 [MSIX 签名与安装](docs/validation/ci-cd.md#windows-msix-签名与安装) |
+| Windows ARM64 | [EXE](https://github.com/ZakiuC/BiliSail/releases/download/v1.3.2%2B8/BiliSail-1.3.2%2B8-windows-arm64.exe) / [MSI](https://github.com/ZakiuC/BiliSail/releases/download/v1.3.2%2B8/BiliSail-1.3.2%2B8-windows-arm64.msi) / [MSIX](https://github.com/ZakiuC/BiliSail/releases/download/v1.3.2%2B8/BiliSail-1.3.2%2B8-windows-arm64.msix) / [证书 CER](https://github.com/ZakiuC/BiliSail/releases/download/v1.3.2%2B8/BiliSail-1.3.2%2B8-windows-arm64.cer) | 新增 CI 构建目标；已发布版本不会自动补齐该架构 |
+| Android arm64 | [APK](https://github.com/ZakiuC/BiliSail/releases/download/v1.3.2%2B8/BiliSail-1.3.2%2B8-android-arm64.apk) | 固定 release 密钥，跨签名切换与覆盖升级说明见 [Android 签名](docs/validation/ci-cd.md#android-固定签名与覆盖升级) |
+| macOS arm64 / Intel x64 | [Apple Silicon DMG](https://github.com/ZakiuC/BiliSail/releases/download/v1.3.2%2B8/BiliSail-1.3.2%2B8-macos-arm64.dmg) / [Intel x64 DMG](https://github.com/ZakiuC/BiliSail/releases/download/v1.3.2%2B8/BiliSail-1.3.2%2B8-macos-x64.dmg) | 按芯片选择对应包；打开后将 `BiliSail.app` 拖到 `Applications`；当前配置使用 ad-hoc 签名，安装后启动需要`设置-隐私与安全性-允许BiliSail运行` |
+| iOS arm64 | [未签名 IPA](https://github.com/ZakiuC/BiliSail/releases/download/v1.3.2%2B8/BiliSail-1.3.2%2B8-ios-arm64-unsigned.ipa) | 安装前须自行使用 Apple 证书及 provisioning profile 签名；GitHub token 仅供 CI 上传产物使用 |
+| Linux x64 | [Flatpak](https://github.com/ZakiuC/BiliSail/releases/download/v1.3.2%2B8/BiliSail-1.3.2%2B8-linux-x64.flatpak) / [AppImage](https://github.com/ZakiuC/BiliSail/releases/download/v1.3.2%2B8/BiliSail-1.3.2%2B8-linux-x64.AppImage) | Flatpak 通过 `flatpak install --user 文件.flatpak` 安装；AppImage 赋予执行权限后运行。运行库、密钥环及沙盒说明见[平台扩展记录](docs/validation/ios-linux.md) |
 <!-- release-downloads:end -->
 
 GitHub Actions 的 **CI** 执行根应用和四个包的检查，并按平台构建预览产物；维护者可手动运行 **Release preview** 创建预览 Release 草稿，再公开发布。Release 和 CI 构建包的签名种类以各自的 `build-info.json` 为准。触发方式、产物校验与签名配置见 [CI/CD 说明](docs/validation/ci-cd.md)。
@@ -128,7 +128,7 @@ CI 和 Release 构建的 Windows 产物同时包含 `.msix`、`.msi` 和 `.exe` 
 
 ### 环境要求
 
-项目使用 **Flutter main**。仓库根的 `.flutter-version` 固定完整 Git 提交，Dart 随该 SDK 安装。直接依赖采用精确版本，根应用和各包均保留锁文件。
+项目使用 **Flutter stable**。仓库根的 `.flutter-version` 固定完整 Git 提交，Dart 随该 SDK 安装。直接依赖采用精确版本，根应用和各包均保留锁文件。
 
 Windows 开发还需安装 **Visual Studio 2022** 的“使用 C++ 的桌面开发”工作负载及 Windows SDK，并将 NuGet CLI 加入 `PATH`（内嵌网页插件构建使用）。Windows 人机验证及官网登录需要 WebView2 Runtime；密码／短信流程与验证边界见[App 登录记录](docs/validation/password-sms-app-login-2026-11-15.md)。Android 和 macOS 的构建需各自的工具链，macOS 构建需在 macOS 主机上执行。Linux 构建需 WebKitGTK 4.1 开发包；网页登录与安装包运行依赖见[WebView 平台记录](docs/validation/webview-all-linux-2026-11-14.md)。
 
@@ -142,7 +142,7 @@ Windows 开发还需安装 **Visual Studio 2022** 的“使用 C++ 的桌面开�
 git clone https://github.com/ZakiuC/BiliSail.git
 cd BiliSail
 $revision = (Get-Content .flutter-version -Raw).Trim()
-.\tool\setup-flutter-main.ps1 -Destination (Join-Path $env:LOCALAPPDATA "BiliSailSDK/flutter-$revision")
+.\tool\setup-flutter-stable.ps1 -Destination (Join-Path $env:LOCALAPPDATA "BiliSailSDK/flutter-$revision")
 flutter pub get
 .\tool\build-download-mux.ps1 -Target windows-x64
 flutter run -d windows
@@ -309,6 +309,6 @@ Pop-Location
 
 ## 许可与第三方资源
 
-本项目尚未确定开源许可证。第三方依赖与素材保留各自许可和权利范围，公开源码不代表所有资源均已取得再分发授权。
+BiliSail 自有源码采用 [GNU General Public License v3.0](LICENSE)（`GPL-3.0-only`）。你可以按许可证条款使用、复制、修改和再分发这些代码。分发二进制版本时，须按许可证要求提供对应源码。
 
-部分参考图标目前仅记录了本机预览的采用范围，对外发行前仍需核实；原生播放器及其子依赖的许可材料也需单独归档。详见[第三方来源与分发检查](THIRD_PARTY_NOTICES.md)及[资源来源](assets/README.md)。
+第三方依赖、字体、图标和其他素材各自适用原有许可及权利声明。部分参考图标目前仅记录了本机预览的采用范围，对外分发前仍需核实授权。原生播放器及其子依赖的许可材料也需单独归档。详见[第三方来源与分发检查](THIRD_PARTY_NOTICES.md)及[资源来源](assets/README.md)。

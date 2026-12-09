@@ -5,7 +5,10 @@ import 'video_card_watch_later.dart';
 import 'dart:async';
 
 import '../core/platform/app_request_device.dart';
+import '../core/platform/casting_support.dart';
 import '../core/platform/live_network.dart';
+import '../core/platform/playback_network.dart';
+import '../features/playback/application/vod_route_health.dart';
 import '../core/platform/playback_audio_focus.dart';
 
 import 'dart:io';
@@ -93,8 +96,8 @@ import '../features/video/data/api_collection_subscription_repository.dart';
 import '../features/video/application/video_comments_controller.dart';
 import '../features/comments/data/api_comments_repository.dart';
 import '../features/comments/application/comments_controller.dart';
-import '../features/comments/application/comment_link_resolver.dart';
-import '../features/comments/data/public_comment_video_link_repository.dart';
+import '../shared/application/bilibili_link_resolver.dart';
+import '../shared/data/public_bilibili_link_repository.dart';
 import '../features/article/application/article_provider.dart';
 import '../features/article/data/api_article_repository.dart';
 import '../features/dynamic/application/dynamic_actions_controller.dart';
@@ -312,6 +315,7 @@ class AppDependencies {
       defaultDanmakuFontScale: defaultDanmakuFontScale,
       defaultPlayerControlsMode: defaultPlayerControlsMode,
       defaultVideoCardHoverPlayback: defaultVideoCardHoverPlayback,
+      defaultHomeCardCoverRatio: defaultHomeCardCoverRatio,
     );
     Future<PgcResolver?> loadPgcResolver() async {
       final value = (await settings.load()).normalized();
@@ -434,6 +438,9 @@ class AppDependencies {
       );
     });
     final playbackRateMemory = PlaybackRateMemory();
+    final vodRouteHealth = VodRouteHealth(
+      readNetwork: playbackNetworkFingerprint,
+    );
     final playbackListeningMode = PlaybackListeningMode();
     final playbackVolumeMemory = PlaybackVolumeMemory(
       savedVolume: await settings.loadRememberedVolume(),
@@ -478,6 +485,12 @@ class AppDependencies {
           cardPreviews: Platform.isWindows ? cardPreviews : null,
           sleepTimer: sleepTimer,
           rateMemory: playbackRateMemory,
+          vodRouteHealth: vodRouteHealth,
+          onRouteOpened: (generation, route) {
+            if (playbackSession.engine case final MediaKitEngine active) {
+              playbackLog?.recordRoute(active.diagnosticId, generation, route);
+            }
+          },
           volumeMemory: playbackVolumeMemory,
           listeningMode: playbackListeningMode,
           sponsorRepository: ApiSponsorRepository(
@@ -490,6 +503,8 @@ class AppDependencies {
           historyRepository: ApiPlaybackHistoryRepository(
             PlaybackHistoryClient(api),
             requests,
+            loadAppIdentity: () =>
+                dependencies.appRecommendationIdentity.requestIdentity(),
             accountScope: () => session.accountScope,
           ),
           sessionEpoch: () => requests.sessionEpoch,
@@ -609,8 +624,8 @@ class AppDependencies {
           // transports, so leaving it open is safe.
           BiliApiPgcResolverHealth(transport: () => sponsorTransport),
         ),
-        commentVideoLinkRepositoryProvider.overrideWithValue(
-          PublicCommentVideoLinkRepository(api, requests),
+        bilibiliLinkRepositoryProvider.overrideWithValue(
+          PublicBilibiliLinkRepository(api, requests),
         ),
         downloadRepositoryProvider.overrideWithValue(downloads),
         publicDownloadStorageProvider.overrideWithValue(
@@ -626,7 +641,11 @@ class AppDependencies {
           ),
         ),
         castDeviceRepositoryFactoryProvider.overrideWithValue(
-          DlnaCastRepository.new,
+          () => DlnaCastRepository(
+            enableMulticastReception: Platform.isAndroid
+                ? enableAndroidCastMulticast
+                : null,
+          ),
         ),
         castLifetimeTrackerProvider.overrideWithValue(requests.trackLifetime),
         playbackViewerRepositoryProvider.overrideWithValue(_playbackRepository),
@@ -793,6 +812,7 @@ class AppDependencies {
             VideoActionsClient(api),
             requests,
             accountScope: () => session.accountScope,
+            appCredentials: () => session.appCredentials,
           ),
         ),
         featuredPlayInfoPreparationProvider.overrideWithValue(

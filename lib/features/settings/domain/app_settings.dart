@@ -16,6 +16,7 @@ import '../../../domain/audio_quality.dart';
 import '../../../domain/live_stream_preference.dart';
 import '../../../domain/media_cdn.dart';
 import '../../../domain/playback_mode.dart';
+import '../../../domain/playback_progress_reporting.dart';
 import 'shortcut_settings.dart';
 import '../../../domain/recommendation_settings.dart';
 import '../../../domain/responsive_layout_settings.dart';
@@ -28,6 +29,7 @@ export '../../../domain/audio_quality.dart';
 export '../../../domain/live_stream_preference.dart';
 export '../../../domain/media_cdn.dart' show MediaCdnPreference;
 export '../../../domain/playback_mode.dart';
+export '../../../domain/playback_progress_reporting.dart';
 
 enum AppThemePreference { system, light, dark }
 
@@ -40,6 +42,8 @@ enum SidebarStyle { automatic, expanded, compact }
 enum DynamicPageTab { dynamic, videoDynamic }
 
 enum PlayerControlsMode { click, dynamic }
+
+enum SwipeVolumeTarget { system, player }
 
 enum AppFontPreference { douyinSans, harmonyOsSans, system, installed }
 
@@ -63,7 +67,18 @@ enum InterfaceScalePreference {
       values.where((item) => item.percent == value).firstOrNull ?? automatic;
 }
 
-enum DanmakuFontPreference { system, harmonyOsSans, installed }
+enum DanmakuFontPreference { system, harmonyOsSans, installed, douyinSans }
+
+enum SubtitleFontPreference {
+  interface(null),
+  system(AppFontPreference.system),
+  harmonyOsSans(AppFontPreference.harmonyOsSans),
+  douyinSans(AppFontPreference.douyinSans),
+  installed(AppFontPreference.installed);
+
+  const SubtitleFontPreference(this.preference);
+  final AppFontPreference? preference;
+}
 
 extension AppFontFamily on AppFontPreference {
   String? resolveFamily(String installedFamily) => switch (this) {
@@ -77,6 +92,7 @@ extension AppFontFamily on AppFontPreference {
 
 extension DanmakuFontFamily on DanmakuFontPreference {
   String? resolveFamily(String installedFamily) => switch (this) {
+    DanmakuFontPreference.douyinSans => 'Douyin Sans',
     DanmakuFontPreference.harmonyOsSans => 'HarmonyOS Sans',
     DanmakuFontPreference.system => null,
     DanmakuFontPreference.installed =>
@@ -100,6 +116,8 @@ typedef PlaybackCacheSettings = ({
 
 final class AppSettings {
   static const defaultFont = AppFontPreference.douyinSans;
+  static const defaultSidebarStyle = SidebarStyle.compact;
+  static const defaultFeaturedOverlayBackgroundOpacity = 54.0;
 
   static const defaultPlaybackCache = (
     videoForwardMiB: defaultForwardCacheMiB,
@@ -119,7 +137,8 @@ final class AppSettings {
     this.closeTabOnRightClick = false,
     this.closeTabOnDoubleClick = false,
     this.navigationBarMode = NavigationBarMode.automatic,
-    this.sidebarStyle = SidebarStyle.automatic,
+    this.showFeaturedNavigation = true,
+    this.sidebarStyle = defaultSidebarStyle,
     this.sidebarCollapsed = false,
     this.responsiveLayout = const ResponsiveLayoutSettings.defaults(),
     this.defaultDynamicTab = DynamicPageTab.dynamic,
@@ -141,6 +160,7 @@ final class AppSettings {
     this.danmakuFontScale = 1.0,
     this.danmakuSendStyle = (mode: 1, color: 0xffffff, colorful: false),
     this.autoPlay = true,
+    this.featuredAutoPlay = true,
     this.backgroundPlayback = true,
     this.defaultShowComments = false,
     this.autoCollapsePlaybackSidebar = false,
@@ -149,11 +169,15 @@ final class AppSettings {
     this.continuousRelatedPlayback = false,
     PlaybackMode? playbackMode,
     this.resumePlayback = true,
+    this.playbackProgressReporting = PlaybackProgressReporting.automatic,
     this.autoSkipPgcIntroOutro = false,
     this.showCollapsedProgress = true,
     this.highEnergyProgressEnabled = false,
     this.playerControlsMode = PlayerControlsMode.click,
+    this.featuredOverlayBackgroundOpacity =
+        defaultFeaturedOverlayBackgroundOpacity,
     this.fullscreenSwipeControls = true,
+    this.swipeVolumeTarget = SwipeVolumeTarget.system,
     this.playerFullscreenGestureReverse = false,
     this.playerFullscreenGesture = true,
     this.playerShrinkVideo = true,
@@ -202,10 +226,13 @@ final class AppSettings {
     this.danmakuOffset = Duration.zero,
     List<String> danmakuBlockedWords = const [],
     this.subtitlesEnabled = false,
+    this.subtitleFont = SubtitleFontPreference.interface,
+    this.subtitleSystemFontFamily = '',
     this.subtitleFontScale = 1.0,
     this.subtitleBackgroundOpacity = 0.45,
     this.subtitleBottomPadding = 24.0,
     this.sponsorBlockMode = SponsorBlockMode.manual,
+    this.sponsorBlockServerUrl = '',
     this.sponsorBlockBottomPadding = 120.0,
     List<String> sponsorBlockCategories = supportedSponsorCategories,
   }) : playbackMode =
@@ -230,7 +257,8 @@ final class AppSettings {
     this.closeTabOnRightClick = false,
     this.closeTabOnDoubleClick = false,
     this.navigationBarMode = NavigationBarMode.automatic,
-    this.sidebarStyle = SidebarStyle.automatic,
+    this.showFeaturedNavigation = true,
+    this.sidebarStyle = defaultSidebarStyle,
     this.sidebarCollapsed = false,
     this.responsiveLayout = const ResponsiveLayoutSettings.defaults(),
     this.defaultDynamicTab = DynamicPageTab.dynamic,
@@ -240,7 +268,10 @@ final class AppSettings {
     this.danmakuArea = 0.75,
     this.danmakuFontScale = 1.0,
     this.playerControlsMode = PlayerControlsMode.click,
+    this.featuredOverlayBackgroundOpacity =
+        defaultFeaturedOverlayBackgroundOpacity,
     this.fullscreenSwipeControls = true,
+    this.swipeVolumeTarget = SwipeVolumeTarget.system,
     this.playerFullscreenGestureReverse = false,
     this.playerFullscreenGesture = true,
     this.playerShrinkVideo = true,
@@ -262,6 +293,7 @@ final class AppSettings {
        danmakuOpacity = 0.8,
        danmakuSendStyle = (mode: 1, color: 0xffffff, colorful: false),
        autoPlay = true,
+       featuredAutoPlay = true,
        backgroundPlayback = true,
        defaultShowComments = false,
        autoCollapsePlaybackSidebar = false,
@@ -269,6 +301,7 @@ final class AppSettings {
        continuousRelatedPlayback = false,
        playbackMode = PlaybackMode.pause,
        resumePlayback = true,
+       playbackProgressReporting = PlaybackProgressReporting.automatic,
        showCollapsedProgress = true,
        preferredQuality = 80,
        preferredLiveQuality = networkLiveQuality,
@@ -313,10 +346,13 @@ final class AppSettings {
        danmakuMinimumWeight = 0,
        danmakuOffset = Duration.zero,
        subtitlesEnabled = false,
+       subtitleFont = SubtitleFontPreference.interface,
+       subtitleSystemFontFamily = '',
        subtitleFontScale = 1.0,
        subtitleBackgroundOpacity = 0.45,
        subtitleBottomPadding = 24.0,
        sponsorBlockMode = SponsorBlockMode.manual,
+       sponsorBlockServerUrl = '',
        autoSkipPgcIntroOutro = false,
        sponsorBlockBottomPadding = 120.0,
        _danmakuBlockedWords = const [],
@@ -333,6 +369,7 @@ final class AppSettings {
   final bool closeTabOnRightClick;
   final bool closeTabOnDoubleClick;
   final NavigationBarMode navigationBarMode;
+  final bool showFeaturedNavigation;
   final SidebarStyle sidebarStyle;
   final bool sidebarCollapsed;
   final ResponsiveLayoutSettings responsiveLayout;
@@ -361,6 +398,7 @@ final class AppSettings {
   final double danmakuFontScale;
   final ({int mode, int color, bool colorful}) danmakuSendStyle;
   final bool autoPlay;
+  final bool featuredAutoPlay;
   final bool backgroundPlayback;
   final bool defaultShowComments;
   final bool autoCollapsePlaybackSidebar;
@@ -369,10 +407,13 @@ final class AppSettings {
   final bool continuousRelatedPlayback;
   final PlaybackMode playbackMode;
   final bool resumePlayback;
+  final PlaybackProgressReporting playbackProgressReporting;
   final bool showCollapsedProgress;
   final bool highEnergyProgressEnabled;
   final PlayerControlsMode playerControlsMode;
+  final double featuredOverlayBackgroundOpacity;
   final bool fullscreenSwipeControls;
+  final SwipeVolumeTarget swipeVolumeTarget;
   final bool playerFullscreenGestureReverse;
   final bool playerFullscreenGesture;
   final bool playerShrinkVideo;
@@ -454,10 +495,17 @@ final class AppSettings {
   final List<String> _danmakuBlockedWords;
   List<String> get danmakuBlockedWords => _danmakuBlockedWords;
   final bool subtitlesEnabled;
+  final SubtitleFontPreference subtitleFont;
+  final String subtitleSystemFontFamily;
+  String? get subtitleFontFamily =>
+      subtitleFont.preference?.resolveFamily(subtitleSystemFontFamily);
   final double subtitleFontScale;
   final double subtitleBackgroundOpacity;
   final double subtitleBottomPadding;
   final SponsorBlockMode sponsorBlockMode;
+
+  /// An empty URL uses the default community server.
+  final String sponsorBlockServerUrl;
   final bool autoSkipPgcIntroOutro;
   final double sponsorBlockBottomPadding;
   final List<String> _sponsorBlockCategories;
@@ -475,6 +523,7 @@ final class AppSettings {
     bool? closeTabOnRightClick,
     bool? closeTabOnDoubleClick,
     NavigationBarMode? navigationBarMode,
+    bool? showFeaturedNavigation,
     SidebarStyle? sidebarStyle,
     bool? sidebarCollapsed,
     ResponsiveLayoutSettings? responsiveLayout,
@@ -497,6 +546,7 @@ final class AppSettings {
     double? danmakuFontScale,
     ({int mode, int color, bool colorful})? danmakuSendStyle,
     bool? autoPlay,
+    bool? featuredAutoPlay,
     bool? backgroundPlayback,
     bool? defaultShowComments,
     bool? autoCollapsePlaybackSidebar,
@@ -505,10 +555,13 @@ final class AppSettings {
     bool? continuousRelatedPlayback,
     PlaybackMode? playbackMode,
     bool? resumePlayback,
+    PlaybackProgressReporting? playbackProgressReporting,
     bool? showCollapsedProgress,
     bool? highEnergyProgressEnabled,
     PlayerControlsMode? playerControlsMode,
+    double? featuredOverlayBackgroundOpacity,
     bool? fullscreenSwipeControls,
+    SwipeVolumeTarget? swipeVolumeTarget,
     bool? playerFullscreenGestureReverse,
     bool? playerFullscreenGesture,
     bool? playerShrinkVideo,
@@ -557,10 +610,13 @@ final class AppSettings {
     Duration? danmakuOffset,
     List<String>? danmakuBlockedWords,
     bool? subtitlesEnabled,
+    SubtitleFontPreference? subtitleFont,
+    String? subtitleSystemFontFamily,
     double? subtitleFontScale,
     double? subtitleBackgroundOpacity,
     double? subtitleBottomPadding,
     SponsorBlockMode? sponsorBlockMode,
+    String? sponsorBlockServerUrl,
     bool? autoSkipPgcIntroOutro,
     double? sponsorBlockBottomPadding,
     List<String>? sponsorBlockCategories,
@@ -576,6 +632,8 @@ final class AppSettings {
     closeTabOnRightClick: closeTabOnRightClick ?? this.closeTabOnRightClick,
     closeTabOnDoubleClick: closeTabOnDoubleClick ?? this.closeTabOnDoubleClick,
     navigationBarMode: navigationBarMode ?? this.navigationBarMode,
+    showFeaturedNavigation:
+        showFeaturedNavigation ?? this.showFeaturedNavigation,
     sidebarStyle: sidebarStyle ?? this.sidebarStyle,
     sidebarCollapsed: sidebarCollapsed ?? this.sidebarCollapsed,
     responsiveLayout: responsiveLayout ?? this.responsiveLayout,
@@ -602,6 +660,7 @@ final class AppSettings {
     danmakuFontScale: danmakuFontScale ?? this.danmakuFontScale,
     danmakuSendStyle: danmakuSendStyle ?? this.danmakuSendStyle,
     autoPlay: autoPlay ?? this.autoPlay,
+    featuredAutoPlay: featuredAutoPlay ?? this.featuredAutoPlay,
     backgroundPlayback: backgroundPlayback ?? this.backgroundPlayback,
     defaultShowComments: defaultShowComments ?? this.defaultShowComments,
     autoCollapsePlaybackSidebar:
@@ -626,10 +685,15 @@ final class AppSettings {
     continuousRelatedPlayback:
         continuousRelatedPlayback ?? this.continuousRelatedPlayback,
     resumePlayback: resumePlayback ?? this.resumePlayback,
+    playbackProgressReporting:
+        playbackProgressReporting ?? this.playbackProgressReporting,
     showCollapsedProgress: showCollapsedProgress ?? this.showCollapsedProgress,
     highEnergyProgressEnabled:
         highEnergyProgressEnabled ?? this.highEnergyProgressEnabled,
     playerControlsMode: playerControlsMode ?? this.playerControlsMode,
+    featuredOverlayBackgroundOpacity:
+        featuredOverlayBackgroundOpacity ??
+        this.featuredOverlayBackgroundOpacity,
     playerFullscreenGestureReverse:
         playerFullscreenGestureReverse ?? this.playerFullscreenGestureReverse,
     playerFullscreenGesture:
@@ -637,6 +701,7 @@ final class AppSettings {
     playerShrinkVideo: playerShrinkVideo ?? this.playerShrinkVideo,
     fullscreenSwipeControls:
         fullscreenSwipeControls ?? this.fullscreenSwipeControls,
+    swipeVolumeTarget: swipeVolumeTarget ?? this.swipeVolumeTarget,
     preferredQuality: preferredQuality ?? this.preferredQuality,
     preferredLiveQuality: preferredLiveQuality ?? this.preferredLiveQuality,
     liveStreamPreference: liveStreamPreference ?? this.liveStreamPreference,
@@ -688,11 +753,15 @@ final class AppSettings {
       danmakuBlockedWords ?? this.danmakuBlockedWords,
     ),
     subtitlesEnabled: subtitlesEnabled ?? this.subtitlesEnabled,
+    subtitleFont: subtitleFont ?? this.subtitleFont,
+    subtitleSystemFontFamily:
+        subtitleSystemFontFamily ?? this.subtitleSystemFontFamily,
     subtitleFontScale: subtitleFontScale ?? this.subtitleFontScale,
     subtitleBackgroundOpacity:
         subtitleBackgroundOpacity ?? this.subtitleBackgroundOpacity,
     subtitleBottomPadding: subtitleBottomPadding ?? this.subtitleBottomPadding,
     sponsorBlockMode: sponsorBlockMode ?? this.sponsorBlockMode,
+    sponsorBlockServerUrl: sponsorBlockServerUrl ?? this.sponsorBlockServerUrl,
     autoSkipPgcIntroOutro: autoSkipPgcIntroOutro ?? this.autoSkipPgcIntroOutro,
     sponsorBlockBottomPadding:
         sponsorBlockBottomPadding ?? this.sponsorBlockBottomPadding,
@@ -754,6 +823,7 @@ final class AppSettings {
         value.isFinite ? value.clamp(min, max) : fallback;
     int cacheMiB(int value, int min, int fallback) =>
         value >= min && value <= maximumPlaybackCacheMiB ? value : fallback;
+    final subtitleFamily = family(subtitleSystemFontFamily);
     return copyWith(
       playbackCache: (
         videoForwardMiB: cacheMiB(
@@ -807,6 +877,12 @@ final class AppSettings {
         playbackRates,
       ),
       defaultVolume: bounded(defaultVolume, 0, 100, 100),
+      featuredOverlayBackgroundOpacity: bounded(
+        featuredOverlayBackgroundOpacity,
+        0,
+        100,
+        defaultFeaturedOverlayBackgroundOpacity,
+      ),
       danmakuOpacity: bounded(danmakuOpacity, .2, 1, .8),
       danmakuFontScale: bounded(danmakuFontScale, .2, 1.5, 1),
       danmakuSendStyle: (
@@ -835,9 +911,17 @@ final class AppSettings {
           .toSet()
           .take(200)
           .toList(),
+      subtitleFont:
+          subtitleFont == SubtitleFontPreference.installed &&
+              subtitleFamily.isEmpty
+          ? SubtitleFontPreference.interface
+          : subtitleFont,
+      subtitleSystemFontFamily: subtitleFamily,
       subtitleFontScale: bounded(subtitleFontScale, .5, 2, 1),
       subtitleBackgroundOpacity: bounded(subtitleBackgroundOpacity, 0, 1, .45),
       subtitleBottomPadding: bounded(subtitleBottomPadding, 0, 240, 24),
+      sponsorBlockServerUrl:
+          normalizeSponsorBlockServerUrl(sponsorBlockServerUrl) ?? '',
       sponsorBlockBottomPadding: bounded(
         sponsorBlockBottomPadding,
         0,
@@ -849,5 +933,24 @@ final class AppSettings {
           .toSet()
           .toList(),
     );
+  }
+
+  static String? normalizeSponsorBlockServerUrl(String input) {
+    final value = input.trim();
+    if (value.isEmpty) return '';
+    if (RegExp(r'[\s\\]').hasMatch(value)) return null;
+    final uri = Uri.tryParse(value);
+    if (uri == null ||
+        (uri.scheme != 'https' && uri.scheme != 'http') ||
+        uri.host.isEmpty ||
+        uri.authority.contains('@') ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        (uri.hasPort && (uri.port < 1 || uri.port > 65535))) {
+      return null;
+    }
+    return uri
+        .replace(path: uri.path.replaceFirst(RegExp(r'/+$'), ''))
+        .toString();
   }
 }

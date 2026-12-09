@@ -2,6 +2,7 @@ import 'package:bili_player/bili_player.dart';
 
 import '../../../domain/app_failure.dart';
 import '../domain/playback_repository.dart';
+import 'vod_route_health.dart';
 
 /// Selects the actual CDN line and media tracks for one resolved request.
 ({ResolvedMediaSource source, int liveLineIndex}) selectPlaybackSource(
@@ -9,10 +10,11 @@ import '../domain/playback_repository.dart';
   required bool requestedAudioOnly,
   required bool isLive,
   required int requestedLiveLine,
+  VodRoute? vodRoute,
 }) {
   final policy = MediaRequestPolicy(headers: resolved.headers);
   final audio = resolved.audio;
-  final audioUri = audio?.urls.firstOrNull;
+  final audioUri = vodRoute?.audio ?? audio?.urls.firstOrNull;
   final audioTrack = audio != null && audioUri != null
       ? MediaTrack(
           uri: audioUri,
@@ -48,12 +50,13 @@ import '../domain/playback_repository.dart';
       ? requestedLiveLine
       : 0;
   final video = MediaTrack(
-    uri: resolved.video.urls[liveLineIndex],
+    uri: vodRoute?.video ?? resolved.video.urls[liveLineIndex],
     requestPolicy: policy,
     codec: resolved.video.codec,
     embeddedAudioCodec: resolved.video.embeddedAudioCodec,
     bandwidth: resolved.video.bandwidth,
     isHdr: resolved.isHdr,
+    isDolbyVision: resolved.isDolbyVision,
   );
   final source = switch (resolved.kind) {
     PlaybackMediaKind.dash => DashPairSource(

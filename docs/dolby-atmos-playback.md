@@ -4,9 +4,19 @@
 
 ## Android 普通音频输出
 
-播放器设置和全局播放设置共用音频输出偏好。Auto 按 OpenSL ES、AAudio、AudioTrack 的顺序尝试，指定输出时只请求所选驱动。OpenSL ES 默认请求 LATENCY，也支持 NONE、LATENCY_EFFECTS 和 POWER_SAVING。切换时由当前 mpv 实例重新打开音频输出，实时播放信息分别显示请求值和 Android 在初始化后返回的实际模式。系统没有返回有效模式时显示「—」，使用其他 mpv 输出时显示「不适用」。Media3 成功接管 JOC 音轨时直接显示系统 AudioTrack，回退到 mpv 时应用普通音频偏好。
+对于同时带杜比视界和普通音轨的内容，Android 也可由 Media3 接管音视频。这里使用系统音频输出；播放信息仍按实际音轨报告 AAC 或其他格式。设备选路、杜比显示确认和 4K 倍速实测见 [Android 杜比视界倍速与弹幕](validation/windows-android-native-hdr.md#android-杜比视界倍速与弹幕2026-12-03)。
 
-Android 构建沿用 [Predidit v1.3.1 的 LGPL 配方](https://github.com/Predidit/libmpv-android-video-build/tree/0443048272a511d7a990a2a3d5ca6bbaf55a869a)，在固定的 mpv 提交 `c3ac7f39514c7f45bc38a18e66887240539ee33c` 上应用[性能模式补丁](../android/native/mpv/opensles-performance.patch)。首次打包需要可运行 Linux 容器的 Docker Buildx；Gradle 只构建目标 ABI，将结果缓存于应用构建目录。后续 Dart 或界面变更复用同一原生库。完整源码配方见 [Dockerfile](../android/native/mpv/Dockerfile)。本次单元验证覆盖配置和系统回读值的展示；外放低频、路由及真机切换效果需要设备验证。
+播放器设置和全局播放设置共用「音频性能模式」，可选「系统默认」（初始值）、「低延迟」和「省电」。切换输出或由 Auto 回退到其他驱动时沿用同一选择。OpenSL ES 对这三档分别请求 `NONE`、`LATENCY` 和 `POWER_SAVING`。实时播放信息保留 OpenSL ES 的原生请求值和设备回报值。更改驱动或当前输出的性能模式时，mpv 重新打开音频输出。
+
+mpv 的 Auto 输出依次尝试 AudioTrack、AAudio、OpenSL ES。
+
+迁移旧版每驱动的性能模式时，固定输出沿用该驱动保存的模式。Auto 按旧版顺序 AAudio、OpenSL ES、AudioTrack 取首个有效值。旧版 OpenSL ES 的 `LATENCY` 和 `LATENCY_EFFECTS` 都归入「低延迟」。缺少有效值时使用「系统默认」。
+
+AudioTrack 的低延迟和省电通过 Android 8.0 起提供的 Builder 接口请求，仅用于 mpv 的 PCM 输出。接口不可用或按请求创建失败时使用原构造方式。AAudio 和 AudioTrack 的实际效果取决于系统、音轨格式和输出设备。Media3 成功接管 JOC 音轨时直接显示系统 AudioTrack，回退到 mpv 时应用普通音频偏好。[Android AudioTrack API](https://developer.android.com/reference/android/media/AudioTrack.Builder#setPerformanceMode(int))
+
+Android 构建沿用 [Predidit v1.3.1 的 LGPL 配方](https://github.com/Predidit/libmpv-android-video-build/tree/0443048272a511d7a990a2a3d5ca6bbaf55a869a)，在固定的 mpv 提交 `c3ac7f39514c7f45bc38a18e66887240539ee33c` 上应用 [OpenSL ES 性能模式补丁](../android/native/mpv/opensles-performance.patch)、[AudioTrack 性能模式补丁](../android/native/mpv/audiotrack-performance.patch)和[输出设备恢复补丁](../android/native/mpv/audio-route-recovery.patch)。首次打包需要可运行 Linux 容器的 Docker Buildx。Gradle 只构建目标 ABI，将结果缓存于应用构建目录。后续 Dart 或界面变更复用同一原生库。完整源码配方见 [Dockerfile](../android/native/mpv/Dockerfile)。外放低频、路由及真机切换效果需要设备验证。
+
+AAudio 遇到不受支持的声道布局时逐级尝试，最低可到立体声和单声道。初始化失败会关闭已创建的流并释放库，等待设备状态变化有超时。OpenSL ES 在创建输出前初始化回调锁，缓冲队列报告设备或控制权丢失时请求重新打开。AudioTrack 写入返回 `ERROR_DEAD_OBJECT` 时，工作线程退出，由 mpv 重新打开输出并启动播放时钟。Android arm64 安装包已从该配方重新编译。[构建记录](https://github.com/CKopoer/BiliSail/actions/runs/46229691803/job/141243122676)
 
 ## 能力与证据
 
@@ -16,7 +26,7 @@ Android 构建沿用 [Predidit v1.3.1 的 LGPL 配方](https://github.com/Predid
 | --- | --- | --- |
 | Windows，首期 | media_kit 保持现有视频、时钟和渲染。确认实际 WASAPI 默认播放端点接受 E-AC-3 的 IEC 61937 载波后，启用 mpv 的 E-AC-3 透传。普通 DD+ 子格式亦能承载 JOC。 | HDMI 接 Atmos 功放或回音壁，比对 JOC 与无 JOC 两条音轨的接收端输入格式。拔线、独占失败、静音、调音量和切倍速验证 PCM 回退。 |
 | Android，首期 | 杜比候选源交由单个 Media3 ExoPlayer 准备音视频，分轨合并到同一时间线。系统 MediaCodec 负责本机杜比解码，Media3 的音频接收器负责外接路由协商。无匹配解码器、片源不适配或视频不能正确呈现时回到 media_kit。 | 小米 13 分别记录实际音轨 MIME、系统解码器或编码输出、首帧、暂停及 seek。扬声器、耳机及 HDMI 分别记结果。HDMI 需接收端输入格式，手机渲染需系统或厂商可观测证据。 |
-| Linux，后续 | 复用 mpv 透传策略，按实际 ALSA HDMI 或支持编码格式的音频栈协商。 | 实体 Linux 主机、发行包和 HDMI 功放。检查沙箱中的可用输出与热插拔。 |
+| Linux | mpv 经 PulseAudio 或 PipeWire-Pulse 探测实际 HDMI 端口的 E-AC-3 能力，输出保留 JOC 的 IEC 61937 载波。 | [Linux 实施与验收](validation/linux-hdr-atmos.md)，接收端 Atmos 指示、热插拔、AppImage 与 Flatpak 实机检查。 |
 | iOS | 正式 media_kit 会话将所选 E-AC-3 JOC 音轨的原始压缩包交给 Apple 样本渲染器。 | 在线 DASH、离线分轨、MP4、MKV 和设备路由的验证范围见 [Apple 验证记录](validation/apple-edr-joc.md)。 |
 | macOS | 正式播放器使用相同的压缩音频输出，保留 mpv 播放时钟与 Metal 视频输出。 | 内建扬声器、空间音频耳机和 HDMI 接收端分别验收。见 [Apple 验证记录](validation/apple-edr-joc.md)。 |
 

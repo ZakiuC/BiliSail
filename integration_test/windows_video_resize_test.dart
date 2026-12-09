@@ -25,7 +25,15 @@ void main() {
       isNotNull,
       reason: 'Set BILI_TEST_MEDIA_DIR to local fixtures',
     );
-    final engine = MediaKitEngine();
+    var targetErrors = 0;
+    final engine = MediaKitEngine(
+      onDiagnostic: (event) {
+        if (event.nativeError?.detail ==
+            NativeErrorDetail.renderTargetNotWritable) {
+          targetErrors++;
+        }
+      },
+    );
     final showInfo = ValueNotifier(true);
     final boundaryKey = GlobalKey();
     final surfaceKey = GlobalKey();
@@ -87,7 +95,7 @@ void main() {
       final textureId = tester.widget<Texture>(find.byType(Texture)).textureId;
       final outputWidths = <int?>{};
 
-      Future<void> checkFrame() async {
+      Future<int> checkFrame() async {
         expect(tester.state(find.byType(VideoSurface)), same(state));
         expect(
           tester.widget<Texture>(find.byType(Texture)).textureId,
@@ -119,10 +127,14 @@ void main() {
             greaterThan(100),
             reason: 'Video frame must not be black',
           );
+          expect(tester.takeException(), isNull);
+          return Object.hashAll([
+            for (var i = 0; i < pixels.lengthInBytes; i += 256)
+              pixels.getUint32(i),
+          ]);
         } finally {
           image.dispose();
         }
-        expect(tester.takeException(), isNull);
       }
 
       Future<void> checkLayoutTransition() async {
@@ -135,6 +147,16 @@ void main() {
         await tester.pump(const Duration(milliseconds: 350));
         await checkFrame();
       }
+
+      final initialFrame = await checkFrame();
+      await _withFrames(tester, engine.seek(const Duration(seconds: 3)));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(engine.currentSnapshot.desiredPlaying, isFalse);
+      expect(
+        await checkFrame(),
+        isNot(initialFrame),
+        reason: 'A paused seek must publish its new frame without playing',
+      );
 
       for (final playing in [false, true]) {
         if (playing) await _withFrames(tester, engine.play());
@@ -159,6 +181,7 @@ void main() {
         greaterThan(1),
         reason: 'Exercise native resize',
       );
+      expect(targetErrors, 0, reason: 'Every mailbox must accept GPU clears');
       debugPrint(
         'VIDEO_RESIZE sameSurface=true sameTexture=true pixels=true '
         'pausedAndPlaying=true outputWidths=$outputWidths',

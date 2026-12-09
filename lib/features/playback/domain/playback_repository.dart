@@ -88,10 +88,13 @@ final class PlaybackMedia {
 
   /// Use the selected representation, including offline selections and Dolby
   /// codec hints, rather than the requested quality that may have fallen back.
-  bool get isHdr =>
-      hdrVideoQualities.contains(quality) ||
+  bool get isDolbyVision =>
+      quality == 126 ||
       VideoCodecPreference.fromCodec(video.codec) ==
           VideoCodecPreference.dolbyVision;
+
+  /// HDR10/HLG and Dolby Vision all take the HDR output path.
+  bool get isHdr => hdrVideoQualities.contains(quality) || isDolbyVision;
 
   /// Whether the resolver confirmed a complete video with no audio resource.
   final bool isIntentionallySilent;

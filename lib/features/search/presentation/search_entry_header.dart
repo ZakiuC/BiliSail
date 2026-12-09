@@ -12,6 +12,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/platform/window_size_policy.dart';
 import '../../../shared/ui/bili_icons.dart';
 import '../application/search_discovery_controller.dart';
 import 'search_discovery_panel.dart';
@@ -39,8 +40,8 @@ final class _SearchEntryHeaderState extends State<SearchEntryHeader> {
   final _focus = FocusNode();
   final _tapGroup = Object();
   bool _open = false;
-  bool _mobileOpen = false;
-  bool _mobile = false;
+  bool _searchPageOpen = false;
+  bool _useSearchPage = false;
 
   @override
   void initState() {
@@ -49,7 +50,7 @@ final class _SearchEntryHeaderState extends State<SearchEntryHeader> {
   }
 
   void _focusChanged() {
-    if (_focus.hasFocus && !_mobile) _show();
+    if (_focus.hasFocus && !_useSearchPage) _show();
   }
 
   void _show() {
@@ -86,9 +87,9 @@ final class _SearchEntryHeaderState extends State<SearchEntryHeader> {
     widget.onSearch(query);
   }
 
-  Future<void> _openMobile() async {
-    if (_mobileOpen) return;
-    _mobileOpen = true;
+  Future<void> _openSearchPage() async {
+    if (_searchPageOpen) return;
+    _searchPageOpen = true;
     _focus.unfocus();
     final container = ProviderScope.containerOf(context, listen: false);
     final result = await Navigator.of(context).push<String>(
@@ -105,7 +106,7 @@ final class _SearchEntryHeaderState extends State<SearchEntryHeader> {
         ),
       ),
     );
-    _mobileOpen = false;
+    _searchPageOpen = false;
     if (mounted && result != null) _submit(result);
   }
 
@@ -124,10 +125,12 @@ final class _SearchEntryHeaderState extends State<SearchEntryHeader> {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final mobile = _mobile = constraints.maxWidth < 600;
-      if (mobile && _open) {
+      final useSearchPage = _useSearchPage =
+          WindowSizePolicy.isMobile(Theme.of(context).platform) ||
+          constraints.maxWidth < WindowSizePolicy.expandedWidth;
+      if (useSearchPage && _open) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _close();
+          if (mounted && _useSearchPage) _close();
         });
       }
       final inline = widget.inlineNavigation;
@@ -160,8 +163,8 @@ final class _SearchEntryHeaderState extends State<SearchEntryHeader> {
                           key: const ValueKey('workspace-search'),
                           controller: widget.controller,
                           focusNode: _focus,
-                          readOnly: mobile,
-                          onTap: mobile ? _openMobile : _show,
+                          readOnly: useSearchPage,
+                          onTap: useSearchPage ? _openSearchPage : _show,
                           textInputAction: TextInputAction.search,
                           style: const TextStyle(fontSize: 13),
                           onSubmitted: _submit,
@@ -179,14 +182,14 @@ final class _SearchEntryHeaderState extends State<SearchEntryHeader> {
                                     tooltip: '清空输入',
                                     onPressed: () {
                                       widget.controller.clear();
-                                      if (!mobile) _focus.requestFocus();
+                                      if (!useSearchPage) _focus.requestFocus();
                                     },
                                     icon: const Icon(Icons.close, size: 18),
                                   ),
                                 IconButton(
                                   tooltip: '搜索',
-                                  onPressed: mobile
-                                      ? _openMobile
+                                  onPressed: useSearchPage
+                                      ? _openSearchPage
                                       : () =>
                                             widget.controller.text
                                                 .trim()
@@ -300,37 +303,47 @@ final class _SearchEntryHeaderState extends State<SearchEntryHeader> {
       info.childPaintTransform,
       Offset.zero & info.childSize,
     );
+    // Scaffold consumes the keyboard inset for its body. The portal still
+    // paints in the Navigator's overlay, which retains the scaled view inset.
+    final overlayMedia = Overlay.of(context).context
+        .getElementForInheritedWidgetOfExactType<MediaQuery>();
+    final keyboardInset = overlayMedia == null
+        ? MediaQuery.viewInsetsOf(context).bottom
+        : (context.dependOnInheritedElement(
+            overlayMedia,
+          ) as MediaQuery).data.viewInsets.bottom;
     final height = math.max(
       0.0,
       math.min(
         520.0,
-        info.overlaySize.height -
-            MediaQuery.viewInsetsOf(context).bottom -
-            rect.bottom -
-            16,
+        info.overlaySize.height - keyboardInset - rect.bottom - 16,
       ),
     );
     return Positioned(
       left: rect.left,
       top: rect.bottom + 6,
       width: rect.width,
-      child: TapRegion(
-        groupId: _tapGroup,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: height),
-          child: CallbackShortcuts(
-            bindings: {
-              const SingleActivator(LogicalKeyboardKey.escape): _close,
-            },
-            child: Material(
-              elevation: 8,
-              shadowColor: Colors.black26,
-              color: Theme.of(context).colorScheme.surface,
-              borderRadius: BorderRadius.circular(12),
-              clipBehavior: Clip.antiAlias,
-              child: SearchDiscoveryPanel(
-                controller: widget.controller,
-                onSearch: _submit,
+      child: Visibility(
+        visible: height > 0,
+        maintainState: true,
+        child: TapRegion(
+          groupId: _tapGroup,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: height),
+            child: CallbackShortcuts(
+              bindings: {
+                const SingleActivator(LogicalKeyboardKey.escape): _close,
+              },
+              child: Material(
+                elevation: 8,
+                shadowColor: Colors.black26,
+                color: Theme.of(context).colorScheme.surface,
+                borderRadius: BorderRadius.circular(12),
+                clipBehavior: Clip.antiAlias,
+                child: SearchDiscoveryPanel(
+                  controller: widget.controller,
+                  onSearch: _submit,
+                ),
               ),
             ),
           ),
@@ -393,6 +406,9 @@ final class _SearchPage extends StatefulWidget {
 
 final class _SearchPageState extends State<_SearchPage> {
   late final _text = TextEditingController(text: widget.initialQuery);
+  (Size, double)? _safeAreaViewport;
+  late EdgeInsets _safeAreaPadding;
+
   @override
   void initState() {
     super.initState();
@@ -410,7 +426,27 @@ final class _SearchPageState extends State<_SearchPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    final viewport = (media.size, media.devicePixelRatio);
+    // Android can change side system-bar insets with the IME. Keep the
+    // resting safe area for this viewport and let Scaffold avoid the keyboard.
+    if (_safeAreaViewport != viewport || media.viewInsets.bottom == 0) {
+      _safeAreaViewport = viewport;
+      _safeAreaPadding = media.viewPadding;
+    }
+    return MediaQuery(
+      data: media.copyWith(
+        padding: _safeAreaPadding.copyWith(bottom: media.padding.bottom),
+        viewPadding: _safeAreaPadding.copyWith(
+          bottom: media.viewPadding.bottom,
+        ),
+      ),
+      child: _buildScaffold(context),
+    );
+  }
+
+  Widget _buildScaffold(BuildContext context) => Scaffold(
     key: const ValueKey('search-discovery-page'),
     appBar: AppBar(
       leading: BackButton(onPressed: () => Navigator.of(context).pop()),

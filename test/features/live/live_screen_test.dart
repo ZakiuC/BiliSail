@@ -199,6 +199,84 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final disableAnimations in [false, true]) {
+    testWidgets(
+      'stacked live info transition (reduced motion: $disableAnimations)',
+      (tester) async {
+        await showPage(
+          tester,
+          width: 390,
+          disableAnimations: disableAnimations,
+        );
+        await tester.pumpAndSettle();
+        final player = find.byType(_PlayerProbe);
+        final playerState = tester.state(player);
+        final chat = find.byKey(const ValueKey('live-chat-list'));
+        final position = chatPosition(tester);
+        final viewport = position.viewportDimension;
+        final shownHeight = tester.getSize(player).height;
+        final panel = find.byType(LiveRoomHeader);
+        final opacity = find
+            .ancestor(of: panel, matching: find.byType(Opacity))
+            .first;
+
+        togglePlaybackInfo(tester, findPlaybackInfo('收起直播信息'));
+        await tester.pump();
+        if (disableAnimations) {
+          expect(tester.getSize(player).height, 800);
+          expect(chat, findsNothing);
+        } else {
+          await tester.pump(const Duration(milliseconds: 110));
+          final closingHeight = tester.getSize(player).height;
+          expect(closingHeight, inExclusiveRange(shownHeight, 800));
+          expect(tester.getTopLeft(panel).dy, closingHeight);
+          expect(
+            tester.widget<Opacity>(opacity).opacity,
+            inExclusiveRange(0, 1),
+          );
+          expect(chat.hitTestable(), findsNothing);
+          expect(position.viewportDimension, viewport);
+
+          togglePlaybackInfo(tester, findPlaybackInfo('展开直播信息'));
+          await tester.pump();
+          expect(tester.getSize(player).height, closeTo(closingHeight, .01));
+          await tester.pump(const Duration(milliseconds: 55));
+          expect(
+            tester.getSize(player).height,
+            inExclusiveRange(shownHeight, closingHeight),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.getSize(player).height, shownHeight);
+
+          togglePlaybackInfo(tester, findPlaybackInfo('收起直播信息'));
+          await tester.pumpAndSettle();
+          expect(tester.getSize(player).height, 800);
+          expect(chat, findsNothing);
+        }
+
+        togglePlaybackInfo(tester, findPlaybackInfo('展开直播信息'));
+        await tester.pump();
+        if (disableAnimations) {
+          expect(tester.getSize(player).height, shownHeight);
+        } else {
+          await tester.pump(const Duration(milliseconds: 110));
+          expect(
+            tester.getSize(player).height,
+            inExclusiveRange(shownHeight, 800),
+          );
+          expect(position.viewportDimension, viewport);
+        }
+        await tester.pumpAndSettle();
+        expect(tester.getSize(player).height, shownHeight);
+        expect(tester.widget<Opacity>(opacity).opacity, 1);
+        expect(chatPosition(tester), same(position));
+        expect(tester.state(player), same(playerState));
+        expect(realtime.opens, 1);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets(
     'decoded live picture places room details below while preserving chat, SC and composer',
     (tester) async {
@@ -229,6 +307,15 @@ void main() {
       expect(tester.getRect(player), Rect.fromLTWH(0, 0, 640, header.top));
       expect(tester.getTopLeft(find.text('聊天')).dx, greaterThanOrEqualTo(640));
       expect(chatPosition(tester), same(position));
+      layout.value = layout.value.copyWith(playbackSidebarWidth: 420);
+      await tester.pumpAndSettle();
+      final resizedHeader = tester.getRect(find.byType(LiveRoomHeader));
+      expect(resizedHeader.bottom, 674);
+      expect(resizedHeader.width, 600);
+      expect(
+        tester.getRect(player),
+        Rect.fromLTWH(0, 0, 600, resizedHeader.top),
+      );
       await tester.tap(find.byKey(const ValueKey('live-tab-1')));
       await tester.pumpAndSettle();
       layout.value = layout.value.copyWith(
@@ -237,7 +324,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester.getTopLeft(find.text('直播间标题')).dx,
-        greaterThanOrEqualTo(640),
+        greaterThanOrEqualTo(600),
       );
       expect(find.textContaining('共 2 条 SC'), findsOneWidget);
       expect(find.text('保留草稿'), findsOneWidget);
@@ -304,6 +391,22 @@ void main() {
     expect(tester.getTopLeft(chat).dx, tester.getTopRight(player).dx);
     expect(tester.state(player), same(playerState));
 
+    for (final width in [300.0, 420.0]) {
+      layout.value = layout.value.copyWith(playbackSidebarWidth: width);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(player).width, 800 - width);
+      expect(tester.getTopLeft(chat).dx, tester.getTopRight(player).dx);
+      expect(tester.getSize(chat).width, width);
+      expect(tester.state(player), same(playerState));
+      expect(chatPosition(tester), same(chatScrollPosition));
+    }
+
+    layout.value = layout.value.copyWith(playbackSideBySideWidth: 600);
+    await tester.binding.setSurfaceSize(const Size(600, 800));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(player).width, 220);
+    expect(tester.getSize(chat).width, 380);
+    await tester.binding.setSurfaceSize(const Size(800, 800));
     layout.value = const ResponsiveLayoutSettings.defaults();
     await tester.pumpAndSettle();
     expect(findPlaybackInfo('收起直播信息'), findsOneWidget);
@@ -364,6 +467,7 @@ void main() {
         expect(find.text(room.title, skipOffstage: false), findsNothing);
         await tester.tap(findMaterialTooltip('展开房间详情'));
         await tester.pump();
+        await tester.pump(const Duration(milliseconds: 110));
         expect(find.text(room.title), findsOneWidget);
         expect(find.text('刷新消息'), findsOneWidget);
         expect(tester.getSize(chat).height, lessThan(height));
@@ -395,6 +499,71 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  for (final disableAnimations in [false, true]) {
+    testWidgets(
+      'stacked room details transition (reduced motion: $disableAnimations)',
+      (tester) async {
+        await showPage(
+          tester,
+          width: 390,
+          disableAnimations: disableAnimations,
+        );
+        await tester.pumpAndSettle();
+        final header = find.byType(LiveRoomHeader);
+        final title = find.text(room.title);
+        final fade = find
+            .ancestor(of: title, matching: find.byType(FadeTransition))
+            .first;
+        final refresh = find.widgetWithText(TextButton, '刷新消息');
+        final collapsedHeight = tester.getSize(header).height;
+
+        await tester.tap(findMaterialTooltip('展开房间详情'));
+        await tester.pump();
+        if (!disableAnimations) {
+          await tester.pump(const Duration(milliseconds: 110));
+        }
+        final openingHeight = tester.getSize(header).height;
+        final openingOpacity = tester
+            .widget<FadeTransition>(fade)
+            .opacity
+            .value;
+        await tester.pumpAndSettle();
+        final expandedHeight = tester.getSize(header).height;
+        expect(expandedHeight, greaterThan(collapsedHeight));
+        expect(
+          openingHeight,
+          disableAnimations
+              ? expandedHeight
+              : inExclusiveRange(collapsedHeight, expandedHeight),
+        );
+        expect(openingOpacity, disableAnimations ? 1 : inExclusiveRange(0, 1));
+        expect(refresh.hitTestable(), findsOneWidget);
+
+        await tester.tap(findMaterialTooltip('收起房间详情'));
+        await tester.pump();
+        expect(refresh.hitTestable(), findsNothing);
+        if (!disableAnimations) {
+          await tester.pump(const Duration(milliseconds: 110));
+          expect(
+            tester.getSize(header).height,
+            inExclusiveRange(collapsedHeight, expandedHeight),
+          );
+          expect(
+            tester.widget<FadeTransition>(fade).opacity.value,
+            inExclusiveRange(0, 1),
+          );
+        } else {
+          expect(title, findsNothing);
+        }
+        await tester.pumpAndSettle();
+        expect(tester.getSize(header).height, collapsedHeight);
+        expect(title, findsNothing);
+        expect(find.byKey(const ValueKey('live-watched-count')), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 
   testWidgets(
     'expanded room details stay fully visible as a portrait window widens',

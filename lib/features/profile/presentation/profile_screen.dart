@@ -18,7 +18,6 @@ import '../../../shared/ui/app_dialog.dart';
 import '../../../shared/ui/playback_navigation.dart';
 import '../../../shared/ui/image_viewer.dart';
 import '../../live/domain/live_room.dart';
-import '../../dynamic/domain/dynamic_link.dart';
 import '../../../shared/ui/paged_scroll_viewport.dart';
 import '../../../shared/ui/favorite_content_toolbar.dart';
 import '../../../domain/favorite_content_filter.dart';
@@ -38,6 +37,11 @@ import '../application/profile_controller.dart';
 import '../application/profile_actions_controller.dart';
 import '../domain/profile_repository.dart';
 
+String _collectionOrderLabel(ProfileCollectionOrder order) => switch (order) {
+  ProfileCollectionOrder.original => '默认排序',
+  ProfileCollectionOrder.reversed => '倒序排序',
+};
+
 class ProfileScreen extends ConsumerStatefulWidget {
   const ProfileScreen({
     super.key,
@@ -47,9 +51,6 @@ class ProfileScreen extends ConsumerStatefulWidget {
     this.onOpenPlaylist,
     this.onOpenLiveRoom,
     this.onOpenSeason,
-    this.onOpenEpisode,
-    this.onOpenTopic,
-    this.onSearchQuery,
     this.onMessage,
     this.onLogin,
     this.isSelf = false,
@@ -61,9 +62,6 @@ class ProfileScreen extends ConsumerStatefulWidget {
   final void Function(VideoSummary, String queueId)? onOpenPlaylist;
   final void Function(RoomId)? onOpenLiveRoom;
   final ValueChanged<String>? onOpenSeason;
-  final ValueChanged<String>? onOpenEpisode;
-  final ValueChanged<String>? onOpenTopic;
-  final ValueChanged<String>? onSearchQuery;
   final ValueChanged<UserProfile>? onMessage;
   final VoidCallback? onLogin;
   final bool isSelf;
@@ -450,11 +448,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 onOpenVideo: widget.onOpenVideo,
                 onOpenUser: widget.onOpenUser,
                 onOpenPlaylist: widget.onOpenPlaylist,
-                onOpenLiveRoom: widget.onOpenLiveRoom,
                 onOpenSeason: widget.onOpenSeason,
-                onOpenEpisode: widget.onOpenEpisode,
-                onOpenTopic: widget.onOpenTopic,
-                onSearchQuery: widget.onSearchQuery,
               ),
             ),
           ),
@@ -474,11 +468,7 @@ class _ProfileSectionPage extends ConsumerStatefulWidget {
     this.onOpenVideo,
     this.onOpenUser,
     this.onOpenPlaylist,
-    this.onOpenLiveRoom,
     this.onOpenSeason,
-    this.onOpenEpisode,
-    this.onOpenTopic,
-    this.onSearchQuery,
   });
 
   final UserId id;
@@ -487,11 +477,7 @@ class _ProfileSectionPage extends ConsumerStatefulWidget {
   final ValueChanged<VideoSummary>? onOpenVideo;
   final ValueChanged<UserId>? onOpenUser;
   final void Function(VideoSummary, String queueId)? onOpenPlaylist;
-  final ValueChanged<RoomId>? onOpenLiveRoom;
   final ValueChanged<String>? onOpenSeason;
-  final ValueChanged<String>? onOpenEpisode;
-  final ValueChanged<String>? onOpenTopic;
-  final ValueChanged<String>? onSearchQuery;
 
   @override
   ConsumerState<_ProfileSectionPage> createState() =>
@@ -552,54 +538,7 @@ class _ProfileSectionPageState extends ConsumerState<_ProfileSectionPage> {
     widget.onOpenPlaylist?.call(queue.items[index].video, queue.id);
   }
 
-  Future<void> _openLink(Uri uri) async {
-    if (context.openArticleOrCourseLink(uri)) return;
-    final query = dynamicSearchQuery(uri);
-    if (query != null && widget.onSearchQuery != null) {
-      widget.onSearchQuery!(query);
-      return;
-    }
-    final topic = dynamicTopicId(uri);
-    if (topic != null && widget.onOpenTopic != null) {
-      widget.onOpenTopic!(topic);
-      return;
-    }
-    final video = dynamicVideo(uri);
-    if (video != null && widget.onOpenVideo != null) {
-      widget.onOpenVideo!(
-        VideoSummary(
-          id: video,
-          title: '',
-          coverUrl: '',
-          author: '',
-          duration: Duration.zero,
-        ),
-      );
-      return;
-    }
-    final pgc = dynamicPgcRoute(uri);
-    if (pgc != null) {
-      final episode = pgc.startsWith('/pgc/episode/');
-      final callback = episode ? widget.onOpenEpisode : widget.onOpenSeason;
-      if (callback != null) {
-        callback(pgc.split('/').last);
-        return;
-      }
-    }
-    final room = dynamicLiveRoom(uri);
-    if (room != null && widget.onOpenLiveRoom != null) {
-      widget.onOpenLiveRoom!(room);
-      return;
-    }
-    if (WorkspaceLinkScope.openingInBackground) return;
-    var opened = false;
-    try {
-      opened = await ref.read(webLinkOpenerProvider)(uri);
-    } on PlatformException {
-      opened = false;
-    }
-    if (mounted && !opened) showAppNotice(context, '无法打开链接，请稍后重试');
-  }
+  Future<void> _openLink(Uri uri) => context.openBilibiliLink(uri);
 
   Future<void> _playAll() async {
     final queue = await ref
@@ -631,6 +570,7 @@ class _ProfileSectionPageState extends ConsumerState<_ProfileSectionPage> {
       folderFilter,
       collection,
       collectionTitle,
+      collectionOrder,
       followingGroupId,
       followingQuery,
     ) = ref.watch(
@@ -651,6 +591,9 @@ class _ProfileSectionPageState extends ConsumerState<_ProfileSectionPage> {
           widget.section == ProfileSection.collections
               ? state.collectionTitle
               : null,
+          widget.section == ProfileSection.collections
+              ? state.collectionOrder
+              : ProfileCollectionOrder.original,
           widget.section == ProfileSection.following
               ? state.followingGroupId
               : null,
@@ -676,7 +619,7 @@ class _ProfileSectionPageState extends ConsumerState<_ProfileSectionPage> {
       followingQuery,
     );
     return PagedScrollViewport(
-      key: ValueKey((listKey, folderFilter)),
+      key: ValueKey((listKey, folderFilter, collectionOrder)),
       active: widget.active,
       canLoadMore:
           list.page > 0 &&
@@ -694,7 +637,8 @@ class _ProfileSectionPageState extends ConsumerState<_ProfileSectionPage> {
                 (current.folderId == folderId &&
                     current.folderFilter == folderFilter)) &&
             (widget.section != ProfileSection.collections ||
-                current.collection == collection) &&
+                (current.collection == collection &&
+                    current.collectionOrder == collectionOrder)) &&
             (widget.section != ProfileSection.following ||
                 (current.followingGroupId == followingGroupId &&
                     (
@@ -828,6 +772,29 @@ class _ProfileSectionPageState extends ConsumerState<_ProfileSectionPage> {
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                           ),
+                        ),
+                        PopupMenuButton<ProfileCollectionOrder>(
+                          key: const ValueKey('profile-collection-sort'),
+                          tooltip:
+                              '排序方式（${_collectionOrderLabel(collectionOrder)}）',
+                          icon: const Icon(Icons.sort),
+                          itemBuilder: (context) => [
+                            for (final order in ProfileCollectionOrder.values)
+                              CheckedPopupMenuItem(
+                                value: order,
+                                checked: order == collectionOrder,
+                                child: Text(_collectionOrderLabel(order)),
+                              ),
+                          ],
+                          onSelected: (order) {
+                            if (order == collectionOrder) return;
+                            if (scrollController.hasClients) {
+                              scrollController.jumpTo(
+                                scrollController.position.minScrollExtent,
+                              );
+                            }
+                            controller.sortCollection(order);
+                          },
                         ),
                       ],
                     ),

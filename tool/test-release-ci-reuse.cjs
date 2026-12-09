@@ -260,7 +260,7 @@ async function makeAssets(t, targets = allTargets) {
   for (const target of targets) {
     const prefix = `BiliSail-${version}-${target}`;
     const metadata = { version, target, sourceRevision: context.sha, sourceDirty: false,
-      flutterChannel: 'main', flutterRevision: expected.flutterRevision, pubspecLockSha256: expected.pubspecLockSha256s[0],
+      flutterChannel: 'stable', flutterRevision: expected.flutterRevision, pubspecLockSha256: expected.pubspecLockSha256s[0],
       signing: target === 'android-arm64' ? 'configured-keystore' : 'ad-hoc-not-notarized' };
     await writeChecksummed(directory, prefix + '.build-info.json', '\uFEFF' + JSON.stringify(metadata));
     for (const suffix of [...suffixes[allTargets.indexOf(target)], '.mux-source.zip']) {
@@ -412,6 +412,22 @@ test('draft job runs after a cache hit or successful fresh build and blocks fail
   }
 });
 
+test('only a successful branch draft can write back the source version', async () => {
+  const workflow = await readFile(path.join(__dirname, '../.github/workflows/release.yml'), 'utf8');
+  const job = workflow.split(/\r?\n  bump-version:\r?\n/)[1];
+  assert.match(job, /^    needs: draft\r?$/m);
+  const expression = /^    if: \$\{\{ (.+) \}\}\r?$/m.exec(job)[1];
+  const shouldBump = new Function('needs', 'github', 'cancelled', `return (${expression});`);
+  for (const result of ['success', 'failure', 'cancelled', 'skipped']) {
+    for (const ref_type of ['branch', 'tag']) {
+      for (const cancelled of [true, false]) {
+        const expected = result === 'success' && ref_type === 'branch' && !cancelled;
+        assert.equal(shouldBump({ draft: { result } }, { ref_type }, () => cancelled), expected);
+      }
+    }
+  }
+});
+
 test('rejects missing files, unexpected platforms and tampered archives before drafting', async (t) => {
   for (const kind of ['installer', 'checksum', 'sources', 'extra platform', 'tampered bytes', 'checksum filename']) {
     await t.test(kind, async (t) => {
@@ -434,7 +450,7 @@ test('rejects missing files, unexpected platforms and tampered archives before d
 test('rejects mismatched provenance even when the metadata checksum is valid', async (t) => {
   for (const change of [
     { version: '1.2.5+1' }, { target: 'ios-arm64' }, { sourceRevision: 'b'.repeat(40) },
-    { sourceDirty: true }, { flutterChannel: 'stable' }, { flutterRevision: 'a'.repeat(40) }, { pubspecLockSha256: 'd'.repeat(64) },
+    { sourceDirty: true }, { flutterChannel: 'main' }, { flutterRevision: 'a'.repeat(40) }, { pubspecLockSha256: 'd'.repeat(64) },
     { signing: 'temporary-debug-key' },
   ]) {
     await t.test(JSON.stringify(change), async (t) => {
