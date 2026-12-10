@@ -1387,7 +1387,7 @@ void main() {
       final serverTile = find.widgetWithText(ListTile, '服务器 URL');
       await tester.ensureVisible(serverTile);
       await tester.pumpAndSettle();
-      expect(find.text('使用默认服务器'), findsOneWidget);
+      expect(find.text('使用社区官方节点（自动切换镜像）'), findsOneWidget);
       await tester.tap(serverTile);
       await tester.pumpAndSettle();
 
@@ -1416,7 +1416,7 @@ void main() {
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pumpAndSettle();
       expect(repository.settings.sponsorBlockServerUrl, isEmpty);
-      expect(find.text('使用默认服务器'), findsOneWidget);
+      expect(find.text('使用社区官方节点（自动切换镜像）'), findsOneWidget);
 
       final slider = find.byWidgetPredicate(
         (widget) => widget is Slider && widget.max == 240,
