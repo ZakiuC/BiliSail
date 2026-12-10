@@ -702,3 +702,22 @@ Linux 按用户选择同样使用 Skia。[GTK Runner](../linux/runner/my_applica
 推荐项只填入真实覆盖的地区：`bili.lli.cx` 只验证了港澳与台湾，东南亚和大陆两栏保持原值。
 清单不进入 `preferences.v1`，快照版本与 schema 不变。实测分类与未验证边界见
 [推荐解析服务器实测](validation/pgc-resolver-presets-2026-11-27.md)。
+
+## D102：空降助手改用社区复活版的官方节点
+
+**决定（2026-12-10）** 原 `bsbsb.top` 域名已停止提供 API（返回 nginx 404），空降助手默认服务器改为
+[BilibiliSponsorBlock/plugin](https://github.com/BilibiliSponsorBlock/plugin)（BiliFlashDrop）公布的节点，
+来源为其官方节点清单 `https://nkbe.top/bilisponsorblock/servers.v4.json`。
+
+协议未变：仍为 `GET /api/skipSegments`，携带 `videoID`、`cid`、`categories` 与 `origin`、`x-ext-version`
+请求头，响应字段（`segment`、`UUID`、`category`、`actionType`、`videoDuration`、`cid`）保持一致。
+
+默认值改为有序节点列表（主节点 `bsb.prts.cc`、镜像 `bsb.mugendaimewtype.com` 与 `bsb.nkbe.top`）：
+首个可达节点返回即采用，404 视为「无片段」直接返回空，不会为同一视频反复请求镜像；
+全部节点失败时才抛出最后一次分类错误。用户在设置中填写自定义服务器时只请求该地址，不再回退默认节点。
+
+隐私边界不变：请求不带 Cookie、Authorization 或任何账号标识，仅暴露视频标识与客户端 IP。
+节点由第三方志愿者维护，可用性随其运营变化，设置页保留手动填写入口以便替换。
+
+实测（2026-12-10）：三个默认节点对 `BV1bY4y1v7Mb`（cid 564881041）均返回 14 条片段，
+首个片段为 sponsor 18.913–32.876 秒。

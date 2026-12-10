@@ -43,7 +43,7 @@ class SponsorBlockServerSetting extends StatelessWidget {
               decoration: const InputDecoration(
                 labelText: '服务器 URL',
                 hintText: 'https://example.com',
-                helperText: '填写服务器基地址，留空使用默认服务器',
+                helperText: '填写服务器基地址；留空使用社区官方节点（自动切换到可用镜像）',
                 helperMaxLines: 2,
                 errorMaxLines: 3,
               ),
@@ -75,7 +75,7 @@ class SponsorBlockServerSetting extends StatelessWidget {
     contentPadding: contentPadding,
     title: const Text('服务器 URL'),
     subtitle: Text(
-      serverUrl.isEmpty ? '使用默认服务器' : serverUrl,
+      serverUrl.isEmpty ? '使用社区官方节点（自动切换镜像）' : serverUrl,
       maxLines: 2,
       overflow: TextOverflow.ellipsis,
     ),

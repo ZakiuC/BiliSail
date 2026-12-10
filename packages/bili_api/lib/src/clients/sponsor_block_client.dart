@@ -1,12 +1,25 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import '../models.dart';
 import '../transport.dart';
 
 /// Read-only BilibiliSponsorBlock API, isolated from Bilibili credentials.
+///
+/// The community-maintained nodes come from the revival project's official
+/// list (`nkbe.top/bilisponsorblock/servers.v4.json`). Nodes rotate, so the
+/// default is an ordered set: the first reachable node answers, and an
+/// explicit user server always wins over the built-in list.
 final class SponsorBlockClient {
   SponsorBlockClient(this.transport);
   final ApiTransport transport;
+
+  /// Official nodes in preference order (primary, then public mirrors).
+  static final defaultServers = List<Uri>.unmodifiable([
+    Uri.parse('https://bsb.prts.cc'),
+    Uri.parse('https://bsb.mugendaimewtype.com'),
+    Uri.parse('https://bsb.nkbe.top'),
+  ]);
 
   Future<List<ApiSponsorSegment>> segments(
     String bvid,
@@ -19,17 +32,53 @@ final class SponsorBlockClient {
       throw const ApiFailure(ApiFailureCategory.cancelled, 'sponsor.segments');
     }
     if (categories.isEmpty) return const [];
-    final server = serverUrl ?? Uri.https('bsbsb.top');
+    final servers = serverUrl != null ? <Uri>[serverUrl] : defaultServers;
+    ApiFailure? lastFailure;
+    for (final server in servers) {
+      if (cancellation?.isCancelled ?? false) {
+        throw const ApiFailure(
+          ApiFailureCategory.cancelled,
+          'sponsor.segments',
+        );
+      }
+      try {
+        final request = _request(server, bvid, cid, categories);
+        final body = await _fetchBody(request, cancellation);
+        if (body == null) return const [];
+        return _parse(body, cid, categories);
+      } on ApiFailure catch (error) {
+        if (error.category == ApiFailureCategory.cancelled) rethrow;
+        lastFailure = error;
+      }
+    }
+    throw lastFailure ??
+        const ApiFailure(ApiFailureCategory.network, 'sponsor.segments');
+  }
+
+  static Uri _request(
+    Uri server,
+    String bvid,
+    String cid,
+    List<String> categories,
+  ) {
     final pathPrefix = server.path.replaceFirst(RegExp(r'/+$'), '');
+    return server.replace(
+      path: '$pathPrefix/api/skipSegments',
+      queryParameters: {
+        'videoID': bvid,
+        'cid': cid,
+        'categories': jsonEncode(categories.take(16).toList()),
+      },
+    );
+  }
+
+  /// Returns the decoded body, or null when the node has no data (404).
+  Future<Uint8List?> _fetchBody(
+    Uri request,
+    ApiCancellation? cancellation,
+  ) async {
     final response = await transport.get(
-      server.replace(
-        path: '$pathPrefix/api/skipSegments',
-        queryParameters: {
-          'videoID': bvid,
-          'cid': cid,
-          'categories': jsonEncode(categories.take(16).toList()),
-        },
-      ),
+      request,
       headers: const {'origin': 'bilisail', 'x-ext-version': '0.1.0'},
       timeout: const Duration(seconds: 8),
       cancellation: cancellation,
@@ -37,7 +86,7 @@ final class SponsorBlockClient {
     if (cancellation?.isCancelled ?? false) {
       throw const ApiFailure(ApiFailureCategory.cancelled, 'sponsor.segments');
     }
-    if (response.statusCode == 404) return const [];
+    if (response.statusCode == 404) return null;
     if (response.statusCode != 200) {
       throw ApiFailure(
         ApiFailureCategory.http,
@@ -48,8 +97,16 @@ final class SponsorBlockClient {
     if (response.body.length > 512 * 1024) {
       throw const ApiFailure(ApiFailureCategory.protocol, 'sponsor.segments');
     }
+    return response.body;
+  }
+
+  static List<ApiSponsorSegment> _parse(
+    Uint8List body,
+    String cid,
+    List<String> categories,
+  ) {
     try {
-      final decoded = jsonDecode(utf8.decode(response.body));
+      final decoded = jsonDecode(utf8.decode(body));
       if (decoded is! List || decoded.length > 512) {
         throw const FormatException('segment capacity');
       }

@@ -13,7 +13,7 @@ void main() {
         transport,
       ).segments('BV123', '42', categories: ['sponsor']);
       expect(result.single.start, const Duration(seconds: 10));
-      expect(transport.uri?.host, 'bsbsb.top');
+      expect(transport.uri?.host, 'bsb.prts.cc');
       expect(transport.uri?.path, '/api/skipSegments');
       expect(transport.uri?.queryParameters['categories'], '["sponsor"]');
       expect(transport.uri?.queryParameters['cid'], '42');
@@ -74,6 +74,67 @@ void main() {
       );
     },
   );
+  test('default nodes fall back to the next mirror on failure', () async {
+    final transport = _NodeTransport({
+      'bsb.prts.cc': () => throw const ApiFailure(
+        ApiFailureCategory.network,
+        'sponsor.segments',
+      ),
+      'bsb.mugendaimewtype.com': () => ApiHttpResponse(
+        200,
+        Uint8List.fromList(utf8.encode(jsonEncode([_row()]))),
+        const {},
+      ),
+    });
+    final segments = await SponsorBlockClient(
+      transport,
+    ).segments('BV123', '42', categories: ['sponsor']);
+    expect(segments, hasLength(1));
+    expect(transport.hosts, ['bsb.prts.cc', 'bsb.mugendaimewtype.com']);
+  });
+  test('every default node failing surfaces one classified failure', () async {
+    final transport = _NodeTransport({
+      for (final node in SponsorBlockClient.defaultServers)
+        node.host: () => throw const ApiFailure(
+          ApiFailureCategory.network,
+          'sponsor.segments',
+        ),
+    });
+    await expectLater(
+      SponsorBlockClient(
+        transport,
+      ).segments('BV123', '42', categories: ['sponsor']),
+      throwsA(
+        isA<ApiFailure>().having(
+          (error) => error.category,
+          'category',
+          ApiFailureCategory.network,
+        ),
+      ),
+    );
+    expect(
+      transport.hosts,
+      SponsorBlockClient.defaultServers.map((node) => node.host).toList(),
+    );
+  });
+  test('an explicit server is never replaced by the default nodes', () async {
+    final transport = _NodeTransport({
+      'resolver.example.com': () => throw const ApiFailure(
+        ApiFailureCategory.network,
+        'sponsor.segments',
+      ),
+    });
+    await expectLater(
+      SponsorBlockClient(transport).segments(
+        'BV123',
+        '42',
+        categories: ['sponsor'],
+        serverUrl: Uri.parse('https://resolver.example.com'),
+      ),
+      throwsA(isA<ApiFailure>()),
+    );
+    expect(transport.hosts, ['resolver.example.com']);
+  });
   test(
     'cancellation and bounded malformed payload remain classified failures',
     () async {
@@ -114,6 +175,27 @@ Map<String, Object?> _row() => {
   'actionType': 'skip',
   'videoDuration': 120,
 };
+
+final class _NodeTransport implements ApiTransport {
+  _NodeTransport(this.replies);
+  final Map<String, ApiHttpResponse Function()> replies;
+  final hosts = <String>[];
+
+  @override
+  Future<ApiHttpResponse> get(
+    Uri uri, {
+    required Map<String, String> headers,
+    required Duration timeout,
+    ApiCancellation? cancellation,
+  }) async {
+    hosts.add(uri.host);
+    final reply = replies[uri.host];
+    if (reply == null) {
+      throw StateError('unexpected host ${uri.host}');
+    }
+    return reply();
+  }
+}
 
 final class _Transport implements ApiTransport {
   _Transport(this.status, this.payload);

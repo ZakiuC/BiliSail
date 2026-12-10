@@ -3,6 +3,23 @@
 应用版本号只维护在根 `pubspec.yaml`（`x.y.z+N`），每个可构建的变更都会递增。
 更早版本见 [GitHub Releases](https://github.com/ZakiuC/BiliSail/releases)。
 
+## 1.7.1+1
+
+### 空降助手
+
+- 原 `bsbsb.top` 数据接口已停止服务（返回 404），默认服务器切换到社区复活版
+  [BilibiliSponsorBlock/plugin](https://github.com/BilibiliSponsorBlock/plugin)（BiliFlashDrop）公布的节点：
+  主节点 `https://bsb.prts.cc`，镜像 `https://bsb.mugendaimewtype.com`、`https://bsb.nkbe.top`。
+- 默认改为有序节点列表：首个可用节点返回即采用；404 表示该视频没有片段，不再请求镜像；
+  全部失败才报错。设置中填写自定义服务器时只使用该地址。
+- 接口协议不变（`/api/skipSegments`、`videoID`/`cid`/`categories`、`origin`/`x-ext-version`），
+  响应解析与分类过滤逻辑保持不变。
+- 设置页文案改为「使用社区官方节点（自动切换镜像）」。
+
+### 未验证
+
+- 节点由第三方志愿者维护，长期可用性未做持续监测；仅验证了 2026-12-10 当天三个默认节点可用。
+
 ## 1.7.1+0
 
 ### 上游同步（CKopoer/BiliSail → 22f6296，146 个提交）
