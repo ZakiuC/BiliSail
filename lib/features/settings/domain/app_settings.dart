@@ -234,6 +234,7 @@ final class AppSettings {
     this.sponsorBlockMode = SponsorBlockMode.manual,
     this.sponsorBlockServerUrl = '',
     this.sponsorBlockBottomPadding = 120.0,
+    this.sponsorBlockTimelineMarkers = true,
     List<String> sponsorBlockCategories = supportedSponsorCategories,
   }) : playbackMode =
            playbackMode ??
@@ -355,6 +356,7 @@ final class AppSettings {
        sponsorBlockServerUrl = '',
        autoSkipPgcIntroOutro = false,
        sponsorBlockBottomPadding = 120.0,
+       sponsorBlockTimelineMarkers = true,
        _danmakuBlockedWords = const [],
        _sponsorBlockCategories = supportedSponsorCategories;
 
@@ -508,6 +510,9 @@ final class AppSettings {
   final String sponsorBlockServerUrl;
   final bool autoSkipPgcIntroOutro;
   final double sponsorBlockBottomPadding;
+
+  /// Paints community segments on the progress bar with per-category colours.
+  final bool sponsorBlockTimelineMarkers;
   final List<String> _sponsorBlockCategories;
   List<String> get sponsorBlockCategories => _sponsorBlockCategories;
 
@@ -619,6 +624,7 @@ final class AppSettings {
     String? sponsorBlockServerUrl,
     bool? autoSkipPgcIntroOutro,
     double? sponsorBlockBottomPadding,
+    bool? sponsorBlockTimelineMarkers,
     List<String>? sponsorBlockCategories,
   }) => AppSettings(
     shortcuts: shortcuts ?? this.shortcuts,
@@ -765,6 +771,8 @@ final class AppSettings {
     autoSkipPgcIntroOutro: autoSkipPgcIntroOutro ?? this.autoSkipPgcIntroOutro,
     sponsorBlockBottomPadding:
         sponsorBlockBottomPadding ?? this.sponsorBlockBottomPadding,
+    sponsorBlockTimelineMarkers:
+        sponsorBlockTimelineMarkers ?? this.sponsorBlockTimelineMarkers,
     sponsorBlockCategories: List.unmodifiable(
       sponsorBlockCategories ?? this.sponsorBlockCategories,
     ),

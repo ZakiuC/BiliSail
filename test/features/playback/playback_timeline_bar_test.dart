@@ -16,6 +16,7 @@ import 'package:bilisail/features/playback/data/api_playback_repository.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
 import 'package:bilisail/domain/video.dart';
 import 'package:bilisail/features/playback/presentation/playback_timeline_bar.dart';
+import 'package:bilisail/features/playback/presentation/sponsor_markers.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
@@ -68,6 +69,34 @@ void main() {
       await expectHeight();
     });
   }
+
+  testWidgets('sponsor markers render without disturbing the slider', (
+    tester,
+  ) async {
+    final harness = _Harness();
+    harness.sponsorMarkers = const [
+      SponsorMarkerRange(start: 0.1, end: 0.2, color: Color(0xff00d400)),
+      SponsorMarkerRange(start: 0.5, end: 0.75, color: Color(0xff00ffff)),
+    ];
+    await tester.pumpWidget(harness.build());
+    await tester.pump();
+    expect(find.byKey(const ValueKey('playback-timeline-slider')), findsOne);
+    // Painting must not change the interactive layer.
+    await tester.drag(
+      find.byKey(const ValueKey('playback-timeline-slider')),
+      const Offset(80, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(harness.seeks, isNotEmpty);
+  });
+
+  testWidgets('no markers keeps the plain track', (tester) async {
+    final harness = _Harness();
+    await tester.pumpWidget(harness.build());
+    await tester.pump();
+    expect(harness.sponsorMarkers, isEmpty);
+    expect(find.byKey(const ValueKey('playback-timeline-slider')), findsOne);
+  });
 
   testWidgets('new seek and drag survive older seek completion', (
     tester,
@@ -726,6 +755,7 @@ class _Harness {
   List<VideoChapter> chapters = _chapters;
   bool rtl = false;
   bool keyByGeneration = true;
+  List<SponsorMarkerRange> sponsorMarkers = const [];
   Future<void> Function(Duration)? seek;
   final trend = ValueNotifier<HighEnergyTrend?>(null);
 
@@ -754,6 +784,7 @@ class _Harness {
                         duration: duration,
                         buffered: const Duration(seconds: 45),
                         chapters: chapters,
+                        sponsorMarkers: sponsorMarkers,
                         highEnergy: trend,
                         sourceGeneration: generation,
                         playerBoundsKey: player,

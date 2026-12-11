@@ -1384,6 +1384,17 @@ void main() {
         await tester.tap(find.text('空降设置'));
         await tester.pumpAndSettle();
       }
+      final markersToggle = find.widgetWithText(SwitchListTile, '进度条分类标记');
+      await tester.ensureVisible(markersToggle);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(markersToggle).value, isTrue);
+      await tester.tap(markersToggle);
+      await tester.pumpAndSettle();
+      expect(repository.settings.sponsorBlockTimelineMarkers, isFalse);
+      await tester.tap(markersToggle);
+      await tester.pumpAndSettle();
+      expect(repository.settings.sponsorBlockTimelineMarkers, isTrue);
+
       final serverTile = find.widgetWithText(ListTile, '服务器 URL');
       await tester.ensureVisible(serverTile);
       await tester.pumpAndSettle();

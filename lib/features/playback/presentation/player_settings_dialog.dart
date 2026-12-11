@@ -565,6 +565,11 @@ class _PlayerSettingsDialogState extends ConsumerState<_PlayerSettingsDialog> {
                             },
                           ),
                         ),
+                        _switch(
+                          '进度条分类标记',
+                          s.sponsorBlockTimelineMarkers,
+                          (c, v) => c.copyWith(sponsorBlockTimelineMarkers: v),
+                        ),
                         SponsorBlockServerSetting(
                           serverUrl: s.sponsorBlockServerUrl,
                           onChanged: (value) => _update(

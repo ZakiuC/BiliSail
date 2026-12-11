@@ -1040,6 +1040,29 @@ void main() {
       expect(reloaded.theme, AppThemePreference.dark);
     },
   );
+  test('sponsor timeline markers default on and survive reload', () async {
+    expect((await repository.load()).sponsorBlockTimelineMarkers, isTrue);
+    for (final invalid in ['null', '"true"', '1', '[]', '{}']) {
+      await database.writeSetting(
+        'preferences.v1',
+        '{"theme":"dark","sponsorBlockTimelineMarkers":$invalid}',
+      );
+      expect((await repository.load()).sponsorBlockTimelineMarkers, isTrue);
+    }
+    await repository.save(
+      (await repository.load()).copyWith(sponsorBlockTimelineMarkers: false),
+    );
+    expect(
+      (await SqliteSettingsRepository(
+        database,
+      ).load()).sponsorBlockTimelineMarkers,
+      isFalse,
+    );
+    final snapshot = jsonDecode(
+      (await database.readSetting('preferences.v1'))!,
+    ) as Map<String, Object?>;
+    expect(snapshot['sponsorBlockTimelineMarkers'], isFalse);
+  });
   test(
     'sponsor button distance migrates, normalizes and survives reload',
     () async {

@@ -392,6 +392,10 @@ class SqliteSettingsRepository implements SettingsRepository {
         'sponsorBlockBottomPadding',
         defaults.sponsorBlockBottomPadding,
       ),
+      sponsorBlockTimelineMarkers: boolean(
+        'sponsorBlockTimelineMarkers',
+        defaults.sponsorBlockTimelineMarkers,
+      ),
     ).normalized();
   });
 
@@ -535,6 +539,7 @@ class SqliteSettingsRepository implements SettingsRepository {
         'sponsorBlockServerUrl': value.sponsorBlockServerUrl,
         'autoSkipPgcIntroOutro': value.autoSkipPgcIntroOutro,
         'sponsorBlockBottomPadding': value.sponsorBlockBottomPadding,
+        'sponsorBlockTimelineMarkers': value.sponsorBlockTimelineMarkers,
         'sponsorBlockCategories': value.sponsorBlockCategories,
       }),
     );

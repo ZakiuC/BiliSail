@@ -390,6 +390,8 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((current) => current.copyWith(sponsorBlockServerUrl: value));
   Future<void> setAutoSkipPgcIntroOutro(bool value) =>
       update((current) => current.copyWith(autoSkipPgcIntroOutro: value));
+  Future<void> setSponsorBlockTimelineMarkers(bool value) =>
+      update((current) => current.copyWith(sponsorBlockTimelineMarkers: value));
   Future<void> setSponsorBlockBottomPadding(double value) =>
       update((current) => current.copyWith(sponsorBlockBottomPadding: value));
   Future<void> setSponsorBlockCategories(List<String> value) =>

@@ -9,6 +9,7 @@ import '../../../shared/ui/storyboard_thumbnail.dart';
 import '../domain/playback_timeline.dart';
 import '../domain/high_energy_trend.dart';
 import 'high_energy_curve.dart';
+import 'sponsor_markers.dart';
 
 export '../../../shared/ui/storyboard_thumbnail.dart';
 
@@ -59,6 +60,7 @@ class PlaybackTimelineBar extends StatefulWidget {
     required this.playerBoundsKey,
     required this.onSeek,
     required this.onPreviewRequest,
+    this.sponsorMarkers = const <SponsorMarkerRange>[],
     this.storyboard,
     this.storyboardLoading = false,
     this.storyboardMessage,
@@ -72,6 +74,10 @@ class PlaybackTimelineBar extends StatefulWidget {
   // Completes after the session has confirmed the backend position.
   final Future<void> Function(Duration) onSeek;
   final VoidCallback onPreviewRequest;
+
+  /// Coloured community markers; empty disables them without touching the
+  /// chapter, buffered and progress painting.
+  final List<SponsorMarkerRange> sponsorMarkers;
   final VideoStoryboard? storyboard;
   final bool storyboardLoading;
   final String? storyboardMessage;
@@ -328,6 +334,7 @@ class _PlaybackTimelineBarState extends State<PlaybackTimelineBar> {
                           total: widget.duration,
                           buffered: widget.buffered,
                           hovered: _preview,
+                          sponsorMarkers: widget.sponsorMarkers,
                         ),
                         thumbShape: const RoundSliderThumbShape(
                           enabledThumbRadius: 5,
@@ -594,10 +601,12 @@ class ChapterSliderTrackShape extends SliderTrackShape {
     required this.total,
     required this.buffered,
     this.hovered,
+    this.sponsorMarkers = const <SponsorMarkerRange>[],
   });
   final List<VideoChapter> chapters;
   final Duration total, buffered;
   final Duration? hovered;
+  final List<SponsorMarkerRange> sponsorMarkers;
 
   @override
   Rect getPreferredRect({
@@ -702,6 +711,31 @@ class ChapterSliderTrackShape extends SliderTrackShape {
         ),
         paint..color = sliderTheme.activeTrackColor ?? const Color(0xffdf6589),
       );
+      canvas.restore();
+    }
+    _paintSponsorMarkers(canvas, rect, rtl);
+  }
+
+  /// Draws community segment colours above the track and progress layers.
+  ///
+  /// The bands keep the full track height so they stay readable on the 3 px
+  /// track; the thumb still shows the playhead and unmarked ranges keep the
+  /// normal progress colours.
+  void _paintSponsorMarkers(Canvas canvas, Rect rect, bool rtl) {
+    if (sponsorMarkers.isEmpty) return;
+    final paint = Paint();
+    for (final marker in sponsorMarkers) {
+      final start = marker.start.clamp(0.0, 1.0);
+      final end = marker.end.clamp(0.0, 1.0);
+      if (end - start <= 0) continue;
+      final left = rect.left + rect.width * (rtl ? 1 - end : start);
+      final right = rect.left + rect.width * (rtl ? 1 - start : end);
+      final band = Rect.fromLTRB(left, rect.top, right, rect.bottom);
+      canvas.save();
+      canvas.clipRRect(
+        RRect.fromRectAndRadius(band, const Radius.circular(1.5)),
+      );
+      canvas.drawRect(band, paint..color = marker.color);
       canvas.restore();
     }
   }

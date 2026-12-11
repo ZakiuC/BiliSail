@@ -1166,6 +1166,12 @@ final class _SettingsCategoryPageState
                             SponsorBlockMode.manual: '手动提示',
                             SponsorBlockMode.automatic: '自动跳过',
                           }, controller.setSponsorBlockMode),
+                          _toggle(
+                            '进度条分类标记',
+                            s.sponsorBlockTimelineMarkers,
+                            controller.setSponsorBlockTimelineMarkers,
+                            '按类别用不同颜色在进度条上标出跳过片段，与社区插件配色一致；关闭后只保留跳过按钮。',
+                          ),
                           SponsorBlockServerSetting(
                             serverUrl: s.sponsorBlockServerUrl,
                             contentPadding: EdgeInsets.zero,
