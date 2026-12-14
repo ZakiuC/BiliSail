@@ -552,6 +552,7 @@ class AppDependencies {
             accountScope: () => session.accountScope,
           ),
           sessionEpoch: () => requests.sessionEpoch,
+          frameReportRecorder: playbackLog?.recordFrameWindow,
           metadataRepository: repository,
           contentRepository: repository.content,
           isRoomLive: networkContent.isRoomLive,

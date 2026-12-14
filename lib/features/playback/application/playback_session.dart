@@ -11,7 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../domain/app_failure.dart';
 import '../../../core/logging/playback_diagnostic_log.dart'
-    show LiveRecoveryOutcome, OpenedPlaybackRoute;
+    show LiveRecoveryOutcome, OpenedPlaybackRoute, PlaybackDiagnosticLog;
 import '../../../core/platform/playback_audio_focus.dart';
 import '../../../domain/request_cancellation.dart';
 import '../../../domain/video.dart';
@@ -33,6 +33,7 @@ import 'playback_volume_memory.dart';
 import 'playback_listening_mode.dart';
 import 'playback_startup_diagnostics.dart';
 import 'playback_source_selection.dart';
+import 'playback_jank_monitor.dart';
 import 'vod_route_health.dart';
 import '../../settings/domain/app_settings.dart';
 
@@ -42,6 +43,13 @@ enum SponsorLoadState { idle, disabled, loading, loaded, failed }
 
 final playbackSessionProvider = Provider<PlaybackSession>(
   (ref) => throw UnimplementedError('PlaybackSession'),
+  dependencies: const [],
+);
+
+/// Playback diagnostics sink. The composition root supplies the writer; tests
+/// and headless bindings leave it null so nothing is recorded.
+final playbackDiagnosticLogProvider = Provider<PlaybackDiagnosticLog?>(
+  (ref) => null,
   dependencies: const [],
 );
 
@@ -76,6 +84,7 @@ class PlaybackSession extends ChangeNotifier {
     PlaybackVolumeMemory? volumeMemory,
     PlaybackListeningMode? listeningMode,
     PlaybackStartupDiagnostics? startupDiagnostics,
+    this.frameReportRecorder,
   }) : _engine = engine,
        sessionEpoch = sessionEpoch ?? _zeroEpoch,
        startupDiagnostics = startupDiagnostics ?? PlaybackStartupDiagnostics(),
@@ -117,6 +126,10 @@ class PlaybackSession extends ChangeNotifier {
     danmaku = DanmakuController(
       monotonicNow: danmakuNow ?? () => _clock.elapsed,
     );
+    final recorder = frameReportRecorder;
+    if (recorder != null) {
+      _jankMonitor = PlaybackJankMonitor(session: this, record: recorder);
+    }
     _listenToEngine(engine);
   }
 
@@ -298,6 +311,12 @@ class PlaybackSession extends ChangeNotifier {
   final Future<int> Function()? defaultLiveQuality;
   final PlaybackProgressStore progress;
   final PlaybackStartupDiagnostics startupDiagnostics;
+
+  /// Optional sink for one diagnostic line per sampling window. Null keeps the
+  /// monitor unstarted, so tests and headless bindings pay nothing.
+  final void Function(Map<String, Object?> report)? frameReportRecorder;
+  PlaybackJankMonitor? _jankMonitor;
+  bool _jankSampling = false;
   final PlaybackHistoryRepository? historyRepository;
   late final PlaybackHistoryReporter? _historyReporter;
   late final Duration Function() _historyNow;
@@ -1151,6 +1170,27 @@ class PlaybackSession extends ChangeNotifier {
     _syncDanmaku(snapshot);
     _commentWindowEnd = null;
     _ensureComments(snapshot.position);
+  }
+
+  /// Runs the frame sampler only while this session actually presents video.
+  /// Position updates arrive many times a second, so repeated start/stop calls
+  /// are filtered here rather than allocating a future per tick.
+  void _syncJankMonitor(PlaybackSnapshot snapshot) {
+    final monitor = _jankMonitor;
+    if (monitor == null) return;
+    final sampling =
+        _ownerVisible &&
+        !_audioOnly &&
+        !_disposed &&
+        media != null &&
+        snapshot.phase == PlaybackPhase.playing;
+    if (sampling == _jankSampling) return;
+    _jankSampling = sampling;
+    if (sampling) {
+      monitor.start();
+    } else {
+      unawaited(monitor.stop());
+    }
   }
 
   void _syncDanmaku(PlaybackSnapshot snapshot) {
@@ -2116,6 +2156,7 @@ class PlaybackSession extends ChangeNotifier {
         snapshots.value.phase != PlaybackPhase.ended;
     snapshots.value = value;
     if (!_resolving && media != null) _observeMobilePlayback(value);
+    _syncJankMonitor(value);
     if (_featuredWaitingForBuffer && _canStartFeaturedPreparation(value)) {
       _prepareFeaturedNeighbor();
     }
@@ -2771,10 +2812,14 @@ class PlaybackSession extends ChangeNotifier {
         : partDuration > Duration.zero
         ? partDuration
         : snapshotDuration;
-    for (final entry in _segmentRequests.entries.toList()) {
-      if ((entry.key - current).abs() > 1) {
-        entry.value.cancel();
-        _segmentRequests.remove(entry.key);
+    if (_segmentRequests.length > 1) {
+      // Copy only when a stale segment can actually be released; this runs on
+      // every position update.
+      for (final entry in _segmentRequests.entries.toList(growable: false)) {
+        if ((entry.key - current).abs() > 1) {
+          entry.value.cancel();
+          _segmentRequests.remove(entry.key);
+        }
       }
     }
     _segments.removeWhere((segment, _) => (segment - current).abs() > 1);
@@ -4030,6 +4075,7 @@ class PlaybackSession extends ChangeNotifier {
     if (_disposed || _closing) return;
     _closing = true;
     _listeningMode.removeListener(_applyListeningMode);
+    unawaited(_jankMonitor?.stop());
     Object? firstError;
     StackTrace? firstStack;
     Future<void> attempt(Future<void> Function() action) async {

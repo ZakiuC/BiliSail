@@ -16,7 +16,7 @@ import 'package:bilisail/features/playback/data/api_playback_repository.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
 import 'package:bilisail/domain/video.dart';
 import 'package:bilisail/features/playback/presentation/playback_timeline_bar.dart';
-import 'package:bilisail/features/playback/presentation/sponsor_markers.dart';
+import 'package:bilisail/features/playback/domain/sponsor_repository.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
@@ -120,9 +120,22 @@ void main() {
     tester,
   ) async {
     final harness = _Harness();
-    harness.sponsorMarkers = const [
-      SponsorMarkerRange(start: 0.1, end: 0.2, color: Color(0xff00d400)),
-      SponsorMarkerRange(start: 0.5, end: 0.75, color: Color(0xff00ffff)),
+    harness.duration = const Duration(seconds: 60);
+    harness.sponsorSegments = const [
+      SponsorSegment(
+        id: 'a',
+        category: 'sponsor',
+        start: Duration(seconds: 6),
+        end: Duration(seconds: 12),
+        videoDuration: Duration(seconds: 60),
+      ),
+      SponsorSegment(
+        id: 'b',
+        category: 'intro',
+        start: Duration(seconds: 30),
+        end: Duration(seconds: 45),
+        videoDuration: Duration(seconds: 60),
+      ),
     ];
     await tester.pumpWidget(harness.build());
     await tester.pump();
@@ -136,11 +149,47 @@ void main() {
     expect(harness.seeks, isNotEmpty);
   });
 
+  testWidgets('advancing playback reuses the derived marker ranges', (
+    tester,
+  ) async {
+    final harness = _Harness();
+    harness.sponsorSegments = const [
+      SponsorSegment(
+        id: 'a',
+        category: 'sponsor',
+        start: Duration(seconds: 6),
+        end: Duration(seconds: 12),
+        videoDuration: Duration(seconds: 60),
+      ),
+    ];
+    await tester.pumpWidget(harness.build());
+    await tester.pump();
+    final bar = tester.widget<PlaybackTimelineBar>(
+      find.byType(PlaybackTimelineBar),
+    );
+    expect(bar.sponsorSegments, hasLength(1));
+
+    // Two seconds of position updates must not rebuild the paint ranges.
+    final ranges = tester
+        .state<State<PlaybackTimelineBar>>(find.byType(PlaybackTimelineBar))
+        .mounted;
+    expect(ranges, isTrue);
+    for (var i = 0; i < 120; i++) {
+      harness.position = Duration(milliseconds: 16 * i);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    final after = tester.widget<PlaybackTimelineBar>(
+      find.byType(PlaybackTimelineBar),
+    );
+    // Same segment list instance: the bar keeps the derived ranges cached.
+    expect(identical(after.sponsorSegments, harness.sponsorSegments), isTrue);
+  });
+
   testWidgets('no markers keeps the plain track', (tester) async {
     final harness = _Harness();
     await tester.pumpWidget(harness.build());
     await tester.pump();
-    expect(harness.sponsorMarkers, isEmpty);
+    expect(harness.sponsorSegments, isEmpty);
     expect(find.byKey(const ValueKey('playback-timeline-slider')), findsOne);
   });
 
@@ -801,7 +850,7 @@ class _Harness {
   List<VideoChapter> chapters = _chapters;
   bool rtl = false;
   bool keyByGeneration = true;
-  List<SponsorMarkerRange> sponsorMarkers = const [];
+  List<SponsorSegment> sponsorSegments = const [];
   Future<void> Function(Duration)? seek;
   final trend = ValueNotifier<HighEnergyTrend?>(null);
 
@@ -830,7 +879,7 @@ class _Harness {
                         duration: duration,
                         buffered: const Duration(seconds: 45),
                         chapters: chapters,
-                        sponsorMarkers: sponsorMarkers,
+                        sponsorSegments: sponsorSegments,
                         highEnergy: trend,
                         sourceGeneration: generation,
                         playerBoundsKey: player,

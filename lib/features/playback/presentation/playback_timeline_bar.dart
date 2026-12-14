@@ -7,6 +7,7 @@ import '../../../core/presentation/history_back_region.dart';
 import '../../../shared/ui/storyboard_thumbnail.dart';
 
 import '../domain/playback_timeline.dart';
+import '../domain/sponsor_repository.dart';
 import '../domain/high_energy_trend.dart';
 import 'high_energy_curve.dart';
 import 'sponsor_markers.dart';
@@ -60,7 +61,7 @@ class PlaybackTimelineBar extends StatefulWidget {
     required this.playerBoundsKey,
     required this.onSeek,
     required this.onPreviewRequest,
-    this.sponsorMarkers = const <SponsorMarkerRange>[],
+    this.sponsorSegments = const <SponsorSegment>[],
     this.storyboard,
     this.storyboardLoading = false,
     this.storyboardMessage,
@@ -75,9 +76,12 @@ class PlaybackTimelineBar extends StatefulWidget {
   final Future<void> Function(Duration) onSeek;
   final VoidCallback onPreviewRequest;
 
-  /// Coloured community markers; empty disables them without touching the
-  /// chapter, buffered and progress painting.
-  final List<SponsorMarkerRange> sponsorMarkers;
+  /// Community segments to paint; empty disables the markers without touching
+  /// the chapter, buffered and progress painting.
+  ///
+  /// The bar derives paint ranges from these and keeps them until the segments
+  /// or the duration change, so advancing playback does not rebuild them.
+  final List<SponsorSegment> sponsorSegments;
   final VideoStoryboard? storyboard;
   final bool storyboardLoading;
   final String? storyboardMessage;
@@ -104,6 +108,7 @@ class _PlaybackTimelineBarState extends State<PlaybackTimelineBar> {
   late List<VideoChapter> _chapters;
   late List<double> _boundaries;
   late Widget _chapterRow;
+  late List<SponsorMarkerRange> _sponsorMarkers;
 
   void _updateChapters() {
     _chapters = normalizeChapters(widget.chapters, widget.duration);
@@ -111,10 +116,18 @@ class _PlaybackTimelineBarState extends State<PlaybackTimelineBar> {
     _chapterRow = LayoutBuilder(builder: _buildChapterRow);
   }
 
+  void _updateSponsorMarkers() {
+    _sponsorMarkers = sponsorMarkerRanges(
+      widget.sponsorSegments,
+      widget.duration,
+    );
+  }
+
   @override
   void initState() {
     super.initState();
     _updateChapters();
+    _updateSponsorMarkers();
     PaintingBinding.instance.systemFonts.addListener(_fontsChanged);
   }
 
@@ -140,6 +153,10 @@ class _PlaybackTimelineBarState extends State<PlaybackTimelineBar> {
       _updateChapters();
     } else if (oldWidget.duration != widget.duration) {
       _updateChapters();
+    }
+    if (!identical(oldWidget.sponsorSegments, widget.sponsorSegments) ||
+        oldWidget.duration != widget.duration) {
+      _updateSponsorMarkers();
     }
     if (oldWidget.sourceGeneration != widget.sourceGeneration ||
         widget.duration <= Duration.zero) {
@@ -288,7 +305,7 @@ class _PlaybackTimelineBarState extends State<PlaybackTimelineBar> {
                           total: widget.duration,
                           buffered: widget.buffered,
                           hovered: _preview,
-                          sponsorMarkers: widget.sponsorMarkers,
+                          sponsorMarkers: _sponsorMarkers,
                         ),
                         thumbShape: const RoundSliderThumbShape(
                           enabledThumbRadius: 5,

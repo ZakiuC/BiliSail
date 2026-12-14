@@ -70,7 +70,6 @@ import 'playback_snapshot_builder.dart';
 import 'live_stream_menu.dart';
 import 'live_stream_picker.dart';
 import 'mini_player.dart';
-import 'sponsor_markers.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../../../shared/ui/bili_icons.dart';
 import '../../../shared/ui/shortcut_hint.dart';
@@ -3198,15 +3197,11 @@ class _PlayerViewState extends State<_PlayerView> with WidgetsBindingObserver {
                                                                 .buffered,
                                                             chapters: session
                                                                 .chapters,
-                                                            sponsorMarkers:
+                                                            sponsorSegments:
                                                                 settings
                                                                     .sponsorBlockTimelineMarkers
-                                                                ? sponsorMarkerRanges(
-                                                                    session
-                                                                        .sponsorSegments,
-                                                                    snapshot
-                                                                        .duration,
-                                                                  )
+                                                                ? session
+                                                                      .sponsorSegments
                                                                 : const [],
                                                             highEnergy: session
                                                                 .highEnergy,

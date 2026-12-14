@@ -82,6 +82,14 @@ final class PlaybackDiagnosticLog {
         'audioHostId': ?route.audioHost,
         'recovery': route.recovery,
       });
+
+  /// Frame and native drop counters for one sampling window. Values are
+  /// aggregates only; the writer drops them when the file budget is exhausted.
+  void recordFrameWindow(Map<String, Object?> report) => _writer.record({
+    'time': DateTime.now().toUtc().toIso8601String(),
+    ...report,
+  });
+
   Future<void> flush() => _writer.flush();
   Future<void> close() => _writer.close();
 }
