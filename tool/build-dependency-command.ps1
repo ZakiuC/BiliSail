@@ -21,6 +21,19 @@ function Invoke-BuildDependencyCommand {
     $integrityOrBuildError = $log -match '(?im)(?:SHA-?256|checksum|hash)[^\r\n]*(?:mismatch|failed|does not match)|^\s*(?:error:|[^\r\n]+:\d+(?::\d+)?: (?:fatal )?error:)|error [A-Z]+\d+|Error \(Xcode\)|framework [^\r\n]*not found|linker command failed'
     $downloadError = $log -match '(?im)HTTP response code said error|(?:HTTP (?:response|error)[^\r\n]*|Server returned HTTP response code: )50[0234]|Received status code (?:429|50[0234]) from server\b|curl: \((?:5|6|7|18|22|28|35|52|56)\)|(?:Failed to download|native download failed)|Connection (?:reset|timed out)|Could not resolve host'
     if ($attempt -eq $MaxAttempts -or $integrityOrBuildError -or !$downloadError) {
+      # Surface the reason inline: the stage output above it is easy to lose in a
+      # long log, and Gradle/native failures name the failing task exactly once.
+      $reason = @(
+        $tail | Where-Object {
+          $_ -match '^\s*\* What went wrong:|Execution failed for task|FAILURE:|^\s*> |error:|Error:|Error \(|ERROR:|fatal:|Exception|Cannot |Unsupported|not found'
+        } | Select-Object -Last 12
+      )
+      if ($reason.Count -gt 0) {
+        Write-Host "--- $Executable failure detail ---"
+        $reason | ForEach-Object { Write-Host $_ }
+        Write-Host '--- end failure detail ---'
+        throw "$Executable failed: $exitCode (attempt $attempt/$MaxAttempts): $($reason[-1].Trim())"
+      }
       throw "$Executable failed: $exitCode (attempt $attempt/$MaxAttempts)"
     }
     Write-Warning "Dependency download failed; retrying $Executable ($($attempt + 1)/$MaxAttempts)."
