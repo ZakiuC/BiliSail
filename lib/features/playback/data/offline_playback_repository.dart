@@ -8,6 +8,7 @@ import '../../../domain/app_failure.dart';
 import '../../../domain/request_cancellation.dart';
 import '../../../domain/video.dart';
 import '../../downloads/domain/download_repository.dart';
+import '../domain/comment_window.dart';
 import '../domain/content_playback.dart';
 import '../domain/playback_repository.dart';
 import '../domain/high_energy_trend.dart';
@@ -16,6 +17,7 @@ import '../domain/high_energy_trend.dart';
 final class OfflinePlaybackRepository
     implements
         PlaybackRepository,
+        IndexedCommentRepository,
         PlaybackMetadataRepository,
         HighEnergyRepository,
         VoicePlaybackRepository {
@@ -198,6 +200,25 @@ final class OfflinePlaybackRepository
   }
 
   @override
+  Future<CommentSegment> commentSegment(
+    String cid,
+    int segment, {
+    required RequestCancellation cancellation,
+  }) async {
+    if (_offline == null) {
+      return CommentSegment.load(
+        network,
+        cid,
+        segment,
+        cancellation: cancellation,
+      );
+    }
+    return CommentSegment(
+      await comments(cid, segment, cancellation: cancellation),
+    );
+  }
+
+  @override
   Future<List<TimedComment>> comments(
     String cid,
     int segment, {
@@ -213,7 +234,6 @@ final class OfflinePlaybackRepository
     final end = start + const Duration(seconds: 360);
     return extras.comments
         .where((comment) => comment.position >= start && comment.position < end)
-        .take(6000)
         .toList(growable: false);
   }
 

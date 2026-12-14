@@ -117,6 +117,8 @@ final class HomeClient {
     String favoriteKeyword = '',
     ApiFavoriteOrder favoriteOrder = ApiFavoriteOrder.recentlySaved,
     bool searchAllFavoriteFolders = false,
+    Map<String, String> pgcFilters = const {},
+    int? followStatus,
     ApiRequestContext? context,
   }) async {
     if (page < 1) throw ArgumentError.value(page, 'page');
@@ -175,10 +177,8 @@ final class HomeClient {
         _validateId(id);
         final data = await get('/x/space/fav/season/list', {
           'season_id': id,
-          'mid': ?mid,
           'pn': '$page',
           'ps': '20',
-          'platform': 'web',
         });
         return _favoritePage(data, page);
       }
@@ -190,36 +190,62 @@ final class HomeClient {
       }
       _validateId(mid);
       if (section == '我的追番' || section == '我的追剧') {
-        return _follow(mid, section == '我的追剧', page, context);
+        return _follow(mid, section == '我的追剧', page, followStatus, context);
       }
+
+      Future<String> resolveDefaultId() async {
+        // The compact directory exposes flags even when the default folder
+        // has been renamed or sorted off the first page of the full list.
+        final directory = await get('/x/v3/fav/folder/created/list-all', {
+          'up_mid': mid,
+        });
+        final rows = _list(
+          directory['list'],
+          nullable: directory['count'] == 0,
+        );
+        if (rows.length > 1000) {
+          throw const ApiFailure(ApiFailureCategory.protocol, 'home_favorites');
+        }
+        final marker = _defaultMarker(rows.map(_map), mid);
+        if (marker.id case final id?) return id;
+        // Compatibility with older directory responses. A rejected request
+        // is terminal and never causes a switch to another endpoint.
+        final gallery = await get('/x/v3/fav/folder/space/v2', {'up_mid': mid});
+        final folder = _map(gallery['default_folder']);
+        final detail =
+            _optionalMap(folder['folder_detail']) ?? _map(folder['info']);
+        return _favoriteId(detail['id']);
+      }
+
       final subscribed = section == '我的收藏与订阅';
-      String? defaultId;
-      if (!subscribed) {
-        // The server identifies the default folder; titles/order can change.
-        defaultId = cursor;
-        if (defaultId == null) {
-          final gallery = await get('/x/v3/fav/folder/space/v2', {
-            'up_mid': mid,
-          });
-          final folder = _map(gallery['default_folder']);
-          defaultId = _favoriteId(
-            (_optionalMap(folder['folder_detail']) ??
-                _map(folder['info']))['id'],
-          );
-        }
-        _validateId(defaultId);
-        if (section == '默认收藏夹') {
-          return loadFolder(defaultId, nextCursor: defaultId);
-        }
+      String? defaultId = subscribed ? null : cursor;
+      if (defaultId != null) _validateId(defaultId);
+      if (section == '默认收藏夹') {
+        defaultId ??= await resolveDefaultId();
+        return loadFolder(defaultId, nextCursor: defaultId);
       }
       final data = await get(
         subscribed
             ? '/x/v3/fav/folder/collected/list'
             : '/x/v3/fav/folder/created/list',
-        {'up_mid': mid, 'pn': '$page', 'ps': '20', 'platform': 'web'},
+        {
+          'up_mid': mid,
+          'pn': '$page',
+          'ps': '20',
+          if (subscribed) 'platform': 'web',
+        },
       );
-      final items = _list(data['list'], nullable: data['count'] == 0)
-          .where((item) => _id(_map(item)['id']) != defaultId)
+      final folders = _list(
+        data['list'],
+        nullable: data['count'] == 0,
+      ).map(_map);
+      if (!subscribed) {
+        final marker = _defaultMarker(folders, mid, knownId: defaultId);
+        defaultId = marker.id;
+        if (marker.incomplete) defaultId ??= await resolveDefaultId();
+      }
+      final items = folders
+          .where((item) => _id(item['id']) != defaultId)
           .map(_favoriteFolder);
       return ApiPage(
         List.unmodifiable(items),
@@ -433,17 +459,6 @@ final class HomeClient {
         hasMore: page * _liveAreaPageSize < count,
       );
     }
-    final type = channel == 'bangumi'
-        ? 1
-        : channel == 'guochuang'
-        ? 4
-        : switch (section) {
-            '电影' => 2,
-            '电视剧' => 5,
-            '纪录片' => 3,
-            '综艺' => 7,
-            _ => 5,
-          };
     if (section == '我的追番' || section == '我的追剧') {
       if (mid == null) {
         throw const ApiFailure(
@@ -451,43 +466,27 @@ final class HomeClient {
           'home_follow',
         );
       }
-      return _follow(mid, section == '我的追剧', page, context);
+      return _follow(mid, section == '我的追剧', page, followStatus, context);
     }
     if (section == '时间表') {
-      final data = await get('/pgc/web/timeline', {
-        'types': '$type',
-        'before': '6',
-        'after': '6',
-      });
-      final entries = <ApiHomeEntry>[];
-      for (final day in _list(data['list'])) {
-        final m = _map(day);
-        for (final raw in _list(m['episodes'])) {
-          final episode = _map(raw);
-          final season = _season(episode);
-          entries.add(
-            ApiHomeEntry(
-              id: '${season.id}:${episode['episode_id']}',
-              title: season.title,
-              kind: season.kind,
-              coverUrl: season.coverUrl,
-              subtitle:
-                  '${m['date'] ?? ''} ${episode['pub_time'] ?? ''} · ${episode['pub_index'] ?? ''}',
-              url: season.url,
-            ),
-          );
-        }
-      }
-      return ApiPage(List.unmodifiable(entries), hasMore: false);
+      final days = await pgcTimeline(channel: channel, context: context);
+      return ApiPage(
+        List.unmodifiable(days.expand((day) => day.episodes)),
+        hasMore: false,
+      );
     }
-    // The index endpoint exposes native PGC content, rather than UGC popular.
+    final order = pgcFilters['order'];
     final data = await get('/pgc/season/index/result', {
-      'season_type': '$type',
+      ..._pgcIndex(channel, section),
       'page': '$page',
       'pagesize': '20',
-      'type': '1',
-      'order': section == '推荐' ? '2' : '0',
-      'sort': '0',
+      'order': order != null && _orderCode.hasMatch(order)
+          ? order
+          : _defaultOrder(channel, section),
+      'sort': pgcFilters['sort'] == '1' ? '1' : '0',
+      for (final entry in pgcFilters.entries)
+        if (_pgcFilterFields.contains(entry.key) && entry.value.isNotEmpty)
+          entry.key: entry.value,
     });
     return ApiPage(
       List.unmodifiable(_list(data['list'], nullable: true).map(_season)),
@@ -495,17 +494,175 @@ final class HomeClient {
     );
   }
 
+  // The mixed cinema index has no season_type. Using type=0 on individual
+  // categories would also mix content, including anime and domestic seasons.
+  static Map<String, String> _pgcIndex(String channel, String section) {
+    if (channel == 'cinema' && section == '推荐') {
+      return const {'type': '0', 'index_type': '102'};
+    }
+    final type = switch ((channel, section)) {
+      ('bangumi', _) => '1',
+      ('guochuang', _) => '4',
+      ('cinema', '电影') => '2',
+      ('cinema', '电视剧') => '5',
+      ('cinema', '纪录片') => '3',
+      ('cinema', '综艺') => '7',
+      _ => throw ArgumentError('Invalid PGC category'),
+    };
+    return {'type': '1', 'season_type': type};
+  }
+
+  static String _defaultOrder(String channel, String section) =>
+      section == '推荐' || channel == 'cinema' ? '2' : '3';
+
+  static final _orderCode = RegExp(r'^[0-9]+$');
+  static const _pgcFilterFields = {
+    'season_version',
+    'spoken_language_type',
+    'area',
+    'is_finish',
+    'copyright',
+    'season_status',
+    'season_month',
+    'year',
+    'style_id',
+    'release_date',
+    'producer_id',
+  };
+
+  Future<List<ApiPgcFilterGroup>> pgcFilters({
+    required String channel,
+    required String section,
+    ApiRequestContext? context,
+  }) async {
+    const endpoint = 'home_pgc_filters';
+    final data = await api.requestJson(
+      Uri.https(
+        'api.bilibili.com',
+        '/pgc/season/index/condition',
+        _pgcIndex(channel, section),
+      ),
+      endpoint,
+      context: context,
+    );
+    final orders = <({String name, String value})>[];
+    final reversible = <String>{};
+    for (final raw in _list(data['order'])) {
+      final item = _map(raw);
+      final value = _display(item['field']);
+      final name = _text(item['name']);
+      if (name == null || !_orderCode.hasMatch(value)) continue;
+      if (orders.any((option) => option.value == value)) continue;
+      final option = (name: name, value: value);
+      if (section == '推荐' && value == _defaultOrder(channel, section)) {
+        orders.insert(0, option);
+      } else {
+        orders.add(option);
+      }
+      if (item['sort'] == '0,1') {
+        reversible.add(value);
+      }
+    }
+    if (orders.isEmpty) {
+      throw const ApiFailure(ApiFailureCategory.protocol, endpoint);
+    }
+    final groups = [
+      ApiPgcFilterGroup(
+        field: 'order',
+        name: '排序',
+        options: List.unmodifiable(orders),
+        reversibleOrders: Set.unmodifiable(reversible),
+      ),
+    ];
+    for (final raw in _list(data['filter'], nullable: true)) {
+      final filter = _map(raw);
+      final field = _text(filter['field']);
+      final name = _text(filter['name']);
+      if (field == null || name == null || !_pgcFilterFields.contains(field)) {
+        continue;
+      }
+      if (groups.any((group) => group.field == field)) continue;
+      final options = <({String name, String value})>[];
+      final seen = <String>{};
+      for (final raw in _list(filter['values'], nullable: true)) {
+        final item = _map(raw);
+        final label = _text(item['name']);
+        // Keywords include comma-separated IDs and half-open date ranges.
+        final value = _display(item['keyword']);
+        if (label == null || value.isEmpty || !seen.add(value)) continue;
+        options.add((name: label, value: value));
+      }
+      if (options.isEmpty) continue;
+      groups.add(
+        ApiPgcFilterGroup(
+          field: field,
+          name: name,
+          options: List.unmodifiable(options),
+        ),
+      );
+    }
+    return List.unmodifiable(groups);
+  }
+
+  Future<List<ApiPgcTimelineDay>> pgcTimeline({
+    required String channel,
+    ApiRequestContext? context,
+  }) async {
+    final type = switch (channel) {
+      'bangumi' => '1',
+      'guochuang' => '4',
+      _ => throw ArgumentError.value(channel, 'channel'),
+    };
+    final data = await api.requestJson(
+      Uri.https('api.bilibili.com', '/pgc/web/timeline', {
+        'types': type,
+        'before': '6',
+        'after': '6',
+      }),
+      'home_pgc_timeline',
+      context: context,
+    );
+    return List.unmodifiable(_list(data['list']).map(_timelineDay));
+  }
+
+  static ApiPgcTimelineDay _timelineDay(Object? raw) {
+    final day = _map(raw);
+    final date = _required(day['date']);
+    final weekday = _number(day['day_of_week']);
+    final episodes = <ApiHomeEntry>[];
+    final seen = <(String, String)>{};
+    for (final entry in _list(day['episodes'], nullable: true)) {
+      final episode = _season(entry, timelineDay: date);
+      // Future slots may have no episode ID yet, even for the same season.
+      final slot = episode.id.contains(':') ? '' : episode.subtitle;
+      if (seen.add((episode.id, slot))) episodes.add(episode);
+    }
+    return ApiPgcTimelineDay(
+      date: date,
+      isToday: _yes(day['is_today']),
+      dayOfWeek: weekday != null && weekday >= 1 && weekday <= 7
+          ? weekday
+          : null,
+      episodes: List.unmodifiable(episodes),
+    );
+  }
+
   Future<ApiPage<ApiHomeEntry>> _follow(
     String mid,
     bool cinema,
     int page,
+    int? status,
     ApiRequestContext? context,
   ) async {
     _validateId(mid);
+    if (status != null && (status < 1 || status > 3)) {
+      throw ArgumentError.value(status, 'followStatus');
+    }
     final data = await api.requestJson(
       Uri.https('api.bilibili.com', '/x/space/bangumi/follow/list', {
         'vmid': mid,
         'type': cinema ? '2' : '1',
+        if (status != null) 'follow_status': '$status',
         'pn': '$page',
         'ps': '20',
       }),
@@ -551,8 +708,29 @@ final class HomeClient {
     throw const ApiFailure(ApiFailureCategory.protocol, 'home_favorites');
   }
 
-  static ApiHomeEntry _favoriteFolder(Object? item) {
-    final m = _map(item);
+  static ({String? id, bool incomplete}) _defaultMarker(
+    Iterable<Map<String, Object?>> folders,
+    String owner, {
+    String? knownId,
+  }) {
+    var incomplete = false;
+    for (final folder in folders) {
+      final attr = _number(folder['attr']);
+      if (attr == null || attr < 0) {
+        incomplete = true;
+      } else if ((attr & 2) == 0) {
+        final id = _favoriteId(folder['id']);
+        if ((knownId != null && knownId != id) ||
+            (folder['mid'] != null && _favoriteId(folder['mid']) != owner)) {
+          throw const ApiFailure(ApiFailureCategory.protocol, 'home_favorites');
+        }
+        knownId = id;
+      }
+    }
+    return (id: knownId, incomplete: incomplete);
+  }
+
+  static ApiHomeEntry _favoriteFolder(Map<String, Object?> m) {
     final collection = _number(m['type']) == 21;
     final id = _favoriteId(m['id']);
     final attr = _number(m['attr']);
@@ -563,7 +741,9 @@ final class HomeClient {
       coverUrl: _uri(m['cover']),
       contentCount: _number(m['media_count']),
       viewCount: _number(m['view_count']),
-      isPrivate: attr == null ? null : (attr & 2) != 0,
+      isPrivate: attr == null || attr < 0
+          ? null
+          : isPrivateFavoriteFolder(attr),
       createdAt: _date(m['ctime']),
       authorName: _text(_optionalMap(m['upper'])?['name']) ?? '',
     );
@@ -627,6 +807,7 @@ final class HomeClient {
       bvid: bvid,
       aid: aid,
       previewCid: _positiveId(m['cid']),
+      isPgc: m['is_pgc'] == true || _text(m['pgc_label']) != null,
       partCount:
           _number(m['videos']) ??
           switch (m['pages']) {
@@ -636,20 +817,55 @@ final class HomeClient {
     );
   }
 
-  static ApiHomeEntry _season(Object? item) {
+  static ApiHomeEntry _season(Object? item, {String? timelineDay}) {
     final m = _map(item);
-    final id = _id(m['season_id']);
+    final id = _positiveId(m['season_id']);
+    if (id == null) {
+      throw const ApiFailure(ApiFailureCategory.protocol, 'home_pgc');
+    }
+    final delayed = _yes(m['delay']);
+    final episodeId = timelineDay == null || delayed
+        ? null
+        : _positiveId(m['episode_id']);
+    final time = _text(m['pub_time']);
+    final subtitle = timelineDay == null
+        ? _text(m['index_show']) ??
+              _text(_optionalMap(m['new_ep'])?['index_show']) ??
+              ''
+        : [
+            [timelineDay, ?time].join(' '),
+            if (delayed) ...[
+              ?_text(m['delay_index']) ?? _text(m['pub_index']),
+              '延播',
+              ?_text(m['delay_reason']),
+            ] else
+              ?_text(m['pub_index']),
+          ].join(' · ');
     return ApiHomeEntry(
-      id: id,
+      id: episodeId == null ? id : '$id:$episodeId',
       title: _required(m['title']),
       kind: ApiHomeEntryKind.season,
       coverUrl: _uri(m['cover']),
-      subtitle:
-          _text(m['index_show']) ??
-          _text(_optionalMap(m['new_ep'])?['index_show']) ??
-          '',
+      timelineDay: timelineDay,
+      publishText: time ?? '',
+      subtitle: subtitle,
+      progress: _text(m['progress']) ?? '',
+      badges: _seasonBadges(m),
       url: Uri.https('www.bilibili.com', '/bangumi/play/ss$id'),
     );
+  }
+
+  static List<String> _seasonBadges(Map<String, Object?> item) {
+    final labels = <String>{};
+    for (final badge in [
+      item['badge'],
+      item['badge_info'],
+      if (item['badges'] case final List<Object?> badges) ...badges,
+    ]) {
+      final label = _text(_optionalMap(badge)?['text'] ?? badge)?.trim();
+      if (label != null && label.isNotEmpty) labels.add(label);
+    }
+    return List.unmodifiable(labels);
   }
 
   static ApiHomeEntry _live(Object? item) {

@@ -1,3 +1,4 @@
+import '../../../core/presentation/television_scope.dart';
 import '../../../domain/user.dart';
 import '../../../domain/dynamic_post.dart';
 import '../../../shared/ui/responsive_card_grid.dart';
@@ -32,12 +33,12 @@ import '../../../shared/ui/video_card.dart';
 import '../../../shared/ui/video_card_interaction_scope.dart';
 import '../../video/domain/video_card_interactions.dart';
 import '../../video/domain/video_actions_repository.dart';
-import '../../video/domain/watch_later_queue.dart';
-import '../../video/application/watch_later_queue_registry.dart';
+import 'watch_later_toolbar.dart';
 import '../../../shared/ui/state_view.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../../../shared/ui/workspace_link.dart';
 import 'home_feed_cards.dart';
+import 'pgc_home_header.dart';
 import 'favorite_folder_edit_dialog.dart';
 import '../application/home_controller.dart';
 import '../application/dynamic_authors_controller.dart';
@@ -46,6 +47,7 @@ import '../application/favorite_playback_queue.dart';
 import '../application/watch_later_removal_controller.dart';
 import '../domain/home_channel.dart';
 import '../domain/home_repository.dart';
+import '../domain/pgc_filter.dart';
 
 final class HomeContent extends ConsumerStatefulWidget {
   const HomeContent({
@@ -55,12 +57,14 @@ final class HomeContent extends ConsumerStatefulWidget {
     required this.isSignedIn,
     this.active = true,
     this.onLogin,
+    this.onSectionSelected,
   });
   final HomeChannel channel;
   final String section;
   final bool isSignedIn;
   final bool active;
   final VoidCallback? onLogin;
+  final ValueChanged<String>? onSectionSelected;
   @override
   ConsumerState<HomeContent> createState() => _HomeContentState();
 }
@@ -69,11 +73,13 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
   HomeEntry? _folder;
   HomeEntry? _liveParent;
   bool _expandedAreas = false;
+  double _pgcFilterOffset = 0;
   final Set<HomeQuery> _visitedQueries = {};
   List<HomeEntry>? _bodyItems;
   HomeQuery? _bodyQuery;
   Set<(HomeEntryKind, String)>? _bodyUnsubscribing;
   Set<String>? _bodyWatchLaterPending;
+  bool _bodyClearing = false;
   bool? _bodyHasLogin;
   bool? _bodyCanUnsubscribe;
   bool? _bodyCanFavorite;
@@ -81,6 +87,7 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
   FavoriteQueueRequest? _favoriteRequest;
   UserId? _dynamicAuthor;
   String? _accountScope;
+  String _bodyDay = '';
 
   void _clearBodyCache() {
     _bodyItems = null;
@@ -100,6 +107,7 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
         oldWidget.section != widget.section ||
         oldWidget.isSignedIn != widget.isSignedIn) {
       _clearBodyCache();
+      _pgcFilterOffset = 0;
       _folder = null;
       _liveParent = null;
       _visitedQueries.clear();
@@ -108,16 +116,16 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
 
   @override
   Widget build(BuildContext context) {
+    final follows = widget.section == '我的追番' || widget.section == '我的追剧';
     final needsLogin =
         widget.channel.requiresAccount ||
-        widget.section == '我的追番' ||
+        follows ||
         widget.section == '我的关注' ||
         widget.section == '观看记录';
     if (needsLogin && !widget.isSignedIn) {
       return SingleChildScrollView(
         child: StateView.empty(
-          message:
-              '登录后可查看${widget.section == '我的追番' ? '我的追番' : widget.channel.label}',
+          message: '登录后可查看${follows ? widget.section : widget.channel.label}',
           icon: Icons.person_outline,
           actionLabel: '登录账号',
           onAction: widget.onLogin,
@@ -128,6 +136,7 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
     final scope = repository.accountScope;
     if (_accountScope != scope) {
       _accountScope = scope;
+      _pgcFilterOffset = 0;
       _dynamicAuthor = null;
       _folder = null;
       _visitedQueries.clear();
@@ -181,11 +190,22 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
       if (_dynamicAuthor == null) ref.watch(homeControllerProvider(visited));
     }
     final author = _dynamicAuthor;
+    final canFilterFollows =
+        follows && widget.channel.isPgc && repository is HomePgcRepository;
+    final followStatus = canFilterFollows
+        ? ref.watch(pgcFollowStatusProvider(query))
+        : PgcFollowStatus.all;
     final provider = author != null
         ? dynamicAuthorFeedProvider((query: query, authorId: author))
+        : followStatus != PgcFollowStatus.all
+        ? filteredFollowsProvider((query: query, status: followStatus))
         : homeControllerProvider(query);
     final feed = ref.watch(provider);
     final controller = ref.read(provider.notifier);
+    final pgcIndex = repository is HomePgcRepository && query.isPgcIndex;
+    final shelves = pgcIndex
+        ? query.pgcShelves(signedIn: widget.isSignedIn)
+        : const <HomeQuery>[];
     final favoriteFilter = controller.favoriteFilter;
     final folderTitle = favoriteFilter.searchesAllFolders
         ? '我的全部收藏'
@@ -207,10 +227,17 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
         repository is HomeFavoriteContentRepository &&
         favoriteRequest != null &&
         _folder?.kind != HomeEntryKind.collection;
-    Future<void> refresh() => Future.wait([
-      controller.refresh(),
-      if (isDynamic) ref.read(dynamicAuthorsProvider(scope).notifier).refresh(),
-    ]);
+    Future<void> refresh() async {
+      _pgcFilterOffset = 0;
+      await Future.wait([
+        controller.refresh(),
+        for (final shelf in shelves)
+          ref.read(homeControllerProvider(shelf).notifier).refresh(),
+        if (isDynamic)
+          ref.read(dynamicAuthorsProvider(scope).notifier).refresh(),
+      ]);
+    }
+
     final watchLaterActions = widget.channel == HomeChannel.watchLater
         ? ref.watch(watchLaterRemovalProvider(scope))
         : null;
@@ -234,10 +261,16 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
             !(widget.channel == HomeChannel.live && widget.section == '我的关注') &&
             feed.hasMore &&
             !feed.loadingMore &&
+            !feed.refreshing &&
             feed.items.asData != null &&
             feed.pageError == null,
         contentVersion: feed,
         onLoadMore: controller.loadMore,
+        onReactivate: switch (widget.channel) {
+          HomeChannel.watchLater ||
+          HomeChannel.favorites => controller.refreshOnReturn,
+          _ => null,
+        },
         onRefresh: refresh,
         builder: (scrollController) => AppRefreshIndicator(
           onRefresh: refresh,
@@ -273,6 +306,53 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
               SliverCardGridPadding(
                 sliver: SliverMainAxisGroup(
                   slivers: [
+                    for (final shelf in shelves)
+                      SliverToBoxAdapter(
+                        key: ValueKey(shelf),
+                        child: PgcHomeShelf(
+                          query: shelf,
+                          onOpen: _open,
+                          onViewAll: widget.onSectionSelected,
+                        ),
+                      ),
+                    if (pgcIndex)
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: PgcHomeFilters(
+                            query: query,
+                            selection: controller.pgcFilters,
+                            onChanged: (filters) {
+                              _pgcFilterOffset = scrollController.offset;
+                              controller.filterPgc(filters);
+                            },
+                          ),
+                        ),
+                      ),
+                    if (feed.timelineDays.isNotEmpty)
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: PgcDayTabs(
+                            days: feed.timelineDays,
+                            selected: feed.timelineDay,
+                            onSelected: controller.selectTimelineDay,
+                          ),
+                        ),
+                      ),
+                    if (canFilterFollows)
+                      SliverToBoxAdapter(
+                        child: ContentSectionTabs<PgcFollowStatus>(
+                          entries: [
+                            for (final status in PgcFollowStatus.values)
+                              (status, status.label),
+                          ],
+                          value: followStatus,
+                          onSelected: ref
+                              .read(pgcFollowStatusProvider(query).notifier)
+                              .select,
+                        ),
+                      ),
                     if ((_folder != null || favoriteRequest != null) &&
                         !liveBrowse)
                       SliverToBoxAdapter(
@@ -336,10 +416,13 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
                           onAction: controller.refresh,
                         ),
                       ),
-                      data: (items) => items.isEmpty
+                      data: (items) =>
+                          items.isEmpty && feed.timelineDays.isEmpty
                           ? SliverToBoxAdapter(
                               child: StateView.empty(
-                                message: favoriteFilter.keyword.isEmpty
+                                message: controller.pgcFilters.isNotEmpty
+                                    ? '没有符合筛选条件的内容'
+                                    : favoriteFilter.keyword.isEmpty
                                     ? '这里暂时没有内容'
                                     : '没有找到匹配的收藏视频',
                               ),
@@ -382,6 +465,20 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
                   ],
                 ),
               ),
+              // Replacing the grid with a loader or a short result can clamp
+              // the scroll position before the next page arrives. Reserve
+              // only the missing space below the filters, without jumping.
+              if (pgcIndex && _pgcFilterOffset > 0)
+                SliverLayoutBuilder(
+                  builder: (context, constraints) {
+                    final gap =
+                        _pgcFilterOffset +
+                        constraints.viewportMainAxisExtent -
+                        constraints.precedingScrollExtent;
+                    if (gap <= 0) return const SliverToBoxAdapter();
+                    return SliverToBoxAdapter(child: SizedBox(height: gap));
+                  },
+                ),
             ],
           ),
         ),
@@ -404,10 +501,12 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
         ref.read(homeRepositoryProvider) is HomeFavoriteRepository;
     final cached = _bodySliver;
     if (cached != null &&
+        _bodyDay == feed.timelineDay &&
         identical(items, _bodyItems) &&
         query == _bodyQuery &&
         setEquals(feed.unsubscribing, _bodyUnsubscribing) &&
         setEquals(watchLaterActions?.pending, _bodyWatchLaterPending) &&
+        _bodyClearing == (watchLaterActions?.clearing != null) &&
         (widget.onLogin != null) == _bodyHasLogin &&
         canUnsubscribe == _bodyCanUnsubscribe &&
         canFavorite == _bodyCanFavorite) {
@@ -415,13 +514,27 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
     }
     // Pagination status only changes the footer. Preserve the child delegate
     // until entries or card actions change, so retained rows are not rebuilt.
+    _bodyDay = feed.timelineDay;
     _bodyItems = items;
+    if (feed.timelineDay.isNotEmpty) {
+      items = items
+          .where((item) => item.timelineDay == feed.timelineDay)
+          .toList(growable: false);
+    }
     _bodyQuery = query;
     _bodyUnsubscribing = feed.unsubscribing;
     _bodyCanFavorite = canFavorite;
     _bodyWatchLaterPending = watchLaterActions?.pending;
+    _bodyClearing = watchLaterActions?.clearing != null;
     _bodyHasLogin = widget.onLogin != null;
     _bodyCanUnsubscribe = canUnsubscribe;
+    if (items.isEmpty) {
+      return _bodySliver = SliverToBoxAdapter(
+        child: StateView.empty(
+          message: feed.timelineDay.isEmpty ? '暂无排期' : '当天暂无更新',
+        ),
+      );
+    }
     if (widget.channel == HomeChannel.dynamic) {
       return _bodySliver = SliverDynamicPostList(
         posts: [
@@ -450,9 +563,14 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
     }
     final grid = SliverResponsiveCardGrid(
       itemCount: items.length,
+      identityAt: (i) => items[i].timelineDay == null
+          ? (items[i].kind, items[i].id, items[i].previewCid)
+          : (items[i].id, items[i].timelineDay, items[i].subtitle),
       itemBuilder: (context, index) {
         final item = items[index];
-        final key = ValueKey((item.kind, item.id));
+        final key = item.timelineDay == null
+            ? ValueKey((item.kind, item.id))
+            : ValueKey((item.id, item.timelineDay, item.subtitle));
         if (widget.channel == HomeChannel.favorites ||
             widget.channel == HomeChannel.watchLater) {
           if (item.kind == HomeEntryKind.video &&
@@ -467,6 +585,7 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
                   ? VideoCardMenu(
                       actions: const [VideoCardMenuAction.removeWatchLater],
                       busy:
+                          watchLaterActions?.clearing != null ||
                           watchLaterActions?.pending.contains(item.id) == true,
                       onSelected: (_) => _removeWatchLater(item, query.scope),
                     )
@@ -540,7 +659,8 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
           return SeasonCard(
             key: key,
             title: item.title,
-            subtitle: item.subtitle,
+            subtitle: item.progress.isEmpty ? item.subtitle : item.progress,
+            badges: item.badges,
             coverUrl: item.coverUrl,
             label: widget.channel == HomeChannel.favorites
                 ? widget.section == '我的追剧'
@@ -678,6 +798,7 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
         content: Text('确定取消订阅“${entry.title}”吗？'),
         actions: [
           TextButton(
+            autofocus: TelevisionScope.active(context),
             onPressed: () => Navigator.of(dialogContext).pop(false),
             child: const Text('取消'),
           ),
@@ -740,6 +861,7 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
         ),
         actions: [
           TextButton(
+            autofocus: TelevisionScope.active(context),
             onPressed: () => Navigator.of(dialogContext).pop(false),
             child: const Text('取消'),
           ),
@@ -864,40 +986,15 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
         await _playFavorites(request, initial: VideoId(entry.bvid!));
         return;
       }
-      if (widget.channel == HomeChannel.watchLater && visibleItems != null) {
-        final scope = ref.read(homeRepositoryProvider).accountScope;
-        final queue = ref
-            .read(watchLaterQueueRegistryProvider)
-            .capture(
-              scope: scope,
-              sessionEpoch: ref.read(sessionEpochProvider)(),
-              items: [
-                for (final candidate in visibleItems)
-                  if (candidate.kind == HomeEntryKind.video &&
-                      VideoId(candidate.bvid ?? '').isValid)
-                    WatchLaterQueueItem(
-                      entryId: candidate.id,
-                      aid: candidate.aid,
-                      video: VideoSummary(
-                        id: VideoId(candidate.bvid!),
-                        access: candidate.access,
-                        partCount: candidate.partCount,
-                        title: candidate.title,
-                        coverUrl: candidate.coverUrl?.toString() ?? '',
-                        cover43Url: candidate.cover43Url,
-                        author: candidate.authorName,
-                        duration: candidate.duration ?? Duration.zero,
-                        authorId: UserId.tryParse(candidate.authorMid),
-                      ),
-                      playCountText: candidate.playCountText,
-                      danmakuCountText: candidate.danmakuCountText,
-                    ),
-              ],
-            );
-        if (queue != null && queue.indexOf(VideoId(entry.bvid!)) >= 0) {
-          context.openWorkspaceLink('/video/${entry.bvid}?queue=${queue.id}');
-          return;
-        }
+      if (widget.channel == HomeChannel.watchLater &&
+          visibleItems != null &&
+          openWatchLaterQueue(
+            context,
+            ref,
+            visibleItems,
+            initial: VideoId(entry.bvid!),
+          )) {
+        return;
       }
       context.openWorkspaceLink('/video/${entry.bvid}');
       return;

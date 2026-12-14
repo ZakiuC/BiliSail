@@ -2,7 +2,9 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/presentation/television_playback_scope.dart';
 import '../../../core/presentation/workspace_activity.dart';
+import '../../../shared/ui/workspace_link.dart';
 import '../../../shared/ui/content_section_tabs.dart';
 import '../../../shared/ui/playback_split_layout.dart';
 import '../../../shared/ui/scroll_collapsing_header.dart';
@@ -10,8 +12,7 @@ import '../../../shared/ui/video_card.dart' show durationLabel;
 import '../domain/download_models.dart';
 import '../domain/offline_library.dart';
 import 'download_local_cover.dart';
-import 'downloads_screen.dart'
-    show downloadQualityText, downloadCodecText, downloadFormatText;
+import 'download_labels.dart';
 
 class OfflineSummary extends StatelessWidget {
   const OfflineSummary({
@@ -163,11 +164,7 @@ class _OfflinePlaylistState extends State<OfflinePlaylist> {
       }
       if (group.kind == OfflineGroupKind.collection) {
         final id = item.video.id.value;
-        final multipart =
-            group.multipartVideos.contains(id) ||
-            (widget.library.workFor(item)?.partCount ?? 0) > 1 ||
-            item.part.page > 1;
-        if (multipart) {
+        if (widget.library.isMultipart(group, item)) {
           if (last != id) {
             yield (
               title: item.video.title,
@@ -205,6 +202,7 @@ class _OfflinePlaylistState extends State<OfflinePlaylist> {
   Widget build(BuildContext context) {
     _scroll.configure(context, active: WorkspaceActivity.isActive(context));
     final current = widget.current;
+    final tv = TelevisionPlaybackScope.maybeOf(context);
     final location = current == null ? null : widget.library.find(current.id);
     final group = location?.group;
     final showCurrent = group?.showCurrent ?? false;
@@ -242,6 +240,24 @@ class _OfflinePlaylistState extends State<OfflinePlaylist> {
             key: _header,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (tv != null && tv.showingDetails && current != null)
+                Wrap(
+                  children: [
+                    TextButton.icon(
+                      autofocus: true,
+                      onPressed: tv.toggleDetails,
+                      icon: const Icon(Icons.fullscreen_rounded),
+                      label: const Text('返回画面'),
+                    ),
+                    if (current.item.onlineLocation case final location?)
+                      TextButton.icon(
+                        onPressed: () =>
+                            context.openWorkspaceLink(location.toString()),
+                        icon: const Icon(Icons.open_in_new_rounded),
+                        label: const Text('在线观看'),
+                      ),
+                  ],
+                ),
               if (widget.onBack != null)
                 Align(
                   alignment: Alignment.centerLeft,
@@ -380,12 +396,7 @@ class _OfflinePlaylistState extends State<OfflinePlaylist> {
                 : entry.preferred(current);
             final item = task.item, selected = task.id == current?.id;
             final parent = widget.library.find(task.id)!.group;
-            final isPart =
-                item.episodeId == null &&
-                (parent.kind == OfflineGroupKind.video && parent.multipart ||
-                    parent.multipartVideos.contains(item.video.id.value) ||
-                    (widget.library.workFor(item)?.partCount ?? 0) > 1 ||
-                    item.part.page > 1);
+            final isPart = widget.library.isMultipart(parent, item);
             final label = item.episodeId != null
                 ? item.displayPartTitle
                 : isPart

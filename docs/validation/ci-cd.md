@@ -2,25 +2,25 @@
 
 2026-11-12：已移除 fvp／MDK，当前仅使用 media_kit。历史文档中的双后端实现、SDK、命令及测试记录保留当时事实，不再作为现行入口；清理与设置兼容见[移除记录](fvp-removal-2026-11-12.md)。
 
-更新日期：2026-11-09。配置覆盖 Android arm64、Windows x64／ARM64、macOS arm64／Intel x64、iOS arm64、Linux x64；iOS／Linux 的远端构建进展与设备未验项详见[接入记录](ios-linux.md)，Intel macOS 的新增配置与验证边界见下文。本地验证结果与远端、设备未测项分别记录。此流程交付预览构建，不表示各平台验收或 M5 正式发行完成。
+2026-12-12 更新。配置覆盖 Android ARM64／ARMv7、Windows x64／ARM64、macOS arm64／Intel x64、iOS arm64 和 Linux x64。iOS／Linux 的远端构建进展与设备未验项详见[接入记录](ios-linux.md)，Intel macOS 的新增配置与验证边界见下文。本地验证结果与远端、设备未测项分别记录。此流程交付预览构建，不表示各平台验收或 M5 正式发行完成。
 
 ## 入口与分工
 
 - [CI](../../.github/workflows/ci.yml)：替换原来的 `windows.yml`；分支 push、PR、手动运行时执行检查及构建，也供 Release 复用。
-- [Release preview](../../.github/workflows/release.yml)：在 Actions 页面手动运行；可选择五个平台，并可按目标复用同提交、同版本且已通过检查与构建的 CI 产物，只补建缺少的目标。全部所选构建通过后，将完整产物汇总上传为单个 Actions ZIP artifact，再创建 **draft + prerelease** 并上传安装包、签名公钥证书、汇总 ZIP、校验文件与第三方说明。不会自动公开发布。
+- [Release preview](../../.github/workflows/release.yml)：在 Actions 页面手动运行；可选择五个平台，并可按目标复用同提交、同版本且已通过检查与构建的 CI 产物，只补建缺少的目标。全部所选构建通过后，将完整产物汇总上传为单个 Actions ZIP artifact，再创建 **draft + prerelease** 并上传安装包、签名公钥证书、汇总 ZIP 与第三方说明。不会自动公开发布。
 - [检查脚本](../../tool/check.ps1)：本地默认检查根应用和四个独立包；CI 在 Ubuntu 使用 PowerShell 7，分别执行 `Lint`、四份 `RootTests` 分片和 `PackageTests`。格式检查覆盖根应用与各包，根分析统一扫描子包，故分析前仍安装所有包的开发依赖。`-EnforceLockfile` 要求 pub 使用提交的锁文件及内容哈希。
 - [构建打包脚本](../../tool/build-release.ps1)：各平台使用对应主机生成预览包，缺文件、原生命令失败、签名失败立即停止。已有同目标输出目录时拒绝覆盖，重新本地构建前先将其移走。
 
 | 任务 | Runner | 产物与边界 |
 | --- | --- | --- |
 | 版本解析、静态检查、根测试分片与包测试 | `ubuntu-24.04` | 无需真实账号；独立 mux 任务覆盖封装原生测试，不自动运行在线或原生播放集成测试 |
-| Android | `ubuntu-24.04`，Temurin JDK 17 | 仅 arm64 的 release APK；正常构建复用固定 keystore，PR 使用临时预览签名 |
+| Android | `ubuntu-24.04`，Temurin JDK 17 | ARM64 和 ARMv7 分别生成单架构 APK，共用紧凑版本码。正常构建复用固定 keystore，PR 使用临时预览签名。详见[双架构验证记录](../android-tv/w10-distribution.md) |
 | Windows x64 | `windows-2022`，Visual Studio C++ / Windows SDK / .NET 8 / WiX 6.0.2 | 同时提供 x64 MSIX、MSI 和 EXE 安装包；全部包含完整原生 DLL/data 及 VC++ runtime |
 | Windows ARM64 | `windows-11-arm`，Visual Studio ARM64 / Windows SDK / WiX 6.0.2 | ARM64 MSIX、MSI 和 EXE，独立 mux／媒体 SDK／VC++ runtime；打包前检查全部 EXE／DLL 的 PE 架构 |
 | macOS | `macos-15`，Apple Silicon / Xcode 26.2 | arm64 DMG；先验证签名／最终权限、同一 Release 应用首帧和跨进程 Keychain 读写删除，再由 `hdiutil` 打包校验；仅 ad-hoc 签名，未 notarize |
 | macOS Intel | `macos-15`，Apple Silicon / Xcode 26.2，交叉构建 | x64 DMG；校验架构、版本、签名、权限和镜像；不运行启动／窗口／Keychain smoke，metadata 明确记录跳过；新宿主配置待远端验证 |
 | iOS | `xcode-27`，Apple Silicon / Xcode 27.1 / CocoaPods | arm64 未签名 IPA；校验 iOS 27.1 SDK、最低 iOS 15.0、应用版本、bundle ID、arm64 framework 及 Payload 布局；安装前需自行 Apple 签名 |
-| Linux | `ubuntu-24.04`，GTK / libsecret / libmpv / Flatpak SDK | x64 AppImage 与 Flatpak，优先 Wayland，兼容 X11。携带媒体依赖，核对版本及主机和实际 Flatpak Runtime 内动态依赖。 |
+| Linux | `ubuntu-24.04`，GTK / libsecret / libmpv / dpkg-dev / Flatpak SDK | x64 AppImage、DEB 和 Flatpak，优先 Wayland，兼容 X11。校验版本及 AppDir、解包后的 DEB 和已安装的 Flatpak Runtime 内的动态依赖。 |
 | Release 上传 | `ubuntu-24.04` | 合并并校验本次所选平台的 Actions artifacts，上传汇总 ZIP artifact 后创建草稿 |
 
 PowerShell 7 是跨平台 shell；Ubuntu 上复用 `.ps1` 不要求 Windows。Windows 原生构建需要对应架构的 Windows 主机与 Visual Studio 工具链，macOS 构建需要 macOS/Xcode 主机。`enable_macos` 同时控制 arm64 和 x64；两项现在均使用 Apple Silicon runner 及 ARM64 Flutter SDK，产物和 mux 按目标架构隔离，SDK／Pub 按宿主 ABI 共享。arm64 启用 `--enable-macos-arm64-only`，x64 显式关闭；两者通过固定 SDK 的 `FLUTTER_XCODE_ARCHS` 指定 `arm64`／`x86_64`，mux 同步交叉编译对应切片。Intel Mac 上的本地 x64 打包入口仍保留。参见 [Flutter Windows 构建](https://docs.flutter.dev/platform-integration/windows/building)、[GitHub runner 范围](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)。
@@ -284,17 +284,17 @@ Windows ARM64 使用 `windows-11-arm` runner。Flutter stable 从源码签出后
 
 每个平台的 `artifacts/<target>/release/` 中包含：
 
-- Android 的 `.apk`、Windows 的 `.msix` / `.msi` / `.exe`、macOS 的 `.dmg`、Linux 的 `.AppImage` / `.flatpak`，命名均为 `BiliSail-<version>-<target>.<extension>`；iOS 使用 `BiliSail-<version>-ios-arm64-unsigned.ipa`。
+- Android 的 `.apk`、Windows 的 `.msix` / `.msi` / `.exe`、macOS 的 `.dmg`、Linux 的 `.AppImage` / `.flatpak` / `.deb`，命名均为 `BiliSail-<version>-<target>.<extension>`；iOS 使用 `BiliSail-<version>-ios-arm64-unsigned.ipa`。
 - Windows 包旁的 `.cer`，只含签名证书公钥。
 - `.build-info.json`：源码 revision 与 `sourceDirty`、Flutter/engine/Dart 版本、目标、签名类型、Android 签名证书 SHA-256、Windows MSI 内部版本与 WiX 版本、runner image、根锁文件 SHA-256；macOS 的 `macosValidation` 保存校验结果，x64 的 `startup`／`credentials` 为 `skipped`，并记录 `runtimeSmokeSkipReason=disabled-for-build-target`。
 - `.mux-source.zip`：mux 组件源码归档及重建说明。
 - 每个上述文件对应的 `.sha256`，格式兼容 `sha256sum -c`。
 
-Release 草稿附安装包、Windows 公钥证书及它们的 `.sha256`，另附 `THIRD_PARTY_NOTICES.md`。2026-11-07 起，同时附上 `BiliSail-<version>-release-bundle.zip` 及其 `.sha256`，便于一次下载全部所选平台产物。`.build-info.json`、`.mux-source.zip` 和这两类文件的 `.sha256` 参与上传前校验，保存在各平台 Actions artifacts 和汇总 ZIP 内，不单独上传为 Release 附件；草稿说明继续链接本次 Actions 记录，可从构建来源汇总定位对应产物。
+2026-12-12 起，Release 草稿只附安装包、Windows 公钥证书、`BiliSail-<version>-release-bundle.zip` 和 `THIRD_PARTY_NOTICES.md`。各平台的 `.sha256`、`.build-info.json` 和 `.mux-source.zip` 仍参与上传前校验，保存在各平台 Actions artifacts 和汇总 ZIP 内，不单独列为 Release 附件。草稿说明链接本次 Actions 记录，可从构建来源汇总定位对应产物。
 
 2026-11-01 起，Release 在完整性、来源、版本和 SHA-256 校验通过后，使用与 CI 相同的固定版本 [`actions/upload-artifact`](https://github.com/actions/upload-artifact#upload-using-multiple-paths-and-exclusions)，将本次所选平台的新建及复用产物汇总为 `BiliSail-<version>-release-bundle`，保留 14 天。可在本次 Release 运行的 Artifacts 区域一次下载同名 `.zip`；其中 `release-assets/` 包含安装包、Windows 公钥证书、构建信息、mux 源码归档及各自校验文件，根目录另含 `THIRD_PARTY_NOTICES.md`。由 artifact 上传直接生成 ZIP，压缩级别沿用 CI 的 `0`，避免重复压缩已有安装包。汇总上传在草稿创建前完成，上传失败则停止创建草稿；之后草稿或清理步骤失败时，已上传的汇总包仍保留。重跑本次运行的草稿任务时覆盖同名汇总包，草稿任务超时从 10 分钟增至 20 分钟，为额外上传留出时间。
 
-2026-11-07 的草稿上传沿用此汇总包：通过上传步骤返回的 `artifact-id` 调用 [GitHub artifact 下载接口](https://docs.github.com/en/rest/actions/artifacts#download-an-artifact)，直接保存原始 ZIP，并与上传步骤的 `artifact-digest` 核对 SHA-256 后生成同名校验文件。下载或摘要校验失败会阻止草稿创建。下载使用既有 `actions: read` 权限与 `github.token`，不增加 Secret，也不重新压缩或改变 ZIP 内容。
+草稿上传步骤使用 `artifact-id` 调用 [GitHub artifact 下载接口](https://docs.github.com/en/rest/actions/artifacts#download-an-artifact)，直接保存原始 ZIP，并与上传步骤的 `artifact-digest` 核对 SHA-256。校验通过后直接附上 ZIP，不再生成 `.zip.sha256` 文件。下载或摘要校验失败会阻止草稿创建。下载使用既有 `actions: read` 权限与 `github.token`，不增加 Secret，也不重新压缩或改变 ZIP 内容。
 
 2026-11-07 本地验证：64 项 Release 定向回归通过，直接执行生产 PowerShell 草稿步骤并模拟下载与 `gh`，覆盖全部／单个平台附件、原始 ZIP 字节和校验文件保留，以及下载／摘要失败阻止草稿创建。Release／CI 工作流通过 actionlint 1.7.12，本文 45 条本地链接和 `git diff --check` 通过。`tool/check.ps1 -SkipPub` 的打包边界、格式、静态分析及 5569 项 Dart／Flutter 测试通过（根应用 4545、API 677、播放器 181、弹幕 161、封装 5）；13 项 Windows symlink 用例因权限不足、10 项 mux 原生用例因未配置 `BILI_MUX_LIBRARY` 跳过，不计作原生覆盖。日志为 `build/release-bundle-draft-check.log`，五份锁文件无修改。本轮未触发远端 Release，实际 artifact 下载及草稿附件上传仍待新流程运行确认。
 

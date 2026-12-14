@@ -12,6 +12,8 @@ import '../../support/detached_window_fake.dart';
 import 'package:bilisail/app/workspace_playback_window.dart';
 import 'package:bilisail/core/platform/detached_playback_window.dart';
 import 'package:bilisail/core/presentation/workspace_activity.dart';
+import 'package:bilisail/core/presentation/television_playback_scope.dart';
+import 'package:bilisail/core/presentation/television_scope.dart';
 import 'package:bilisail/core/presentation/input_scope.dart';
 import 'package:bilisail/core/presentation/android_system_ui.dart';
 import 'package:bilisail/core/input/input_stroke.dart';
@@ -80,9 +82,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+part 'television_playback_cases.dart';
+
 final _composerScopeProvider = Provider<String>((ref) => 'root');
 
 void main() {
+  group('TV player', _televisionPlaybackCases);
   for (final (cloud, mode) in [
     (false, PlaybackMode.continuous),
     (true, PlaybackMode.continuous),
@@ -1208,6 +1213,43 @@ void main() {
   }
 
   testWidgets(
+    'Windows HDR follows fullscreen and live settings without reopening media',
+    (tester) async {
+      final engine = _FakeEngine();
+      final session = _session(engine);
+      final window = _FakeWindowService();
+      addTearDown(session.close);
+      bool switching() => tester
+          .widget<VideoSurface>(find.byType(VideoSurface))
+          .autoSwitchSystemHdr;
+      Future<void> show(WindowsHdrSwitch mode) async {
+        await tester.pumpWidget(
+          _app(session, window, AppSettings(windowsHdrSwitch: mode)),
+        );
+        await _pumpFrames(tester);
+      }
+
+      await show(WindowsHdrSwitch.fullscreenOnly);
+      expect(switching(), isFalse);
+      await _showControls(tester);
+      await tester.tap(findMaterialTooltip('全屏（F）'));
+      await _pumpFrames(tester);
+      expect(window.fullScreen, isTrue);
+      expect(switching(), isTrue);
+      await tester.tap(findMaterialTooltip('退出全屏（Esc）'));
+      await _pumpFrames(tester);
+      expect(switching(), isFalse);
+      await show(WindowsHdrSwitch.always);
+      expect(switching(), isTrue);
+      await show(WindowsHdrSwitch.off);
+      expect(switching(), isFalse);
+      expect(engine.opens, 1);
+      await tester.pumpWidget(const SizedBox());
+      await _pumpFrames(tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+  testWidgets(
     'iOS listening fullscreen Back exits presentation without workspace navigation',
     (tester) async {
       tester.view.devicePixelRatio = 1;
@@ -2298,6 +2340,7 @@ void main() {
               playbackSessionProvider.overrideWithValue(session),
             ],
             child: InputTestApp(
+              theme: BiliTheme.light(),
               shortcuts: settings.shortcuts,
               builder: AppNoticeHost.builder,
               home: Scaffold(
@@ -2379,10 +2422,21 @@ void main() {
         await tester.pumpAndSettle();
         final dialog = find.byKey(const ValueKey('player-danmaku-dialog'));
         expect(dialog, findsOneWidget);
-        final edit = tester.widget<EditableText>(
-          find.descendant(of: dialog, matching: find.byType(EditableText)),
+        final editor = find.descendant(
+          of: dialog,
+          matching: find.byType(EditableText),
         );
+        final edit = tester.widget<EditableText>(editor);
         expect(edit.focusNode.hasPrimaryFocus, isTrue);
+        await tester.enterText(editor, '测试弹幕');
+        await tester.pump();
+        expect(edit.controller.text, '测试弹幕');
+        expect(edit.style.color, Colors.white);
+        expect(Theme.of(tester.element(editor)).brightness, Brightness.dark);
+        final decorator = tester.widget<InputDecorator>(
+          find.descendant(of: dialog, matching: find.byType(InputDecorator)),
+        );
+        expect(decorator.decoration.filled, isNot(true));
         await tester.tap(findMaterialTooltip('关闭发送窗口'));
         await tester.pumpAndSettle();
         expect(window.fullScreen, fullscreen);
@@ -4478,6 +4532,61 @@ void main() {
     await _pumpFrames(tester);
     expect(engine.activeSurfaces, 0);
   });
+
+  for (final fullScreen in [false, true]) {
+    testWidgets(
+      'skip shortcut follows the current button once per press, fullscreen=$fullScreen',
+      (tester) async {
+        final engine = _FakeEngine();
+        final session = _session(
+          engine,
+          sponsorRepository: _SponsorRepository(),
+        );
+        addTearDown(session.close);
+        const defaults = ShortcutSettings.defaults();
+        final settings = AppSettings(
+          shortcuts: fullScreen
+              ? defaults.withKeys(ShortcutAction.skipSegment, ['K'])
+              : defaults,
+        );
+        await tester.pumpWidget(_app(session, _FakeWindowService(), settings));
+        await _pumpFrames(tester);
+        if (fullScreen) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+          await _pumpFrames(tester);
+          await tester.sendKeyEvent(LogicalKeyboardKey.keyJ);
+        } else {
+          await tester.tap(find.byKey(const Key('search-field')));
+          await tester.sendKeyEvent(LogicalKeyboardKey.keyJ);
+          FocusManager.instance.primaryFocus?.unfocus();
+          await _pumpFrames(tester);
+        }
+        final key = fullScreen
+            ? LogicalKeyboardKey.keyK
+            : LogicalKeyboardKey.keyJ;
+        expect(
+          findMaterialTooltip(fullScreen ? '跳过赞助广告（K）' : '跳过赞助广告（J）'),
+          findsOneWidget,
+        );
+        expect(engine.seeks, 0);
+        await tester.sendKeyDownEvent(key);
+        await _pumpFrames(tester);
+        expect(engine.currentSnapshot.position, const Duration(seconds: 20));
+        expect(find.byKey(const ValueKey('player-sponsor-skip')), findsNothing);
+        engine._emit(engine.currentSnapshot.copyWith(position: Duration.zero));
+        await tester.sendKeyRepeatEvent(key);
+        await tester.sendKeyUpEvent(key);
+        expect(engine.seeks, 1);
+        await tester.sendKeyEvent(key);
+        await _pumpFrames(tester);
+        expect(engine.seeks, 2);
+        await tester.sendKeyEvent(key);
+        expect(engine.seeks, 2);
+        await tester.pumpWidget(const SizedBox());
+        await _pumpFrames(tester);
+      },
+    );
+  }
 
   for (final width in [400.0, 1280.0]) {
     for (final fullScreen in [false, true]) {
@@ -7220,8 +7329,9 @@ void main() {
         final generation = firstSession.sourceGeneration;
         router.go('/video/${second.summary.id.value}');
         await _pumpFrames(tester);
-        if (mode == WorkspaceNavigationMode.dualTabs) {
+        if (mode != WorkspaceNavigationMode.multipleTabs) {
           expect(sessions.length, 1);
+          expect(firstSession.sourceGeneration, greaterThan(generation));
           expect(firstSession.detail?.summary.id, second.summary.id);
           expect((firstSession.engine as _FakeEngine).activeSurfaces, 1);
           await firstSession.pause();
@@ -7229,6 +7339,9 @@ void main() {
           await tester.binding.handlePopRoute();
           await _pumpFrames(tester);
           expect(firstSession.detail?.summary.id, _detail.summary.id);
+          expect(firstSession.snapshots.value.phase, PlaybackPhase.playing);
+          await firstSession.pause();
+          await firstSession.setRate(1.5);
           expect(
             firstSession.snapshots.value.position,
             const Duration(milliseconds: 1234),
@@ -7269,6 +7382,12 @@ void main() {
           await tester.binding.handlePopRoute();
           await _pumpFrames(tester);
           expect(firstSession.detail?.summary.id, _detail.summary.id);
+          expect(firstSession.snapshots.value.desiredPlaying, isFalse);
+          expect(
+            firstSession.snapshots.value.phase,
+            isNot(PlaybackPhase.playing),
+          );
+          expect(firstSession.snapshots.value.rate, 1.5);
           await tester.binding.handlePopRoute();
           await _pumpFrames(tester);
           expect(find.byType(PlaybackPanel), findsNothing);
@@ -7326,43 +7445,6 @@ void main() {
         expect(firstSession.sourceGeneration, generation);
         expect((firstSession.engine as _FakeEngine).activeSurfaces, 0);
         expect((secondSession.engine as _FakeEngine).activeSurfaces, 1);
-        if (mode == WorkspaceNavigationMode.singlePage) {
-          await secondSession.pause();
-          await secondSession.seek(const Duration(seconds: 24));
-          await tester.binding.handlePopRoute();
-          await _pumpFrames(tester);
-          expect(firstSession.sourceGeneration, generation);
-          expect(
-            firstSession.snapshots.value.position,
-            const Duration(milliseconds: 1234),
-          );
-          expect(firstSession.snapshots.value.phase, PlaybackPhase.playing);
-          expect(secondSession.media, isNull);
-          expect((firstSession.engine as _FakeEngine).activeSurfaces, 1);
-          await firstSession.pause();
-          await firstSession.setRate(1.5);
-          router.go('/video/${second.summary.id.value}');
-          await _pumpFrames(tester);
-          await tester.binding.handlePopRoute();
-          await _pumpFrames(tester);
-          expect(firstSession.sourceGeneration, generation);
-          expect(firstSession.snapshots.value.phase, PlaybackPhase.paused);
-          expect(firstSession.snapshots.value.desiredPlaying, isFalse);
-          expect(firstSession.snapshots.value.rate, 1.5);
-          await tester.binding.handlePopRoute();
-          await _pumpFrames(tester);
-          expect(find.byType(PlaybackPanel, skipOffstage: false), findsNothing);
-          expect(firstSession.media, isNull);
-          await tester.pumpWidget(const SizedBox());
-          await _pumpFrames(tester);
-          final closing = manager.close();
-          for (var i = 0; i < 5; i++) {
-            await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-            await tester.pump();
-          }
-          await closing;
-          return;
-        }
         // Mode changes preserve the page/provider identity and media sources.
         final container = ProviderScope.containerOf(
           tester.element(find.byType(PlaybackPanel).last),

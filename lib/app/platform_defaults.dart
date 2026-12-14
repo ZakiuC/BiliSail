@@ -5,6 +5,13 @@ import '../domain/responsive_layout_settings.dart';
 import '../features/settings/domain/app_settings.dart';
 import '../features/settings/domain/shortcut_settings.dart';
 
+AppOrientationPreference orientationForPlatform(
+  TargetPlatform platform, {
+  required bool television,
+}) => platform == TargetPlatform.android && television
+    ? AppOrientationPreference.landscape
+    : AppOrientationPreference.automatic;
+
 ShortcutSettings shortcutSettingsForPlatform(TargetPlatform platform) =>
     ShortcutSettings.defaults(
       useAppleDefaults:
@@ -19,18 +26,6 @@ ShortcutSettings shortcutSettingsForPlatform(TargetPlatform platform) =>
 
 ShortcutSettings get defaultShortcuts =>
     shortcutSettingsForPlatform(defaultTargetPlatform);
-
-/// Platform defaults apply only when no valid user preference has been saved.
-WorkspaceNavigationMode workspaceNavigationModeForPlatform(
-  TargetPlatform platform,
-) => switch (platform) {
-  TargetPlatform.android ||
-  TargetPlatform.iOS => WorkspaceNavigationMode.singlePage,
-  _ => WorkspaceNavigationMode.dualTabs,
-};
-
-WorkspaceNavigationMode get defaultWorkspaceNavigationMode =>
-    workspaceNavigationModeForPlatform(defaultTargetPlatform);
 
 /// Mobile navigation uses system back without desktop workspace chrome.
 bool workspaceHeaderVisibleForPlatform(TargetPlatform platform) =>
@@ -50,6 +45,12 @@ bool videoCardHoverPlaybackForPlatform(TargetPlatform platform) =>
 
 bool get defaultVideoCardHoverPlayback =>
     videoCardHoverPlaybackForPlatform(defaultTargetPlatform);
+
+bool fullTextTooltipsForPlatform(TargetPlatform platform) =>
+    platform != TargetPlatform.android && platform != TargetPlatform.iOS;
+
+bool get defaultFullTextTooltips =>
+    fullTextTooltipsForPlatform(defaultTargetPlatform);
 
 CardCoverRatio homeCardCoverRatioForPlatform(TargetPlatform platform) =>
     switch (platform) {
@@ -74,14 +75,14 @@ double danmakuAreaForPlatform(TargetPlatform platform) =>
 
 double get defaultDanmakuArea => danmakuAreaForPlatform(defaultTargetPlatform);
 
-double danmakuFontScaleForPlatform(TargetPlatform platform) =>
-    switch (platform) {
-      TargetPlatform.android => .6,
-      TargetPlatform.windows ||
-      TargetPlatform.macOS ||
-      TargetPlatform.linux => .8,
-      _ => 1.0,
-    };
+double danmakuFontScaleForPlatform(
+  TargetPlatform platform, {
+  bool television = false,
+}) => switch (platform) {
+  TargetPlatform.android => television ? .85 : .6,
+  TargetPlatform.windows || TargetPlatform.macOS || TargetPlatform.linux => .8,
+  _ => 1.0,
+};
 
 double get defaultDanmakuFontScale =>
     danmakuFontScaleForPlatform(defaultTargetPlatform);

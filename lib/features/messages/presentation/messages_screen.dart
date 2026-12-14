@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/presentation/page_back_scope.dart';
+import '../../../core/presentation/television_scope.dart';
+import '../../../shared/ui/television_text_field.dart';
 import '../../../core/presentation/workspace_activity.dart';
 import '../../../domain/user.dart';
 import '../../../shared/ui/network_avatar.dart';
@@ -135,6 +137,7 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
   Widget build(BuildContext context) {
     // The page owns dialog work even when its narrow toolbar is not mounted.
     ref.watch(messageCenterControllerProvider.notifier);
+    final integrated = PageToolbarLeading.integratedOf(context);
     final auth = ref.watch(
       authControllerProvider.select((state) => (state.isSignedIn, state.mid)),
     );
@@ -150,7 +153,7 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
     if (!auth.$1) {
       return Column(
         children: [
-          const PageToolbar(title: '我的消息'),
+          if (!integrated) const PageToolbar(title: '我的消息'),
           Expanded(
             child: StateView.empty(
               message: '登录后查看我的消息',
@@ -172,6 +175,13 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
       ),
     );
     final controller = ref.read(messagesControllerProvider.notifier);
+    final actions = [
+      MessageFansButton(onOpenUser: widget.onOpenUser),
+      const MessageReadAllButton(),
+      MessageCenterMoreButton(onOpenUser: widget.onOpenUser),
+    ];
+    final headerBack =
+        integrated && PageToolbarLeading.hasHeaderBackOf(context);
     return PageBackHandler(
       enabled: section != InboxSection.private,
       onBack: () {
@@ -182,27 +192,35 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
         progress: _pagingProgress,
         child: Column(
           children: [
-            WidthLayoutBuilder(
-              builder: (context, width) {
-                if (width < 600 &&
-                    (section != InboxSection.private || selectedId != null)) {
-                  return const SizedBox.shrink();
-                }
-                return PageToolbar(
-                  title: '我的消息',
-                  actions: [
-                    MessageFansButton(onOpenUser: widget.onOpenUser),
-                    const MessageReadAllButton(),
-                    MessageCenterMoreButton(onOpenUser: widget.onOpenUser),
-                  ],
-                );
-              },
-            ),
+            if (!integrated)
+              WidthLayoutBuilder(
+                builder: (context, width) {
+                  if (width < 600 &&
+                      (section != InboxSection.private || selectedId != null)) {
+                    return const SizedBox.shrink();
+                  }
+                  return PageToolbar(title: '我的消息', actions: actions);
+                },
+              ),
             Expanded(
               child: WidthLayoutBuilder(
                 builder: (context, width) {
                   final sidebar = width >= 1000;
-                  final narrow = width < 600;
+                  // The workspace rail can leave less than 600 px for the inbox.
+                  // Keep the categories scrollable next to the actions there.
+                  final narrow = !integrated && width < 600;
+                  final sections = _MessageSections(
+                    sidebar: sidebar,
+                    actions: integrated
+                        ? IconButtonTheme(
+                            data: PageToolbar.actionTheme,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: actions,
+                            ),
+                          )
+                        : null,
+                  );
                   final pages = RetainedTabView<InboxSection>(
                     key: ValueKey(auth.$2),
                     viewKey: const ValueKey('message-section-pager'),
@@ -248,7 +266,7 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
                                     : _ConversationView(
                                         key: ValueKey('${auth.$2}:$selectedId'),
                                         ownMid: auth.$2,
-                                        narrow: !wide,
+                                        showBack: !wide && !headerBack,
                                         initialDraft: _drafts[selectedId] ?? '',
                                         initialImage: _imageDrafts[selectedId],
                                         onSendImage: (image) async {
@@ -347,10 +365,7 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
                     return Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        const SizedBox(
-                          width: 180,
-                          child: _MessageSections(sidebar: true),
-                        ),
+                        SizedBox(width: 180, child: sections),
                         const VerticalDivider(width: 1),
                         Expanded(child: pages),
                       ],
@@ -359,7 +374,7 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
                   return Column(
                     children: [
                       if (!narrow)
-                        const _MessageSections()
+                        sections
                       else if (section != InboxSection.private)
                         _MessageSectionBack(section: section)
                       else if (selectedId == null)
@@ -379,8 +394,13 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
 }
 
 class _MessageSections extends ConsumerWidget {
-  const _MessageSections({this.sidebar = false, this.shortcuts = false});
+  const _MessageSections({
+    this.sidebar = false,
+    this.shortcuts = false,
+    this.actions,
+  });
   final bool sidebar, shortcuts;
+  final Widget? actions;
 
   IconData _icon(InboxSection section) => switch (section) {
     InboxSection.private => Icons.chat_bubble_outline_rounded,
@@ -412,6 +432,10 @@ class _MessageSections extends ConsumerWidget {
         padding: const EdgeInsets.all(12),
         child: Column(
           children: [
+            if (actions case final controls?) ...[
+              controls,
+              const SizedBox(height: 8),
+            ],
             for (final tab in InboxSection.values)
               Padding(
                 padding: const EdgeInsets.only(bottom: 6),
@@ -510,8 +534,11 @@ class _MessageSections extends ConsumerWidget {
         ),
       );
     }
-    return SizedBox(
-      height: PageTabStyle.barHeight,
+    final integrated = actions != null;
+    final strip = SizedBox(
+      height: integrated
+          ? PageTabStyle.integratedBarHeight
+          : PageTabStyle.barHeight,
       child: ScrollConfiguration(
         behavior: const SmoothScrollBehavior(horizontalMouseWheel: true)
             .copyWith(
@@ -528,16 +555,37 @@ class _MessageSections extends ConsumerWidget {
             tabs: InboxSection.values,
             value: section,
             progress: TabPagingScope.maybeOf(context),
-            onSelected: ref
-                .read(messagesControllerProvider.notifier)
-                .selectSection,
+            onSelected: controller.selectSection,
             itemKey: (section) => ValueKey('message-section-${section.name}'),
-            buttonStyle: PageTabStyle.buttonStyle(context),
-            labelBuilder: (context, section) => PageTabStyle.label(
-              '${_label(section)}${(unread[section] ?? 0) > 0 ? ' · ${unread[section]}' : ''}',
-              icon: _icon(section),
-            ),
+            buttonStyle: integrated
+                ? PageTabStyle.integratedButtonStyle(context)
+                : PageTabStyle.buttonStyle(context),
+            filledSelection: integrated,
+            spacing: integrated ? 1 : 3,
+            unselectedColor: integrated
+                ? Theme.of(context).colorScheme.onSurfaceVariant
+                : null,
+            labelBuilder: (context, tab) {
+              final label = integrated ? tab.label : _label(tab);
+              final count = unread[tab] ?? 0;
+              return PageTabStyle.label(
+                count > 0 ? '$label · $count' : label,
+                icon: integrated ? null : _icon(tab),
+              );
+            },
           ),
+        ),
+      ),
+    );
+    if (!integrated) return strip;
+    return SizedBox(
+      height: PageTabStyle.integratedBarHeight,
+      child: NavigationToolbar(
+        middle: strip,
+        middleSpacing: 0,
+        trailing: Padding(
+          padding: const EdgeInsets.only(right: 12),
+          child: actions,
         ),
       ),
     );
@@ -615,6 +663,14 @@ class _InboxList extends ConsumerStatefulWidget {
 }
 
 class _InboxListState extends ConsumerState<_InboxList> {
+  late final _search = TextEditingController(text: _query);
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
   String get _query => widget.filter?.query ?? '';
   set _query(String value) => widget.filter?.query = value;
   bool get _searching => widget.filter?.searching ?? false;
@@ -700,7 +756,13 @@ class _InboxListState extends ConsumerState<_InboxList> {
                 return _ConversationRow(
                   entry: entry,
                   selected: entry.id == selected,
-                  onOpen: () => controller.selectConversation(entry),
+                  onOpen: () {
+                    if (entry.folder case final folder?) {
+                      showSessionFolder(context, ref, folder);
+                    } else {
+                      controller.selectConversation(entry);
+                    }
+                  },
                 );
               }
               return _NotificationRow(
@@ -711,6 +773,7 @@ class _InboxListState extends ConsumerState<_InboxList> {
             },
           );
     if (!isPrivate) return list;
+    final tv = TelevisionScope.active(context);
     return Column(
       children: [
         Padding(
@@ -723,17 +786,38 @@ class _InboxListState extends ConsumerState<_InboxList> {
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
               ),
-              IconButton(
-                key: const ValueKey('message-search-toggle'),
-                tooltip: _searching ? '关闭会话搜索' : '搜索会话',
-                onPressed: () => setState(() {
-                  _searching = !_searching;
-                  if (!_searching) _query = '';
-                }),
-                icon: Icon(
-                  _searching ? Icons.search_off_rounded : Icons.search_rounded,
+              if (tv)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 112),
+                  child: TelevisionTextField(
+                    key: const ValueKey('message-search-field'),
+                    controller: _search,
+                    label: '搜索已加载的会话',
+                    onSearch: (value) => setState(() {
+                      _query = value;
+                      _searching = value.isNotEmpty;
+                    }),
+                  ),
+                )
+              else
+                IconButton(
+                  key: const ValueKey('message-search-toggle'),
+                  tooltip: _searching ? '关闭会话搜索' : '搜索会话',
+                  onPressed: () => setState(() {
+                    _searching = !_searching;
+                    if (!_searching) {
+                      _query = '';
+                      _search.clear();
+                    } else {
+                      _search.text = _query;
+                    }
+                  }),
+                  icon: Icon(
+                    _searching
+                        ? Icons.search_off_rounded
+                        : Icons.search_rounded,
+                  ),
                 ),
-              ),
               FilterChip(
                 key: const ValueKey('message-unread-filter'),
                 label: const Text('未读'),
@@ -743,7 +827,7 @@ class _InboxListState extends ConsumerState<_InboxList> {
             ],
           ),
         ),
-        if (_searching)
+        if (!tv && _searching)
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
             child: TextFormField(
@@ -849,9 +933,11 @@ class _ConversationRow extends ConsumerWidget {
           context: context,
           builder: (context) => AlertDialog(
             title: const Text('移除会话？'),
+            scrollable: true,
             content: Text('将“${entry.title}”从会话列表中移除，此操作不会撤回已发送的消息。'),
             actions: [
               TextButton(
+                autofocus: TelevisionScope.active(context),
                 onPressed: () => Navigator.pop(context, false),
                 child: const Text('取消'),
               ),
@@ -990,7 +1076,9 @@ class _ConversationRow extends ConsumerWidget {
               ),
             ],
           ),
-          trailing: !manageable
+          trailing: entry.folder != null
+              ? const Icon(Icons.chevron_right_rounded)
+              : !manageable
               ? null
               : PopupMenuButton<_ConversationAction>(
                   key: ValueKey('message-menu-${entry.id}'),
@@ -1207,11 +1295,7 @@ class _InboxFooterState extends ConsumerState<_InboxFooter> {
       error: error,
       hasMore: hasMore,
       onMore: ref.read(messagesControllerProvider.notifier).loadInbox,
-      endLabel: widget.section == InboxSection.system
-          ? '当前显示最近 20 条系统通知，更多请打开官方消息页'
-          : length >= 500
-          ? '已加载 500 条消息'
-          : '没有更多消息',
+      endLabel: length >= 500 ? '已加载 500 条消息' : '没有更多消息',
     );
   }
 }
@@ -1220,7 +1304,7 @@ class _ConversationView extends ConsumerStatefulWidget {
   const _ConversationView({
     super.key,
     required this.ownMid,
-    required this.narrow,
+    required this.showBack,
     required this.initialDraft,
     required this.onDraftChanged,
     required this.onImageChanged,
@@ -1235,7 +1319,7 @@ class _ConversationView extends ConsumerStatefulWidget {
     this.onOpenTarget,
   });
   final String? ownMid;
-  final bool narrow;
+  final bool showBack;
   final String initialDraft;
   final MessageLocalImage? initialImage;
   final ValueChanged<MessageLocalImage?> onImageChanged;
@@ -1308,7 +1392,7 @@ class _ConversationViewState extends ConsumerState<_ConversationView> {
           padding: const EdgeInsets.all(8),
           child: Row(
             children: [
-              if (widget.narrow)
+              if (widget.showBack)
                 IconButton(
                   tooltip: '返回会话列表',
                   onPressed: widget.onBack,
@@ -1411,8 +1495,18 @@ class _ConversationThread extends ConsumerWidget {
       return StateView.error(message: error, onAction: onRefresh);
     }
     if (items.isEmpty) return const StateView.empty(message: '暂无会话消息');
+    // Reverse-index changes when new messages arrive must keep the focused row.
+    final positions = TelevisionScope.active(context)
+        ? {
+            for (var index = 0; index < items.length; index++)
+              ValueKey(items[index].id): items.length - 1 - index,
+          }
+        : null;
     final list = ListView.builder(
       reverse: true,
+      findChildIndexCallback: positions == null
+          ? null
+          : (key) => positions[key],
       padding: const EdgeInsets.all(16),
       itemCount: items.length + 1,
       itemBuilder: (context, index) {

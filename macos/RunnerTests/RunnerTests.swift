@@ -40,7 +40,7 @@ class RunnerTests: XCTestCase {
     var scheduled: [() -> Void] = []
     var results: [ImageSelectionResult] = []
     let picker = ImageSelectionCoordinator(resolveWindow: { $0 == 100 ? playback : main },
-      makePanel: { panel }, schedule: { scheduled.append($0) })
+      makePanel: { _ in panel }, schedule: { scheduled.append($0) })
     picker.pick(viewID: 100) { results.append($0) }
     XCTAssertTrue(panel.owner === playback)
     XCTAssertFalse(panel.owner === main)
@@ -53,12 +53,55 @@ class RunnerTests: XCTestCase {
 
   func testImagePickerRejectsMissingWindowWithoutCreatingUnownedPanel() {
     var results: [ImageSelectionResult] = []
-    let picker = ImageSelectionCoordinator(resolveWindow: { _ in nil }, makePanel: {
+    let picker = ImageSelectionCoordinator(resolveWindow: { _ in nil }, makePanel: { _ in
       XCTFail("A missing view must never fall back to an application-modal panel")
       return FakeImageSelectionPanel()
     })
     picker.pick(viewID: 100) { results.append($0) }
     XCTAssertEqual(results, [.unavailable])
+  }
+
+  func testDownloadDirectoryUsesCallingWindowAndReturnsOnlyOneFolder() {
+    let window = imagePickerWindow()
+    defer { window.close() }
+    let initial = URL(fileURLWithPath: "/Users/test/Videos", isDirectory: true)
+    let selected = URL(fileURLWithPath: "/Users/test/下载 目录", isDirectory: true)
+    let panel = FakeImageSelectionPanel()
+    let picker = ImageSelectionCoordinator(
+      resolveWindow: { $0 == 42 ? window : nil },
+      makePanel: { purpose in
+        guard case .downloadDirectory(let folder) = purpose else {
+          XCTFail("Expected a directory panel")
+          return panel
+        }
+        XCTAssertEqual(folder, initial)
+        return panel
+      },
+      schedule: { $0() })
+    var results: [ImageSelectionResult] = []
+    picker.pick(viewID: 42, purpose: .downloadDirectory(initial)) { results.append($0) }
+    XCTAssertTrue(panel.owner === window)
+    picker.pick(viewID: 42) { results.append($0) }
+    panel.urls = [selected]
+    panel.complete(.OK)
+    picker.pick(viewID: 42, purpose: .downloadDirectory(initial)) { results.append($0) }
+    panel.urls = [initial, selected]
+    panel.complete(.OK)
+    picker.pick(viewID: 42, purpose: .downloadDirectory(initial)) { results.append($0) }
+    panel.complete(.cancel)
+    XCTAssertEqual(results, [.busy, .directory(selected), .failed, .cancelled])
+  }
+
+  func testDiscardedDownloadDirectoryDoesNotCreateABookmark() throws {
+    let suite = "BiliSail.FolderPicker.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = DownloadDirectoryBookmarks(defaults: defaults)
+    let url = URL(fileURLWithPath: "/tmp/not-a-grant", isDirectory: true)
+    store.select(url)
+    store.discard(url.path)
+    try store.remember(url.path)
+    XCTAssertNil(defaults.object(forKey: "downloadDirectoryBookmarks.v1"))
   }
 
   func testImagePickerPreventsReentryAcrossMainAndPlaybackWindows() {
@@ -71,7 +114,7 @@ class RunnerTests: XCTestCase {
     var scheduled: [() -> Void] = []
     var results: [ImageSelectionResult] = []
     let picker = ImageSelectionCoordinator(resolveWindow: { $0 == 100 ? playback : main },
-      makePanel: { panels.removeFirst() }, schedule: { scheduled.append($0) })
+      makePanel: { _ in panels.removeFirst() }, schedule: { scheduled.append($0) })
     picker.pick(viewID: 100) { results.append($0) }
     picker.pick(viewID: 0) { results.append($0) }
     XCTAssertEqual(results, [.busy])
@@ -96,7 +139,7 @@ class RunnerTests: XCTestCase {
     let panel = FakeImageSelectionPanel()
     var scheduled: [() -> Void] = []
     var results: [ImageSelectionResult] = []
-    let picker = ImageSelectionCoordinator(resolveWindow: { _ in window }, makePanel: { panel },
+    let picker = ImageSelectionCoordinator(resolveWindow: { _ in window }, makePanel: { _ in panel },
       notifications: notifications, schedule: { scheduled.append($0) })
     picker.pick(viewID: 100) { results.append($0) }
     panel.complete(.OK)
@@ -118,7 +161,7 @@ class RunnerTests: XCTestCase {
     panel.urls = [URL(fileURLWithPath: "/tmp/test.png")]
     var scheduled: [() -> Void] = []
     var results: [ImageSelectionResult] = []
-    let picker = ImageSelectionCoordinator(resolveWindow: { _ in current }, makePanel: { panel },
+    let picker = ImageSelectionCoordinator(resolveWindow: { _ in current }, makePanel: { _ in panel },
       schedule: { scheduled.append($0) })
     picker.pick(viewID: 100) { results.append($0) }
     panel.complete(.OK)
@@ -133,7 +176,7 @@ class RunnerTests: XCTestCase {
     let panel = FakeImageSelectionPanel()
     var scheduled: [() -> Void] = []
     var results: [ImageSelectionResult] = []
-    let picker = ImageSelectionCoordinator(resolveWindow: { _ in window }, makePanel: { panel },
+    let picker = ImageSelectionCoordinator(resolveWindow: { _ in window }, makePanel: { _ in panel },
       schedule: { scheduled.append($0) })
     picker.pick(viewID: 100) { results.append($0) }
     picker.shutDown()
@@ -157,7 +200,7 @@ class RunnerTests: XCTestCase {
       let panel = FakeImageSelectionPanel()
       panel.urls = urls
       var results: [ImageSelectionResult] = []
-      let picker = ImageSelectionCoordinator(resolveWindow: { _ in window }, makePanel: { panel },
+      let picker = ImageSelectionCoordinator(resolveWindow: { _ in window }, makePanel: { _ in panel },
         schedule: { $0() })
       picker.pick(viewID: 100) { results.append($0) }
       panel.complete(.OK)
@@ -171,7 +214,7 @@ class RunnerTests: XCTestCase {
     let panel = FakeImageSelectionPanel()
     var results: [ImageSelectionResult] = []
     var picker: ImageSelectionCoordinator? = ImageSelectionCoordinator(
-      resolveWindow: { _ in window }, makePanel: { panel }, schedule: { $0() })
+      resolveWindow: { _ in window }, makePanel: { _ in panel }, schedule: { $0() })
     picker?.pick(viewID: 100) { results.append($0) }
     picker = nil
     XCTAssertEqual(results, [.unavailable])
@@ -245,6 +288,37 @@ class RunnerTests: XCTestCase {
     XCTAssertEqual(window.minSize, minimum)
     XCTAssertEqual(window.level, .normal)
     XCTAssertFalse(MiniPlaybackPresentation.contains(window))
+  }
+
+  @MainActor
+  func testTransparentMainWindowAndPlaybackOptIntoTheSameAutomaticTabGroup() {
+    let main = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+      styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    let playback = NSWindow(contentRect: main.frame, styleMask: main.styleMask,
+      backing: .buffered, defer: false)
+    for window in [main, playback] {
+      window.isReleasedWhenClosed = false
+      window.tabbingMode = .disallowed
+    }
+    defer { playback.close(); main.close() }
+    // Different initial identifiers rule out passing on AppKit's defaults.
+    main.tabbingIdentifier = "test.browser"
+    playback.tabbingIdentifier = "test.player"
+    WorkspaceWindowRole.main.configure(main)
+    WorkspaceWindowRole.playback.configure(playback)
+
+    XCTAssertEqual(main.contentMinSize, NSSize(width: 420, height: 560))
+    XCTAssertEqual(playback.contentMinSize, main.contentMinSize)
+    XCTAssertTrue(main.titlebarAppearsTransparent)
+    XCTAssertTrue(main.styleMask.contains(.fullSizeContentView))
+    XCTAssertFalse(playback.titlebarAppearsTransparent)
+    XCTAssertFalse(playback.styleMask.contains(.fullSizeContentView))
+    XCTAssertFalse(main.tabbingIdentifier.isEmpty)
+    XCTAssertEqual(main.tabbingIdentifier, playback.tabbingIdentifier)
+    XCTAssertEqual(main.tabbingMode, .automatic)
+    XCTAssertEqual(playback.tabbingMode, .automatic)
+    XCTAssertFalse(main.isVisible)
+    XCTAssertFalse(playback.isVisible)
   }
 
   func testFullscreenTabClosePreservesSurvivingTabsAndDefersDuplicateReplies() {

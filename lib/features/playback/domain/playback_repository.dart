@@ -96,6 +96,14 @@ final class PlaybackMedia {
   /// HDR10/HLG and Dolby Vision all take the HDR output path.
   bool get isHdr => hdrVideoQualities.contains(quality) || isDolbyVision;
 
+  bool get hasDolbyAudio =>
+      audioQuality == AudioQualityPreference.dolby ||
+      AudioQualityPreference.identify(
+            0,
+            audio?.codec ?? video.embeddedAudioCodec ?? '',
+          ) ==
+          AudioQualityPreference.dolby;
+
   /// Whether the resolver confirmed a complete video with no audio resource.
   final bool isIntentionallySilent;
   final List<PlaybackAudioTrack> audioTracks;
@@ -273,6 +281,7 @@ final class SubtitleTrack {
 
 /// Optional online capability; offline and content resolvers keep their contract.
 abstract interface class VoicePlaybackRepository {
+  /// Resolve a fresh pair for this voice, even for the original language.
   Future<PlaybackMedia> resolveVoice(
     VideoId video,
     String cid, {

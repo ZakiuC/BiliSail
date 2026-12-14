@@ -1,6 +1,14 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+
+import '../../../core/presentation/television_scope.dart';
+import '../../../shared/ui/television_step_slider.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/presentation/app_foreground.dart';
 import '../../../core/presentation/motion_preferences.dart';
 import '../../../core/presentation/page_back_scope.dart';
 import '../../../core/presentation/workspace_activity.dart';
@@ -19,6 +27,7 @@ class ArticleReaderLayout extends ConsumerStatefulWidget {
   const ArticleReaderLayout({
     super.key,
     required this.document,
+    required this.onRead,
     required this.sliver,
     required this.actions,
     required this.onLogin,
@@ -27,6 +36,7 @@ class ArticleReaderLayout extends ConsumerStatefulWidget {
     this.focusComments = false,
   });
   final ArticleDocument document;
+  final Future<void> Function() onRead;
   final Widget sliver;
   final List<Widget> actions;
   final VoidCallback onLogin;
@@ -43,6 +53,7 @@ class _ArticleReaderLayoutState extends ConsumerState<ArticleReaderLayout> {
   final _reading = ScrollController();
   final _showBar = ValueNotifier(true);
   final _commentBack = PageBackController();
+  Future<void> Function()? _notifiedRead;
   bool _commentsSelected = false, _mountedComments = false;
   int _scrollCommentsToTop = 0;
   double? _articleFractionDraft;
@@ -72,6 +83,9 @@ class _ArticleReaderLayoutState extends ConsumerState<ArticleReaderLayout> {
 
   @override
   Widget build(BuildContext context) => _layout(
+    WorkspaceActivity.isActive(context) &&
+        ModalRoute.isCurrentOf(context) != false &&
+        ref.watch(appForegroundProvider),
     ref.watch(
       settingsControllerProvider.select(
         (settings) => settings.value?.responsiveLayout.articleWidthFraction,
@@ -79,7 +93,42 @@ class _ArticleReaderLayoutState extends ConsumerState<ArticleReaderLayout> {
     ),
   );
 
-  Widget _layout(double? savedArticleFraction) => LayoutBuilder(
+  bool _turnPage(int direction) {
+    if (!_reading.hasClients) return false;
+    final pos = _reading.position;
+    final target = direction == 0
+        ? pos.minScrollExtent
+        : (pos.pixels + direction * pos.viewportDimension * .8).clamp(
+            pos.minScrollExtent,
+            pos.maxScrollExtent,
+          );
+    if ((target - pos.pixels).abs() < .5) return false;
+    _reading.jumpTo(target);
+    return true;
+  }
+
+  Widget _pageButton() => Focus(
+    canRequestFocus: false,
+    onKeyEvent: (_, event) {
+      final delta = switch (event.logicalKey) {
+        LogicalKeyboardKey.arrowUp => -1,
+        LogicalKeyboardKey.arrowDown => 1,
+        _ => 0,
+      };
+      if (delta == 0) return KeyEventResult.ignored;
+      if (event is KeyUpEvent || event.synthesized) {
+        return KeyEventResult.handled;
+      }
+      return _turnPage(delta) ? KeyEventResult.handled : KeyEventResult.ignored;
+    },
+    child: OutlinedButton(
+      autofocus: !widget.focusComments,
+      onPressed: () => _turnPage(1),
+      child: const Text('上下翻页'),
+    ),
+  );
+
+  Widget _layout(bool active, double? savedArticleFraction) => LayoutBuilder(
     builder: (context, bounds) {
       final width = bounds.maxWidth.clamp(0.0, 1440.0);
       final wide =
@@ -92,6 +141,13 @@ class _ArticleReaderLayoutState extends ConsumerState<ArticleReaderLayout> {
           widget.document.accessMessage == null;
       final commentsOnly =
           !wide && widget.document.accessMessage == null && _commentsSelected;
+      if (active && !commentsOnly && _notifiedRead != widget.onRead) {
+        final onRead = widget.onRead;
+        _notifiedRead = onRead;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && widget.onRead == onRead) unawaited(onRead());
+        });
+      }
       final showComments = wide || commentsOnly;
       if (showComments) _mountedComments = true;
       final articleFraction =
@@ -183,6 +239,14 @@ class _ArticleReaderLayoutState extends ConsumerState<ArticleReaderLayout> {
             child: ArticlePageFrame(
               title: commentsOnly ? '专栏评论' : '专栏',
               actions: [
+                if (!commentsOnly && TelevisionScope.active(context)) ...[
+                  _pageButton(),
+                  IconButton(
+                    tooltip: '回到文章顶部',
+                    onPressed: () => _turnPage(0),
+                    icon: const Icon(Icons.vertical_align_top),
+                  ),
+                ],
                 if (wide) _ratioControl(articleFraction),
                 if (!commentsOnly) ...widget.actions,
               ],
@@ -234,15 +298,33 @@ class _ArticleReaderLayoutState extends ConsumerState<ArticleReaderLayout> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(label(fraction)),
-              Slider(
-                min: ResponsiveLayoutSettings.minArticleWidthFraction,
-                max: ResponsiveLayoutSettings.maxArticleWidthFraction,
-                value: fraction,
-                semanticFormatterCallback: label,
-                onChanged: (value) =>
-                    setState(() => _articleFractionDraft = value),
-                onChangeEnd: _saveArticleFraction,
-              ),
+              if (TelevisionScope.active(context))
+                TelevisionStepSlider(
+                  label: '正文宽度（%）',
+                  value: fraction * 100,
+                  min: ResponsiveLayoutSettings.minArticleWidthFraction * 100,
+                  max: ResponsiveLayoutSettings.maxArticleWidthFraction * 100,
+                  divisions:
+                      ((ResponsiveLayoutSettings.maxArticleWidthFraction -
+                                  ResponsiveLayoutSettings
+                                      .minArticleWidthFraction) *
+                              100)
+                          .round(),
+                  save: (value) {
+                    _articleFractionDraft = value / 100;
+                    _saveArticleFraction(value / 100);
+                  },
+                )
+              else
+                Slider(
+                  min: ResponsiveLayoutSettings.minArticleWidthFraction,
+                  max: ResponsiveLayoutSettings.maxArticleWidthFraction,
+                  value: fraction,
+                  semanticFormatterCallback: label,
+                  onChanged: (value) =>
+                      setState(() => _articleFractionDraft = value),
+                  onChangeEnd: _saveArticleFraction,
+                ),
             ],
           ),
         ),
@@ -315,7 +397,8 @@ class _ArticleReaderLayoutState extends ConsumerState<ArticleReaderLayout> {
         return NotificationListener<ScrollUpdateNotification>(
           onNotification: (notice) {
             final delta = notice.scrollDelta;
-            if (notice.depth == 0 &&
+            if (!TelevisionScope.active(context) &&
+                notice.depth == 0 &&
                 notice.metrics.axis == Axis.vertical &&
                 !notice.metrics.outOfRange &&
                 delta != null &&

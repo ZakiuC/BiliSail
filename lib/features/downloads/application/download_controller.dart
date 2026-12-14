@@ -5,11 +5,34 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../domain/app_failure.dart';
 import '../../../domain/request_cancellation.dart';
+import '../../../domain/video.dart';
+import '../../video/application/video_controller.dart';
 import '../domain/download_repository.dart';
 import '../domain/offline_library.dart';
 import '../domain/public_download_storage.dart';
 
 final publicDownloadStorageProvider = Provider<PublicDownloadStorage?>(
+  (ref) => null,
+);
+
+typedef DownloadDirectoryPicker = Future<String?> Function(
+  int viewId,
+  String? initialDirectory,
+);
+
+final class DownloadDirectoryChooser {
+  const DownloadDirectoryChooser({
+    required this.pick,
+    this.pickerOnly = false,
+    this.discard,
+  });
+
+  final DownloadDirectoryPicker pick;
+  final bool pickerOnly;
+  final Future<void> Function(String)? discard;
+}
+
+final downloadDirectoryPickerProvider = Provider<DownloadDirectoryChooser?>(
   (ref) => null,
 );
 
@@ -157,10 +180,14 @@ final class DownloadQueueIndexController extends Notifier<DownloadQueueIndex> {
               scope: task.scope,
               videoTitle: task.item.video.title,
               partTitle: task.item.part.title,
-              searchText: sameTitle
-                  ? previous.searchText
-                  : '${task.item.video.title} ${task.item.part.title}'
-                        .toLowerCase(),
+              searchText: [
+                task.item.video.title,
+                task.item.part.title,
+                if (completed && task.item.episodeId != null)
+                  task.item.displayPartTitle
+                else if (completed)
+                  'P${task.item.part.page}',
+              ].join(' ').toLowerCase(),
               completed: completed,
               category: category,
               completedTask: completed ? task : null,
@@ -229,6 +256,17 @@ final class DownloadController extends Notifier<DownloadQueueState> {
       .read(downloadSourceRepositoryProvider)
       .options(item, cancellation: cancellation);
 
+  Future<DownloadVideoGroup> loadCollectionParts(
+    VideoCollection collection,
+    DownloadVideoGroup group, {
+    required RequestCancellation cancellation,
+  }) async {
+    final detail = await ref
+        .read(videoRepositoryProvider)
+        .loadDetail(group.id, cancellation: cancellation);
+    return group.withDetail(collection, detail);
+  }
+
   Future<bool> hasDestination() async =>
       await ref.read(publicDownloadStorageProvider)?.hasDestination() ?? true;
 
@@ -238,8 +276,26 @@ final class DownloadController extends Notifier<DownloadQueueState> {
 
   Future<bool> requestDirectoryAccess() =>
       _publicStorage.requestDirectoryAccess();
-  Future<DownloadFolderListing> listDirectories(String? directory) =>
-      _publicStorage.listDirectories(directory);
+  Future<DownloadFolderListing> listDirectories(
+    String? directory, {
+    int offset = 0,
+    int limit = 2000,
+  }) {
+    final storage = _publicStorage;
+    if (storage is PagedDownloadDirectories) {
+      return storage.listDirectoryPage(directory, offset: offset, limit: limit);
+    }
+    return storage.listDirectories(directory);
+  }
+
+  Future<String> destinationLabel() async {
+    final storage = ref.read(publicDownloadStorageProvider);
+    if (storage == null) return state.preferences.directory ?? '应用离线目录';
+    final uri = Uri.tryParse(await storage.destination());
+    if (uri == null || uri.scheme != 'file') return '已选公共下载目录';
+    return uri.toFilePath(windows: false);
+  }
+
   Future<void> chooseDestination(String directory) =>
       _publicStorage.chooseDestination(directory);
 

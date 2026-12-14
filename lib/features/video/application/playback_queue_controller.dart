@@ -8,8 +8,10 @@ import '../../auth/application/auth_controller.dart';
 import '../../profile/domain/profile_repository.dart';
 import '../../profile/application/profile_controller.dart';
 import '../../feed/application/home_repository_provider.dart';
+import '../../feed/application/watch_later_removal_controller.dart';
 import '../../feed/application/favorite_playback_queue.dart';
 import '../../feed/domain/home_repository.dart';
+import '../domain/video_queue_order.dart';
 import '../domain/watch_later_queue.dart';
 import 'watch_later_queue_registry.dart';
 
@@ -46,13 +48,14 @@ class PlaybackQueueController extends Notifier<PlaybackQueueState> {
 
   @override
   PlaybackQueueState build() {
-    ref.watch(authControllerProvider);
     _read?.cancel();
     _pending = null;
     _reverseRestartPages = null;
     _emptyPages.clear();
     final original = ref.read(watchLaterQueueRegistryProvider).peek(id);
     if (original == null) return const PlaybackQueueState();
+    if (original.isWatchLater) return PlaybackQueueState(queue: original);
+    ref.watch(authControllerProvider);
     final scope = original.homeSource != null
         ? ref.read(homeRepositoryProvider).accountScope
         : ref.read(profileRepositoryProvider).accountScope;
@@ -65,6 +68,38 @@ class PlaybackQueueController extends Notifier<PlaybackQueueState> {
           .read(watchLaterQueueRegistryProvider)
           .resolve(id, scope: scope, sessionEpoch: epoch),
     );
+  }
+
+  /// Called only after a related card's write succeeds. Keep the route's
+  /// snapshot in sync so opening the new item stays in the same queue.
+  void onWatchLaterAdded(VideoId current, VideoSummary video) {
+    if (!ref.mounted) return;
+    final queue = state.queue;
+    if (queue == null ||
+        !queue.isWatchLater ||
+        queue.sessionEpoch != ref.read(sessionEpochProvider)() ||
+        queue.scope != ref.read(homeRepositoryProvider).accountScope ||
+        !video.id.isValid) {
+      return;
+    }
+    final existing = queue.indexOf(video.id);
+    if (existing == 0) return;
+    final registry = ref.read(watchLaterQueueRegistryProvider);
+    if (!identical(registry.peek(id), queue)) return;
+    var retained = queue;
+    if (existing < 0 &&
+        queue.items.length >= WatchLaterQueueRegistry.maximumItems) {
+      final removed = ref.read(watchLaterRemovalProvider(queue.scope)).removed;
+      retained = queue.withoutRemoved(removed, current: current);
+      if (retained.items.length >= WatchLaterQueueRegistry.maximumItems) return;
+    }
+    final updated = retained.prependWatchLater(
+      existing < 0
+          ? WatchLaterQueueItem(video: video, aid: video.aid)
+          : queue.items[existing],
+    );
+    registry.update(updated);
+    state = PlaybackQueueState(queue: updated);
   }
 
   void rememberCurrent(VideoId current) {
@@ -92,13 +127,19 @@ class PlaybackQueueController extends Notifier<PlaybackQueueState> {
     return _request(queue.pages.first.page - 1, current, -1);
   }
 
-  Future<void> prepareAdjacent(VideoId current, int direction) async {
+  Future<void> prepareAdjacent(
+    VideoId current,
+    int step, {
+    VideoQueueSequence sequence = VideoQueueSequence.sequential,
+  }) async {
+    final direction = step * sequence.pageDirection;
     final pending = _pending;
     if (pending != null) await pending;
     if (!ref.mounted) return;
     var queue = state.queue;
     if (queue == null) return;
     if (queue.indexOf(current) < 0) {
+      if (sequence.adjacent(queue, current, step) != null) return;
       final page = queue.pageOf(current);
       if (page == null) return;
       await _request(page, current, direction, replace: true);
@@ -106,7 +147,9 @@ class PlaybackQueueController extends Notifier<PlaybackQueueState> {
     }
     for (var attempt = 0; attempt < 3 && ref.mounted; attempt++) {
       queue = state.queue;
-      if (queue == null || queue.adjacent(current, direction) != null) return;
+      if (queue == null || sequence.adjacent(queue, current, step) != null) {
+        return;
+      }
       if (!queue.hasPageInDirection(direction)) return;
       await (direction > 0 ? loadMore(current) : loadPrevious(current));
       if (!ref.mounted || state.message != null) return;

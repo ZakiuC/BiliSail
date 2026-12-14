@@ -33,6 +33,15 @@ export '../../../domain/playback_progress_reporting.dart';
 
 enum AppThemePreference { system, light, dark }
 
+enum AndroidInterfaceMode { automatic, standard, television }
+
+typedef AndroidDanmakuDefaults = ({
+  bool detectedTelevision,
+  double televisionScale,
+});
+
+enum TvResourceMode { automatic, standard, economy }
+
 enum WorkspaceNavigationMode { singlePage, multipleTabs, dualTabs }
 
 enum NavigationBarMode { automatic, bottom, sidebar }
@@ -108,6 +117,15 @@ enum PlaybackBackendPreference { mediaKit }
 
 enum AndroidVideoOutputPreference { renderedTexture, directTexture }
 
+enum WindowsHdrSwitch {
+  off,
+  fullscreenOnly,
+  always;
+
+  bool allows({required bool fullScreen}) =>
+      this == always || (this == fullscreenOnly && fullScreen);
+}
+
 typedef PlaybackCacheSettings = ({
   int videoForwardMiB,
   int videoBackwardMiB,
@@ -117,6 +135,11 @@ typedef PlaybackCacheSettings = ({
 final class AppSettings {
   static const defaultFont = AppFontPreference.douyinSans;
   static const defaultSidebarStyle = SidebarStyle.compact;
+  static const defaultNavigationMode = WorkspaceNavigationMode.singlePage;
+  static const defaultTvSafeInsetPercent = 4;
+  static const maxTvSafeInsetPercent = 10;
+  static const defaultPlaybackTabLimit = 16;
+  static const maxPlaybackTabLimit = 64;
   static const defaultFeaturedOverlayBackgroundOpacity = 54.0;
 
   static const defaultPlaybackCache = (
@@ -131,18 +154,23 @@ final class AppSettings {
     this.theme = AppThemePreference.system,
     this.orientation = AppOrientationPreference.automatic,
     this.appIcon = AppIconPreference.bilisail,
-    this.navigationMode = WorkspaceNavigationMode.dualTabs,
+    this.navigationMode = defaultNavigationMode,
+    this.androidInterfaceMode = AndroidInterfaceMode.automatic,
+    this.tvResourceMode = TvResourceMode.automatic,
+    this.tvSafeInsetPercent = defaultTvSafeInsetPercent,
     this.predictiveBackEnabled = true,
     this.closeTabOnMiddleClick = false,
     this.closeTabOnRightClick = false,
     this.closeTabOnDoubleClick = false,
     this.navigationBarMode = NavigationBarMode.automatic,
     this.showFeaturedNavigation = true,
+    this.fullTextTooltips = true,
     this.sidebarStyle = defaultSidebarStyle,
     this.sidebarCollapsed = false,
     this.responsiveLayout = const ResponsiveLayoutSettings.defaults(),
     this.defaultDynamicTab = DynamicPageTab.dynamic,
     this.allowConcurrentPlayback = false,
+    this.playbackTabLimit = defaultPlaybackTabLimit,
     this.font = defaultFont,
     this.interfaceScale = InterfaceScalePreference.automatic,
     this.systemFontFamily = '',
@@ -157,7 +185,8 @@ final class AppSettings {
     this.danmakuEnabled = true,
     this.danmakuShowVip = true,
     this.danmakuOpacity = 0.8,
-    this.danmakuFontScale = 1.0,
+    this._danmakuFontScale = 1.0,
+    this.androidDanmakuDefaults,
     this.danmakuSendStyle = (mode: 1, color: 0xffffff, colorful: false),
     this.autoPlay = true,
     this.featuredAutoPlay = true,
@@ -197,6 +226,7 @@ final class AppSettings {
     this.pgcResolverDefaultRegion = '',
     this.mediaCdn = MediaCdnPreference.automatic,
     this.videoDecoding = VideoDecodingPreference.automatic,
+    this.windowsHdrSwitch = WindowsHdrSwitch.off,
     this.playbackBackend = PlaybackBackendPreference.mediaKit,
     this.androidVideoOutput = AndroidVideoOutputPreference.renderedTexture,
     this.androidAudioOutput = defaultAndroidAudioOutput,
@@ -252,22 +282,28 @@ final class AppSettings {
     this.orientation = AppOrientationPreference.automatic,
     this.recommendations = const RecommendationSettings.defaults(),
     this.shortcuts = const ShortcutSettings.defaults(),
-    this.navigationMode = WorkspaceNavigationMode.dualTabs,
+    this.navigationMode = defaultNavigationMode,
+    this.androidInterfaceMode = AndroidInterfaceMode.automatic,
+    this.tvResourceMode = TvResourceMode.automatic,
+    this.tvSafeInsetPercent = defaultTvSafeInsetPercent,
     this.predictiveBackEnabled = true,
     this.closeTabOnMiddleClick = false,
     this.closeTabOnRightClick = false,
     this.closeTabOnDoubleClick = false,
     this.navigationBarMode = NavigationBarMode.automatic,
     this.showFeaturedNavigation = true,
+    this.fullTextTooltips = true,
     this.sidebarStyle = defaultSidebarStyle,
     this.sidebarCollapsed = false,
     this.responsiveLayout = const ResponsiveLayoutSettings.defaults(),
     this.defaultDynamicTab = DynamicPageTab.dynamic,
     this.allowConcurrentPlayback = false,
+    this.playbackTabLimit = defaultPlaybackTabLimit,
     this.videoCardHoverPlayback = true,
     this.highEnergyProgressEnabled = false,
     this.danmakuArea = 0.75,
-    this.danmakuFontScale = 1.0,
+    this._danmakuFontScale = 1.0,
+    this.androidDanmakuDefaults,
     this.playerControlsMode = PlayerControlsMode.click,
     this.featuredOverlayBackgroundOpacity =
         defaultFeaturedOverlayBackgroundOpacity,
@@ -320,6 +356,7 @@ final class AppSettings {
        pgcResolverDefaultRegion = '',
        mediaCdn = MediaCdnPreference.automatic,
        videoDecoding = VideoDecodingPreference.automatic,
+       windowsHdrSwitch = WindowsHdrSwitch.off,
        playbackBackend = PlaybackBackendPreference.mediaKit,
        androidVideoOutput = AndroidVideoOutputPreference.renderedTexture,
        androidAudioOutput = defaultAndroidAudioOutput,
@@ -366,17 +403,24 @@ final class AppSettings {
   final AppOrientationPreference orientation;
   final AppIconPreference appIcon;
   final WorkspaceNavigationMode navigationMode;
+  final AndroidInterfaceMode androidInterfaceMode;
+  final TvResourceMode tvResourceMode;
+  final int tvSafeInsetPercent;
   final bool predictiveBackEnabled;
   final bool closeTabOnMiddleClick;
   final bool closeTabOnRightClick;
   final bool closeTabOnDoubleClick;
   final NavigationBarMode navigationBarMode;
   final bool showFeaturedNavigation;
+  final bool fullTextTooltips;
   final SidebarStyle sidebarStyle;
   final bool sidebarCollapsed;
   final ResponsiveLayoutSettings responsiveLayout;
   final DynamicPageTab defaultDynamicTab;
   final bool allowConcurrentPlayback;
+
+  /// Zero allows unlimited playback tabs in multi-tab mode.
+  final int playbackTabLimit;
   bool get concurrentPlaybackEnabled =>
       navigationMode == WorkspaceNavigationMode.multipleTabs &&
       allowConcurrentPlayback;
@@ -397,7 +441,20 @@ final class AppSettings {
   final bool danmakuEnabled;
   final bool danmakuShowVip;
   final double danmakuOpacity;
-  final double danmakuFontScale;
+  final double _danmakuFontScale;
+  // Keep following interface changes until the user explicitly chooses a size.
+  final AndroidDanmakuDefaults? androidDanmakuDefaults;
+  double get danmakuFontScale {
+    final defaults = androidDanmakuDefaults;
+    if (defaults == null) return _danmakuFontScale;
+    final television = switch (androidInterfaceMode) {
+      AndroidInterfaceMode.automatic => defaults.detectedTelevision,
+      AndroidInterfaceMode.standard => false,
+      AndroidInterfaceMode.television => true,
+    };
+    return television ? defaults.televisionScale : _danmakuFontScale;
+  }
+
   final ({int mode, int color, bool colorful}) danmakuSendStyle;
   final bool autoPlay;
   final bool featuredAutoPlay;
@@ -446,6 +503,7 @@ final class AppSettings {
   final String pgcResolverDefaultRegion;
   final MediaCdnPreference mediaCdn;
   final VideoDecodingPreference videoDecoding;
+  final WindowsHdrSwitch windowsHdrSwitch;
   final PlaybackBackendPreference playbackBackend;
 
   final AndroidVideoOutputPreference androidVideoOutput;
@@ -523,17 +581,22 @@ final class AppSettings {
     AppOrientationPreference? orientation,
     AppIconPreference? appIcon,
     WorkspaceNavigationMode? navigationMode,
+    AndroidInterfaceMode? androidInterfaceMode,
+    TvResourceMode? tvResourceMode,
+    int? tvSafeInsetPercent,
     bool? predictiveBackEnabled,
     bool? closeTabOnMiddleClick,
     bool? closeTabOnRightClick,
     bool? closeTabOnDoubleClick,
     NavigationBarMode? navigationBarMode,
     bool? showFeaturedNavigation,
+    bool? fullTextTooltips,
     SidebarStyle? sidebarStyle,
     bool? sidebarCollapsed,
     ResponsiveLayoutSettings? responsiveLayout,
     DynamicPageTab? defaultDynamicTab,
     bool? allowConcurrentPlayback,
+    int? playbackTabLimit,
     AppFontPreference? font,
     InterfaceScalePreference? interfaceScale,
     String? systemFontFamily,
@@ -586,6 +649,7 @@ final class AppSettings {
     String? pgcResolverDefaultRegion,
     MediaCdnPreference? mediaCdn,
     VideoDecodingPreference? videoDecoding,
+    WindowsHdrSwitch? windowsHdrSwitch,
     PlaybackBackendPreference? playbackBackend,
     AndroidVideoOutputPreference? androidVideoOutput,
     AndroidAudioOutput? androidAudioOutput,
@@ -633,6 +697,9 @@ final class AppSettings {
     orientation: orientation ?? this.orientation,
     appIcon: appIcon ?? this.appIcon,
     navigationMode: navigationMode ?? this.navigationMode,
+    androidInterfaceMode: androidInterfaceMode ?? this.androidInterfaceMode,
+    tvResourceMode: tvResourceMode ?? this.tvResourceMode,
+    tvSafeInsetPercent: tvSafeInsetPercent ?? this.tvSafeInsetPercent,
     predictiveBackEnabled: predictiveBackEnabled ?? this.predictiveBackEnabled,
     closeTabOnMiddleClick: closeTabOnMiddleClick ?? this.closeTabOnMiddleClick,
     closeTabOnRightClick: closeTabOnRightClick ?? this.closeTabOnRightClick,
@@ -640,12 +707,14 @@ final class AppSettings {
     navigationBarMode: navigationBarMode ?? this.navigationBarMode,
     showFeaturedNavigation:
         showFeaturedNavigation ?? this.showFeaturedNavigation,
+    fullTextTooltips: fullTextTooltips ?? this.fullTextTooltips,
     sidebarStyle: sidebarStyle ?? this.sidebarStyle,
     sidebarCollapsed: sidebarCollapsed ?? this.sidebarCollapsed,
     responsiveLayout: responsiveLayout ?? this.responsiveLayout,
     defaultDynamicTab: defaultDynamicTab ?? this.defaultDynamicTab,
     allowConcurrentPlayback:
         allowConcurrentPlayback ?? this.allowConcurrentPlayback,
+    playbackTabLimit: playbackTabLimit ?? this.playbackTabLimit,
     font: font ?? this.font,
     interfaceScale: interfaceScale ?? this.interfaceScale,
     systemFontFamily: systemFontFamily ?? this.systemFontFamily,
@@ -663,7 +732,10 @@ final class AppSettings {
     danmakuEnabled: danmakuEnabled ?? this.danmakuEnabled,
     danmakuShowVip: danmakuShowVip ?? this.danmakuShowVip,
     danmakuOpacity: danmakuOpacity ?? this.danmakuOpacity,
-    danmakuFontScale: danmakuFontScale ?? this.danmakuFontScale,
+    danmakuFontScale: danmakuFontScale ?? _danmakuFontScale,
+    androidDanmakuDefaults: danmakuFontScale == null
+        ? androidDanmakuDefaults
+        : null,
     danmakuSendStyle: danmakuSendStyle ?? this.danmakuSendStyle,
     autoPlay: autoPlay ?? this.autoPlay,
     featuredAutoPlay: featuredAutoPlay ?? this.featuredAutoPlay,
@@ -725,6 +797,7 @@ final class AppSettings {
         pgcResolverDefaultRegion ?? this.pgcResolverDefaultRegion,
     mediaCdn: mediaCdn ?? this.mediaCdn,
     videoDecoding: videoDecoding ?? this.videoDecoding,
+    windowsHdrSwitch: windowsHdrSwitch ?? this.windowsHdrSwitch,
     playbackBackend: playbackBackend ?? this.playbackBackend,
     androidVideoOutput: androidVideoOutput ?? this.androidVideoOutput,
     androidAudioOutput: androidAudioOutput ?? this.androidAudioOutput,
@@ -833,6 +906,14 @@ final class AppSettings {
         value >= min && value <= maximumPlaybackCacheMiB ? value : fallback;
     final subtitleFamily = family(subtitleSystemFontFamily);
     return copyWith(
+      tvSafeInsetPercent:
+          tvSafeInsetPercent >= 0 && tvSafeInsetPercent <= maxTvSafeInsetPercent
+          ? tvSafeInsetPercent
+          : defaultTvSafeInsetPercent,
+      playbackTabLimit:
+          playbackTabLimit >= 0 && playbackTabLimit <= maxPlaybackTabLimit
+          ? playbackTabLimit
+          : defaultPlaybackTabLimit,
       playbackCache: (
         videoForwardMiB: cacheMiB(
           playbackCache.videoForwardMiB,
@@ -892,7 +973,9 @@ final class AppSettings {
         defaultFeaturedOverlayBackgroundOpacity,
       ),
       danmakuOpacity: bounded(danmakuOpacity, .2, 1, .8),
-      danmakuFontScale: bounded(danmakuFontScale, .2, 1.5, 1),
+      danmakuFontScale: androidDanmakuDefaults == null
+          ? bounded(danmakuFontScale, .2, 1.5, 1)
+          : null,
       danmakuSendStyle: (
         colorful: danmakuSendStyle.colorful,
         mode: const [1, 4, 5].contains(danmakuSendStyle.mode)

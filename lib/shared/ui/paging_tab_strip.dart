@@ -1,6 +1,7 @@
 import '../../core/presentation/motion_preferences.dart';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 
@@ -19,8 +20,10 @@ final class PagingTabStrip<T extends Object> extends StatefulWidget {
     this.progress,
     this.progressTabs,
     this.itemKey,
+    this.focusNodeFor,
     this.spacing = 3,
     this.fullWidthIndicator = false,
+    this.filledSelection = false,
     this.indicatorHeight = 2,
     this.unselectedColor,
   });
@@ -35,8 +38,10 @@ final class PagingTabStrip<T extends Object> extends StatefulWidget {
   /// Full pager order when this strip shows only one navigation group.
   final List<T>? progressTabs;
   final Key Function(T)? itemKey;
+  final FocusNode? Function(BuildContext, T)? focusNodeFor;
   final double spacing, indicatorHeight;
   final bool fullWidthIndicator;
+  final bool filledSelection;
   final Color? unselectedColor;
 
   @override
@@ -49,6 +54,7 @@ final class _PagingTabStripState<T extends Object>
   final _rowKey = GlobalKey();
   final _itemKeys = <T, GlobalKey>{};
   bool _scrollPending = false;
+  ({double start, int target, List<double> weights})? _selectionFade;
   int _indexOf(T? value) => value == null
       ? 0
       : widget.tabs.indexOf(value).clamp(0, widget.tabs.length - 1);
@@ -71,6 +77,31 @@ final class _PagingTabStripState<T extends Object>
     return from + (to - from) * (value - start);
   }
 
+  double _weight(int index, double position) {
+    final fade = _selectionFade;
+    if (fade == null) return (1 - (position - index).abs()).clamp(0, 1);
+    final t = ((position - fade.start) / (fade.target - fade.start)).clamp(
+      0.0,
+      1.0,
+    );
+    return fade.weights[index] * (1 - t) + (index == fade.target ? t : 0);
+  }
+
+  void _fadeTo(int target) {
+    final start = _position;
+    if (start == target || shouldReduceMotion(context)) {
+      _selectionFade = null;
+      return;
+    }
+    // Keep scrolling with the pager, but crossfade directly between pills.
+    // Retarget from the current blend if another tap interrupts the transition.
+    _selectionFade = (
+      start: start,
+      target: target,
+      weights: List.generate(widget.tabs.length, (i) => _weight(i, start)),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -88,6 +119,9 @@ final class _PagingTabStripState<T extends Object>
   }
 
   void _onProgressChanged() {
+    if (_selectionFade case final fade? when _position == fade.target) {
+      _selectionFade = null;
+    }
     if (WidgetsBinding.instance.schedulerPhase ==
         SchedulerPhase.persistentCallbacks) {
       _followProgress();
@@ -148,6 +182,15 @@ final class _PagingTabStripState<T extends Object>
       oldWidget.progress?.removeListener(_onProgressChanged);
       widget.progress?.addListener(_onProgressChanged);
     }
+    if (!widget.filledSelection ||
+        widget.value == null ||
+        !identical(oldWidget.progress, widget.progress) ||
+        !listEquals(oldWidget.tabs, widget.tabs) ||
+        !listEquals(oldWidget.progressTabs, widget.progressTabs)) {
+      _selectionFade = null;
+    } else if (oldWidget.value != widget.value && oldWidget.value != null) {
+      _fadeTo(_indexOf(widget.value));
+    }
     if (oldWidget.value != widget.value && widget.value != null) {
       final target = _indexOf(widget.value).toDouble();
       if (widget.progress?.isAttached == true) {
@@ -172,6 +215,17 @@ final class _PagingTabStripState<T extends Object>
       final colors = Theme.of(context).colorScheme;
       final position = _position;
       final inactive = widget.unselectedColor ?? colors.onSurface;
+      double weight(int index) =>
+          widget.value == null ? 0 : _weight(index, position);
+
+      Color fillColor(int index) {
+        final opacity = weight(index);
+        if (opacity == 0) return Colors.transparent;
+        // Interpolating RGB toward transparent black darkens the pill mid-fade.
+        final fill = colors.primaryContainer;
+        return fill.withValues(alpha: fill.a * opacity);
+      }
+
       return CustomPaint(
         foregroundPainter: _PagingIndicatorPainter(
           rowKey: _rowKey,
@@ -183,7 +237,7 @@ final class _PagingTabStripState<T extends Object>
           color: colors.primary,
           height: widget.indicatorHeight,
           fullWidth: widget.fullWidthIndicator,
-          visible: widget.value != null,
+          visible: !widget.filledSelection && widget.value != null,
         ),
         child: Row(
           key: _rowKey,
@@ -198,20 +252,18 @@ final class _PagingTabStripState<T extends Object>
                     selected: widget.value == tab,
                     child: TextButton(
                       key: widget.itemKey?.call(tab),
+                      focusNode: widget.focusNodeFor?.call(context, tab),
                       onPressed: () => widget.onSelected(tab),
                       style: widget.buttonStyle.copyWith(
                         animationDuration: Duration.zero,
+                        backgroundColor: widget.filledSelection
+                            ? WidgetStatePropertyAll(fillColor(index))
+                            : null,
                         foregroundColor: WidgetStatePropertyAll(
-                          Color.lerp(
-                            inactive,
-                            colors.primary,
-                            widget.value == null
-                                ? 0
-                                : (1 - (position - index).abs()).clamp(0, 1),
-                          ),
+                          Color.lerp(inactive, colors.primary, weight(index)),
                         ),
                       ),
-                      child: widget.fullWidthIndicator
+                      child: widget.fullWidthIndicator || widget.filledSelection
                           ? widget.labelBuilder(context, tab)
                           : Column(
                               mainAxisAlignment: MainAxisAlignment.center,

@@ -1,5 +1,6 @@
-import 'dart:convert';
 import 'dart:async';
+import 'dart:convert';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:bili_api/bili_api.dart';
@@ -418,6 +419,10 @@ void main() {
               },
             });
           }
+          if (uri.path == '/x/web-interface/region/feed/rcmd' &&
+              uri.queryParameters['display_id'] == '3') {
+            return _jsonResponse({'code': 62013});
+          }
           return _jsonResponse({
             'code': 0,
             'data': switch (uri.path) {
@@ -431,9 +436,22 @@ void main() {
                   {'goto': 'live', 'title': 'Live card'},
                 ],
               },
-              '/x/web-interface/newlist' => {
-                'archives': [entry],
-                'page': {'count': 41},
+              '/x/web-interface/region/feed/rcmd' => {
+                'archives': uri.queryParameters['display_id'] == '2'
+                    ? [
+                        {
+                          'bvid': entry['bvid'],
+                          'cid': 77,
+                          'title': 'Animal video',
+                          'cover': '//i0.hdslb.com/animal.jpg',
+                          'author': {'mid': 7, 'name': '动物 UP'},
+                          'duration': 60,
+                          'pubdate': 1700000000,
+                          'rec_reason': '动物推荐',
+                          'stat': {'view': 42, 'danmaku': 2, 'like': 3},
+                        },
+                      ]
+                    : [],
               },
               '/x/web-interface/ranking/v2' => {
                 'list': [entry],
@@ -454,12 +472,37 @@ void main() {
       expect(recommended.nextCursor, '3');
       expect(requests.last.queryParameters['fresh_idx'], '2');
       expect(requests.last.queryParameters['w_rid'], isNotNull);
-      final region = await client.getRegionalVideos(categoryId: '3', page: 2);
+      final region = await client.getRegionalVideos(
+        categoryId: '1024',
+        page: 2,
+      );
       expect(region.hasMore, isTrue);
-      expect(requests.last.queryParameters['rid'], '3');
-      expect(requests.last.queryParameters['pn'], '2');
+      expect(region.nextCursor, '3');
+      final animal = region.items.single;
+      expect(animal.title, 'Animal video');
+      expect(animal.coverUrl, Uri.parse('https://i0.hdslb.com/animal.jpg'));
+      expect(animal.ownerName, '动物 UP');
+      expect(animal.ownerMid, '7');
+      expect(animal.previewCid, '77');
+      expect(animal.likeCount, 3);
+      expect(animal.categoryName, isNull);
+      expect(animal.recommendationReason, '动物推荐');
+      expect(requests.last.path, '/x/web-interface/region/feed/rcmd');
+      expect(requests.last.queryParameters, {
+        'from_region': '1024',
+        'display_id': '2',
+        'request_cnt': '15',
+        'device': 'web',
+        'plat': '30',
+        'w_rid': isNotEmpty,
+        'wts': isNotEmpty,
+      });
       expect(
-        (await client.getRegionalVideos(categoryId: '3', page: 3)).hasMore,
+        (await client.getRegionalVideos(categoryId: '1024', page: 3)).hasMore,
+        isFalse,
+      );
+      expect(
+        (await client.getRegionalVideos(categoryId: '1024')).hasMore,
         isFalse,
       );
       final ranking = await client.getRanking(categoryId: '1008');
@@ -613,23 +656,25 @@ void main() {
 
   test('QR poll captures scoped cookies and maps state', () async {
     final jar = ApiCookieJar();
+    final response = _jsonResponse(
+      {
+        'code': 0,
+        'data': {'code': 0},
+      },
+      headers: {
+        'set-cookie': ['SESSDATA=secret; Domain=.bilibili.com; Path=/; Secure'],
+      },
+    );
     final client = BiliApiClient(
       cookieJar: jar,
-      transport: _FakeTransport(
-        (uri, _) async => _jsonResponse(
-          {
-            'code': 0,
-            'data': {'code': 0},
-          },
-          headers: {
-            'set-cookie': [
-              'SESSDATA=secret; Domain=.bilibili.com; Path=/; Secure',
-            ],
-          },
-        ),
-      ),
+      transport: _FakeTransport((uri, _) async => response),
+      // Cookie processing runs after risk inspection and before mapping.
+      // Poison the buffer to prove mapping reuses the inspected envelope.
+      onCookiesChanged: () async =>
+          response.body.fillRange(0, response.body.length, 0xff),
     );
     expect((await client.pollQr('test-key')).status, ApiQrStatus.confirmed);
+    expect(response.body.first, 0xff);
     expect(
       jar.headerFor(Uri.https('api.bilibili.com', '/x')),
       'SESSDATA=secret',
@@ -709,21 +754,54 @@ void main() {
     expect(navCalls, 1);
   });
 
-  test('5xx read is retried within a bounded count', () async {
-    var calls = 0;
-    final client = BiliApiClient(
-      transport: _FakeTransport((uri, _) async {
-        calls++;
-        if (calls < 3) return ApiHttpResponse(503, Uint8List(0), const {});
-        return _jsonResponse({
-          'code': 0,
-          'data': {'list': [], 'no_more': true},
-        });
-      }),
-    );
-    expect((await client.getPopular()).items, isEmpty);
-    expect(calls, 3);
-  });
+  test(
+    '5xx retries never leak a small envelope into a large success',
+    () async {
+      var calls = 0;
+      final client = BiliApiClient(
+        transport: _FakeTransport((uri, _) async {
+          calls++;
+          if (calls < 3) {
+            return ApiHttpResponse(503, utf8.encode('{"code":-403}'), const {});
+          }
+          return _jsonResponse({
+            'code': 0,
+            'padding': 'x' * (64 * 1024),
+            'data': {'list': [], 'no_more': true},
+          });
+        }),
+      );
+      expect((await client.getPopular()).items, isEmpty);
+      expect(calls, 3);
+    },
+  );
+
+  for (final (body, expected) in [
+    ('<html>invalid</html>', ApiFailureCategory.protocol),
+    ('[]', ApiFailureCategory.protocol),
+    ('{"code":-403}', ApiFailureCategory.permission),
+    ('{"code":-101}', ApiFailureCategory.authentication),
+  ]) {
+    test('ordinary GET classifies $body without retry', () async {
+      var calls = 0;
+      final client = BiliApiClient(
+        transport: _FakeTransport((uri, _) async {
+          calls++;
+          return ApiHttpResponse(200, utf8.encode(body), const {});
+        }),
+      );
+      addTearDown(client.close);
+      await expectLater(
+        client.getVideoBvidByAid('170001'),
+        throwsA(
+          isA<ApiFailure>()
+              .having((e) => e.category, 'category', expected)
+              .having((e) => e.endpointId, 'endpoint', 'video_link'),
+        ),
+      );
+      expect(calls, 1);
+    });
+  }
 
   test('small danmaku protobuf is decoded and truncated data fails', () {
     // DmSegMobileReply.elems = field 1; DanmakuElem.progress = 2,
@@ -766,6 +844,39 @@ void main() {
     expect(items.last.content, 'test');
   });
 
+  for (final length in [32 * 1024, 32 * 1024 + 1]) {
+    test('maps $length bytes in wire order on the decode isolate', () async {
+      // Three deliberately unsorted elements followed by an unknown field.
+      final entries = [
+        for (final id in [3, 1, 2]) ...[10, 7, 8, id, 16, id, 58, 1, 65],
+      ];
+      final padding = length - entries.length - 4;
+      final bytes = Uint8List(length)
+        ..setAll(0, [
+          ...entries,
+          18,
+          128 | (padding & 127),
+          128 | ((padding >> 7) & 127),
+          padding >> 14,
+        ]);
+      final client = BiliApiClient(
+        transport: _FakeTransport(
+          (_, _) async => ApiHttpResponse(200, bytes, const {}),
+        ),
+      );
+      addTearDown(client.close);
+      final (port, ids) = await client.mapDanmakuSegment(
+        '12345',
+        1,
+        _mapSegment,
+      );
+      expect(port == Isolate.current.controlPort, length <= 32 * 1024);
+      expect(ids, ['3', '1', '2']);
+      final raw = await client.getDanmakuSegment('12345', 1);
+      expect(raw.map((item) => item.id), ids);
+    });
+  }
+
   test('completed decode is discarded after source cancellation', () async {
     final bytes = _largeDanmakuBytes();
     final entered = Completer<void>();
@@ -780,9 +891,10 @@ void main() {
         return release.future;
       },
     );
-    final request = client.getDanmakuSegment(
+    final request = client.mapDanmakuSegment(
       '12345',
       1,
+      _mapSegment,
       context: ApiRequestContext(cancellation: cancellation),
     );
     await entered.future;
@@ -896,6 +1008,9 @@ void main() {
     expect(calls, 6);
   });
 }
+
+(SendPort, List<String>) _mapSegment(List<ApiDanmakuItem> items) =>
+    (Isolate.current.controlPort, [for (final item in items) item.id]);
 
 Uint8List _largeDanmakuBytes() {
   const entry = <int>[

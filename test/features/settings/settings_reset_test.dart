@@ -14,6 +14,73 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  for (final detected in [true, false]) {
+    test(
+      'Android follows TV mode until a size is saved (TV detected: $detected)',
+      () async {
+        final database = AppDatabase(NativeDatabase.memory());
+        addTearDown(database.close);
+        const android = TargetPlatform.android;
+        final repository = SqliteSettingsRepository(
+          database,
+          defaultDanmakuFontScale: danmakuFontScaleForPlatform(android),
+          androidDanmakuDefaults: (
+            detectedTelevision: detected,
+            televisionScale: danmakuFontScaleForPlatform(
+              android,
+              television: true,
+            ),
+          ),
+        );
+        final automatic = detected ? .85 : .6;
+        expect((await repository.load()).danmakuFontScale, automatic);
+        await database.writeSetting(
+          'preferences.v1',
+          '{"danmakuFontScale":"invalid"}',
+        );
+        final container = ProviderContainer(
+          overrides: [
+            settingsRepositoryProvider.overrideWithValue(repository),
+            settingsDefaultsProvider.overrideWithValue(repository.defaults),
+          ],
+        );
+        addTearDown(container.dispose);
+        final loaded = await container.read(settingsControllerProvider.future);
+        expect(loaded.danmakuFontScale, automatic);
+        final controller = container.read(settingsControllerProvider.notifier);
+        Future<void> checkScale(double expected) async {
+          expect(
+            container
+                .read(settingsControllerProvider)
+                .requireValue
+                .danmakuFontScale,
+            expected,
+          );
+          expect((await repository.load()).danmakuFontScale, expected);
+        }
+
+        await controller.setDanmakuOpacity(.7);
+        await controller.setAndroidInterfaceMode(AndroidInterfaceMode.standard);
+        await checkScale(.6);
+        await controller.setAndroidInterfaceMode(
+          AndroidInterfaceMode.television,
+        );
+        await checkScale(.85);
+        await controller.setDanmakuFontScale(.6);
+        await checkScale(.6);
+        await controller.setAndroidInterfaceMode(
+          AndroidInterfaceMode.automatic,
+        );
+        await checkScale(.6);
+        await controller.resetToDefaults();
+        await checkScale(automatic);
+        await controller.setAndroidInterfaceMode(
+          AndroidInterfaceMode.television,
+        );
+        await checkScale(.85);
+      },
+    );
+  }
   for (final platform in [
     TargetPlatform.android,
     TargetPlatform.windows,
@@ -25,7 +92,6 @@ void main() {
       addTearDown(database.close);
       final repository = SqliteSettingsRepository(
         database,
-        defaultNavigationMode: workspaceNavigationModeForPlatform(platform),
         defaultRecommendationSource: recommendationSourceForPlatform(platform),
         defaultShortcuts: shortcutSettingsForPlatform(platform),
         defaultHighEnergyProgressEnabled: highEnergyProgressEnabledForPlatform(
@@ -38,6 +104,7 @@ void main() {
           platform,
         ),
         defaultHomeCardCoverRatio: homeCardCoverRatioForPlatform(platform),
+        defaultFullTextTooltips: fullTextTooltipsForPlatform(platform),
       );
       final expectedHomeRatio = switch (platform) {
         TargetPlatform.android || TargetPlatform.iOS => CardCoverRatio.standard,
@@ -47,6 +114,7 @@ void main() {
           ? CardCoverRatio.widescreen
           : CardCoverRatio.standard;
       final defaults = await repository.load();
+      expect(defaults.navigationMode, WorkspaceNavigationMode.singlePage);
       expect(
         defaults.responsiveLayout.cardCoverRatioFor(CardCoverGroup.home),
         expectedHomeRatio,
@@ -77,6 +145,7 @@ void main() {
           closeTabOnRightClick: true,
           closeTabOnDoubleClick: true,
           allowConcurrentPlayback: true,
+          playbackTabLimit: 4,
           font: AppFontPreference.installed,
           systemFontFamily: 'Custom font',
           cacheImages: false,
@@ -99,6 +168,7 @@ void main() {
           ),
           autoCollapsePlaybackSidebar: true,
           videoCardHoverPlayback: !defaults.videoCardHoverPlayback,
+          fullTextTooltips: !defaults.fullTextTooltips,
           continuousPlayback: true,
           continuousRelatedPlayback: true,
           preferredQuality: 120,
@@ -169,6 +239,7 @@ void main() {
         expect(settings.responsiveLayout.playbackSidebarWidth, 380);
         expect(settings.checkPrereleaseUpdates, isFalse);
         expect(settings.navigationMode, defaults.navigationMode);
+        expect(settings.playbackTabLimit, 16);
         expect(
           settings.recommendations.source,
           defaults.recommendations.source,
@@ -192,6 +263,10 @@ void main() {
         expect(settings.danmakuFontFamily, 'HarmonyOS Sans');
         expect(settings.androidAudioOutput, defaultAndroidAudioOutput);
         expect(settings.playerControlsMode, defaults.playerControlsMode);
+        expect(
+          settings.fullTextTooltips,
+          fullTextTooltipsForPlatform(platform),
+        );
         expect(
           settings.videoCardHoverPlayback,
           defaults.videoCardHoverPlayback,

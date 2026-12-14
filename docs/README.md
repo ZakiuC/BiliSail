@@ -10,6 +10,8 @@
 
 | 文档 | 内容 |
 | --- | --- |
+| [消息 gRPC 与收藏夹读取](validation/grpc-messages-and-favorites.md) | 私信与未读数按账号选择协议，系统通知分页，收藏夹与视频互动状态读取，风控和验证范围 |
+| [Android TV 全功能实施方案](android-tv/README.md) | 实施中。电视遥控器交互、现有 Android 功能覆盖、双架构 APK、开发顺序和逐项验收表 |
 | [精选视频流接入提案](ui-redesign/featured-video-feed-2026-11-28.md) | Windows 精选与移动 Story 请求、游客抽样、宽窄屏样式稿及播放手势设计 |
 | [互动视频](validation/interactive-video.md) | 剧情节点与片尾选项、同 CID 分支、公开只读验证 |
 | [macOS 评论选图与窗口归属](validation/macos-comment-image-picker-2026-11-18.md) | 显式调用视图、异步 sheet、重入／关闭保护和平台验证边界 |
@@ -31,6 +33,7 @@
 | [点播提前截断错误恢复](validation/prefetch-read-error-coverage-2026-11-15.md) | 提前读断分类遗漏、TLS／分片错误审查、统一恢复入口及缓存耗尽前回归 |
 | [桌面滚轮动画与参数](validation/scroll-animation-switch-2026-11-15.md) | 弹簧／Chromium／多平台平滑、曲线与倍率、设置持久化、嵌套与标签状态及未构建边界 |
 | [密码／短信 App 登录](validation/password-sms-app-login-2026-11-15.md) | App 双凭据、真实 -105／fullpage 验证、注册刷新与取消、推荐设置提示移除 |
+| [App 登录凭据自动续期](validation/app-session-refresh-2026-12-12.md) | Android Passport 授权检查、凭据轮换、旧授权确认、失败恢复与升级兼容 |
 | [Windows 有声停帧](validation/windows-video-freeze-2026-11-15.md) | 硬解 warning、音频进度掩盖视频故障、整对有界恢复及原生故障注入边界 |
 | [Android 缓冲与重加载排查](validation/android-rebuffer-reload-2026-11-15.md) | 小米 Android 16 日志、真实缓存暂停与充足缓存时重开、静默探测／回退缓存边界及归因限制 |
 | [全平台 WebView 与 Linux 登录](validation/webview-all-linux-2026-11-14.md) | webview_all 迁移、私有 Cookie、Linux 原生与 helper 打包验证 |
@@ -119,7 +122,7 @@
 | [应用图标](../assets/branding/README.md) | 小电视与船帆角标、保留候选方案、官网参考和平台资源 |
 | [应用图标切换](validation/app-icon-switching.md) | 哔帆／原始小电视、各平台生效范围、持久化与验证边界 |
 | [CI/CD 与安装包](validation/ci-cd.md) | GitHub Actions 五端构建、Android 固定签名、Windows 安装包、macOS arm64／Intel x64 DMG、iOS 未签名 IPA、Linux Flatpak／AppImage 与预览 Release 草稿 |
-| [iOS 与 Linux 平台接入](validation/ios-linux.md) | iOS 未签名 IPA、Linux Flatpak／AppImage、原生封装、网页登录限制及未验收项 |
+| [iOS 与 Linux 平台接入](validation/ios-linux.md) | iOS 未签名 IPA、Linux Flatpak／AppImage／DEB、原生封装、网页登录限制及未验收项 |
 | [近期三项界面修复与发布验收](validation/ui-fixes-release-2026-10-09.md) | 顶部标签跟随、点击控件鼠标保护、滑动封面保留的 Windows 构建与测试 |
 | [macOS 发布启动与安全存储](validation/macos-release-startup.md) | ad-hoc 权限约束、传统 Keychain、同产物启动／跨进程凭据验证与升级验收 |
 | [macOS 双标签播放崩溃](validation/macos-dual-playback-crash.md) | 原生 multiview 断言、窗口能力检查、应用内双标签与验证边界 |
@@ -132,7 +135,7 @@
 | [空间与消息反馈修复](validation/profile-message-fixes-2026-11-05.md) | 空间头图徽章、隐私提示与操作、私信助手入口及宽窄屏通知布局 |
 | [UP 主主页应用内举报](validation/profile-report-2026-11-05.md) | 内容多选、可选理由、空间 Cookie/CSRF 单次提交、账号隔离与验证边界 |
 | [搜索历史与热搜](validation/search-discovery-2026-11-01.md) | 居中搜索动效、宽窄屏入口、账号历史存储、热搜协议与自动验证边界 |
-| [密码、短信与移动登录窗口](validation/password-sms-login.md) | 三种 Web 登录、交互验证码、安全会话与小屏/键盘布局 |
+| [密码、短信与移动登录窗口](validation/password-sms-login.md) | 历史网页登录实现与布局记录，现行入口见[统一登录](unified-login-design.md) |
 | [播放、直播与弹幕](playback-and-danmaku.md) | DASH 分轨、播放状态机、直播连接、渲染时钟与性能 |
 | [PiliPlus 播放入口与双后端换源复用](validation/player-source-reuse-2026-11-12.md) | EDL、SDK 事件、取消额外音频轮询、兼容实例复用与 fvp 平台边界 |
 | [media_kit 与 fvp 播放后端重构方案](player-backend-refactor-design.md) | 共享状态机、原生适配接口、两端行为差异、迁移顺序与验收矩阵；[实施与验证](validation/player-backend-refactor-2026-11-08.md) |
@@ -159,6 +162,7 @@
 | [弹幕调度与图像缓存合成优化](validation/playback-composition-performance-2026-10-28.md) | 当前播放链路、静止/等待停帧、PiliPlus 设计取舍和 Windows Profile 对照 |
 | [滚动与混合弹幕性能复查](validation/scrolling-mixed-danmaku-performance-2026-10-28.md) | 逐帧分配、直接绘制、混合覆盖顺序和图集候选对照 |
 | [首页推荐与三类播放性能热点](validation/performance-hotspots-2026-10-11.md) | 当前源码定位、图片／播放器／影视／直播结构探针、优化优先级与验收方案 |
+| [工作区、弹幕、图片与下载优化](validation/performance-2026-12-13.md) | 动态长跳、隐藏页布局、压力回收、章节与聊天更新、下载与 API 调度的工作量对照和回归边界 |
 | [Windows 播放器与网页 GPU 对照分析](validation/windows-player-gpu-analysis-2026-10-12.md) | copy-back、ANGLE／纹理复制、空弹幕调度、纯视频 GPU 实测与优化顺序 |
 | [Windows 公开 4K60 播放性能](validation/windows-4k60-playback-2026-11-05.md) | Blender 公开素材、实际硬解、弹幕／控件叠加、Profile 稳态采样与瓶颈边界 |
 | [Android 4K60 播放热点](validation/android-4k60-playback-2026-11-05.md) | 真机硬解／高刷合成、Perfetto 热点、HTTP 弱网模拟及音画同步边界 |
@@ -232,7 +236,7 @@
 | [Windows 播放窗打开性能](validation/dual-playback-open-performance-2026-10-28.md) | 首帧前同步等帧热点、窗口初始尺寸、Profile 前后对照与验收 |
 | [云端进度与续播](validation/cloud-playback-progress.md) | 播放进度上报、本地优先/云端补充、账号和源隔离、Windows 验证边界 |
 | [点播打开优化](validation/playback-startup.md) | CDN 对照、共享准备预算、可取消外部音轨加载和 Windows 竞态验证 |
-| [云端观看历史](validation/cloud-watch-history.md) | 当前账号云列表、游标分页、统计补齐与观看日期、离线验证边界 |
+| [云端观看历史](validation/cloud-watch-history.md) | 当前账号云列表、游标分页、观看进度与日期、离线验证边界 |
 | [界面控件与设置](validation/ui-controls.md) | 播放配置、头像、动态/直播卡、空降助手和账户交互验证 |
 | [工作区弹窗一致性](validation/workspace-dialogs.md) | 双/多标签统一窗口内弹层、双 View 路由归属及回归验证 |
 | [播放页与评论交互](validation/video-comments.md) | 官方桌面风格双标签、折叠合集、评论与楼中楼触底自动加载及验证 |

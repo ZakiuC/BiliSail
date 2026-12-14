@@ -6,6 +6,17 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('only Android and iOS disable full text tooltips by default', () {
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    for (final platform in TargetPlatform.values) {
+      debugDefaultTargetPlatformOverride = platform;
+      expect(defaultFullTextTooltips, switch (platform) {
+        TargetPlatform.android || TargetPlatform.iOS => false,
+        _ => true,
+      });
+    }
+  });
+
   test('only Android and iOS default to App recommendations', () {
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     for (final platform in TargetPlatform.values) {
@@ -104,21 +115,6 @@ void main() {
       }
       for (final platform in [TargetPlatform.windows, TargetPlatform.macOS]) {
         expect(workspaceHeaderVisibleForPlatform(platform), isTrue);
-      }
-    },
-  );
-  test(
-    'Android and iOS default to single page and other platforms to dual tabs',
-    () {
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
-      for (final platform in TargetPlatform.values) {
-        debugDefaultTargetPlatformOverride = platform;
-        final expected =
-            platform == TargetPlatform.android || platform == TargetPlatform.iOS
-            ? WorkspaceNavigationMode.singlePage
-            : WorkspaceNavigationMode.dualTabs;
-        expect(workspaceNavigationModeForPlatform(platform), expected);
-        expect(defaultWorkspaceNavigationMode, expected);
       }
     },
   );

@@ -192,13 +192,13 @@ final class _GrpcTransport implements ApiGrpcTransport {
   @override
   Future<ApiHttpResponse> postGrpc(
     Uri uri, {
-    required Uint8List body,
+    required Uint8List bytes,
     required Map<String, String> headers,
     required Duration timeout,
     ApiCancellation? cancellation,
   }) async {
     requests.add(_Attempt(uri, headers, body));
-    return ApiHttpResponse(200, this.body, {
+    return ApiHttpResponse(200, body, {
       'grpc-status': ['$grpcStatus'],
     });
   }

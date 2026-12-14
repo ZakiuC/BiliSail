@@ -1,9 +1,18 @@
 import '../../support/material_tooltip_finder.dart';
 
+import 'package:bilisail/core/presentation/television_scope.dart';
+
 import 'dart:async';
+import 'dart:convert';
+
+import 'package:bilisail/shared/ui/television_card_focus.dart';
 
 import 'package:bilisail/domain/comment_target.dart';
 import 'package:bilisail/domain/dynamic_post.dart';
+import 'package:bilisail/domain/request_cancellation.dart';
+import 'package:bilisail/features/image_viewer/application/image_viewer_controller.dart';
+import 'package:bilisail/features/image_viewer/domain/original_image.dart';
+import 'package:bilisail/shared/ui/image_viewer.dart';
 import 'package:bilisail/shared/ui/workspace_link.dart';
 import 'package:bilisail/features/comments/domain/comments_repository.dart';
 import 'package:bilisail/features/auth/application/auth_controller.dart';
@@ -24,6 +33,21 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/dynamic_fakes.dart';
 import '../../support/input_test_app.dart';
+import '../../support/television_test_host.dart';
+
+class _OfflineImages implements OriginalImageRepository {
+  @override
+  Future<OriginalImage> load(
+    Uri source,
+    RequestCancellation cancellation,
+  ) async => OriginalImage(
+    bytes: base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAarVyFEAAAAASUVORK5CYII=',
+    ),
+    width: 1,
+    height: 1,
+  );
+}
 
 void main() {
   late DynamicAuthFake auth;
@@ -55,6 +79,7 @@ void main() {
     double keyboardInset = 0,
     double scale = 1,
     DynamicPost? value,
+    bool television = false,
     void Function(String)? onOpenCommentLink,
   }) async {
     await tester.binding.setSurfaceSize(Size(width, height));
@@ -68,6 +93,7 @@ void main() {
             ),
           authRepositoryProvider.overrideWithValue(auth),
           dynamicRepositoryProvider.overrideWithValue(repository),
+          originalImageRepositoryProvider.overrideWithValue(_OfflineImages()),
           commentsRepositoryProvider.overrideWith((ref, type) {
             types.add(type);
             return comments;
@@ -79,7 +105,14 @@ void main() {
               textScaler: TextScaler.linear(scale),
               viewInsets: EdgeInsets.only(bottom: keyboardInset),
             ),
-            child: AppNoticeHost(child: child!),
+            child: TelevisionScope(
+              enabled: television,
+              safeInsetPercent: 4,
+              economy: false,
+              chooseMode: null,
+              offerMode: null,
+              child: AppNoticeHost(child: child!),
+            ),
           ),
           home: Scaffold(
             body: SingleChildScrollView(
@@ -90,6 +123,127 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+  }
+
+  testWidgets('TV dynamic card opens its own detail before nested actions', (
+    tester,
+  ) async {
+    await show(tester, television: true);
+    final target = find.byType(TelevisionCardFocus);
+    expect(target, findsOneWidget);
+    final focus = tester
+        .widgetList<Focus>(
+          find.descendant(of: target, matching: find.byType(Focus)),
+        )
+        .firstWhere((node) => node.focusNode?.debugLabel == 'Television card');
+    focus.focusNode!.requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<DynamicDetailPage>(find.byType(DynamicDetailPage)).post.id,
+      post.id,
+    );
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(focus.focusNode!.hasFocus, isTrue);
+  });
+
+  testWidgets('TV comment entry does not focus a picture above comments', (
+    tester,
+  ) async {
+    await show(
+      tester,
+      television: true,
+      width: 960,
+      height: 540,
+      value: DynamicPost(
+        id: '100',
+        text: '动态正文',
+        imageUrls: [Uri.parse('test:picture')],
+        commentTarget: post.commentTarget,
+      ),
+    );
+    await openCardActions(tester);
+    await pressRemote(tester, LogicalKeyboardKey.arrowDown);
+    await pressRemote(tester);
+    final detail = find.byType(DynamicDetailPage);
+    expect(tester.widget<DynamicDetailPage>(detail).focusComments, isTrue);
+    final picture = find.descendant(
+      of: detail,
+      matching: find.byIcon(Icons.image_outlined),
+    );
+    expect(Focus.of(tester.element(picture)).hasFocus, isFalse);
+    expect(find.byType(CommentsPanel), findsOneWidget);
+  });
+
+  for (final (width, count, forwarded) in [
+    (960.0, 9, false),
+    (800.0, 4, true),
+    (960.0, 1, true),
+  ]) {
+    testWidgets(
+      'TV opens and restores picture focus at $width, $count pictures, forwarded=$forwarded',
+      (tester) async {
+        final images = List.generate(
+          count,
+          (i) => Uri.parse('test:picture-$i'),
+        );
+        final album = DynamicPost(
+          id: '101',
+          text: '图文正文',
+          imageUrls: images,
+          commentTarget: post.commentTarget,
+        );
+        await show(
+          tester,
+          width: width,
+          height: 540,
+          television: true,
+          value: forwarded
+              ? DynamicPost(
+                  id: '100',
+                  text: '转发动态',
+                  original: album,
+                  commentTarget: post.commentTarget,
+                )
+              : album,
+        );
+        await focusRemoteCard(tester);
+        final card = FocusManager.instance.primaryFocus;
+        await pressRemote(tester);
+        final pictures = find.descendant(
+          of: find.byType(DynamicDetailPage),
+          matching: find.byIcon(Icons.image_outlined),
+        );
+        expect(pictures, findsNWidgets(count));
+        FocusNode picture(int index) =>
+            Focus.of(tester.element(pictures.at(index)));
+        expect(picture(0).hasPrimaryFocus, isTrue);
+        var index = 0;
+        if (count > 1) {
+          await pressRemote(tester, LogicalKeyboardKey.arrowRight);
+          expect(picture(1).hasPrimaryFocus, isTrue);
+          await pressRemote(tester, LogicalKeyboardKey.arrowDown);
+          index = count == 4 ? 3 : 4;
+        }
+        final origin = picture(index);
+        expect(origin.hasPrimaryFocus, isTrue);
+        await pressRemote(tester);
+        final viewer = tester.widget<ImageViewer>(find.byType(ImageViewer));
+        expect(viewer.request.images, images);
+        expect(viewer.request.initialIndex, index);
+        expect(find.text('${index + 1} / $count'), findsOneWidget);
+        expect(find.byType(InteractiveViewer), findsOneWidget);
+        await remoteBack(tester);
+        expect(find.byType(ImageViewer), findsNothing);
+        expect(origin.hasPrimaryFocus, isTrue);
+        await remoteBack(tester);
+        expect(card?.hasPrimaryFocus, isTrue);
+        expect(repository.likes, isEmpty);
+        expect(repository.reposts, isEmpty);
+      },
+    );
   }
 
   for (final width in [320.0, 360.0, 600.0]) {

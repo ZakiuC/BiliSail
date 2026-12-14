@@ -1,10 +1,12 @@
 import 'dart:io';
+import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:bilisail/app/theme.dart';
 import 'package:bilisail/domain/video.dart';
 import 'package:bilisail/domain/user.dart';
 import 'package:bilisail/features/video/application/watch_later_queue_registry.dart';
+import 'package:bilisail/features/video/domain/video_queue_order.dart';
 import 'package:bilisail/features/video/domain/watch_later_queue.dart';
 import 'package:bilisail/features/video/presentation/watch_later_queue_panel.dart';
 import 'package:bilisail/shared/ui/horizontal_video_card.dart';
@@ -16,6 +18,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/material_tooltip_finder.dart';
+import '../../support/television_test_host.dart';
 
 const _firstId = VideoId('BV1abc123456');
 const _secondId = VideoId('BV2abc123456');
@@ -41,6 +44,143 @@ WatchLaterQueueItem _item(int number, {int? partCount}) => WatchLaterQueueItem(
 );
 
 void main() {
+  test('shuffle preserves a round across reads, removals and navigation', () {
+    final queue = WatchLaterQueue(
+      id: 'shuffle',
+      scope: 'user:7',
+      sessionEpoch: 3,
+      items: List.generate(10, _item),
+    );
+    final current = queue.items[6].video.id;
+    final sequence = VideoQueueSequence.shuffled(
+      queue,
+      current,
+      random: Random(7),
+    );
+    final order = sequence.items(queue);
+    expect(order.first.video.id, current);
+    expect(order, unorderedEquals(queue.items));
+    expect(sequence.adjacent(queue, current, -1), isNull);
+    for (var i = 1; i < order.length; i++) {
+      expect(sequence.adjacent(queue, order[i - 1].video.id, 1), order[i]);
+      expect(sequence.adjacent(queue, order[i].video.id, -1), order[i - 1]);
+    }
+    expect(sequence.adjacent(queue, order.last.video.id, 1), isNull);
+    expect(sequence.items(queue), same(order));
+
+    final removed = order[1];
+    final filtered = queue.withoutRemoved({
+      removed.removalId,
+    }, current: current);
+    expect(sequence.items(filtered), order.where((item) => item != removed));
+    expect(sequence.adjacent(filtered, current, 1), order[2]);
+    expect(queue.indexOf(current), 6);
+    expect(sequence.next(queue, current).items(queue), queue.items);
+
+    final last = order.last.video.id;
+    final first = sequence.restart(filtered, last);
+    final nextRound = sequence.items(filtered);
+    expect(first, nextRound.first);
+    expect(first?.video.id, isNot(last));
+    expect(nextRound, unorderedEquals(filtered.items));
+    expect(
+      nextRound,
+      isNot(orderedEquals(order.where((item) => item != removed))),
+    );
+  });
+
+  test(
+    'a shuffled singleton stops unless looping and never invents an entry',
+    () {
+      final queue = WatchLaterQueue(
+        id: 'one',
+        scope: 'user:7',
+        sessionEpoch: 3,
+        items: [_item(0)],
+      );
+      final sequence = VideoQueueSequence.shuffled(queue, _firstId);
+      expect(sequence.adjacent(queue, _firstId, 1), isNull);
+      expect(sequence.restart(queue, _firstId), queue.items.single);
+      final empty = queue.withoutRemoved({'entry-0'});
+      expect(sequence.items(empty), isEmpty);
+      expect(sequence.restart(empty, _firstId), isNull);
+    },
+  );
+
+  testWidgets(
+    'TV queue picker scrolls to and focuses the current part before moving',
+    (tester) async {
+      final queue = WatchLaterQueue(
+        id: 'tv',
+        scope: 'user:7',
+        sessionEpoch: 0,
+        items: List.generate(35, _item),
+      );
+      final current = queue.items[29].video.id;
+      final selected = <(VideoId, String)>[];
+      await tester.pumpWidget(
+        ProviderScope(
+          child: withTelevisionScope(
+            enabled: true,
+            MaterialApp(
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) => FilledButton(
+                    autofocus: true,
+                    onPressed: () => showDialog<void>(
+                      context: context,
+                      builder: (context) => Dialog(
+                        child: SizedBox(
+                          height: 280,
+                          width: 400,
+                          child: WatchLaterQueuePanel(
+                            queue: queue,
+                            current: current,
+                            currentCid: '2',
+                            expanded: true,
+                            titlesOnly: true,
+                            currentParts: const [
+                              VideoPart(
+                                cid: '1',
+                                page: 1,
+                                title: '片段一',
+                                duration: Duration(seconds: 1),
+                              ),
+                              VideoPart(
+                                cid: '2',
+                                page: 2,
+                                title: '片段二',
+                                duration: Duration(seconds: 2),
+                              ),
+                            ],
+                            onSelectPart: (id, part) =>
+                                selected.add((id, part.cid)),
+                            onToggle: () {},
+                            onSelect: (_) =>
+                                fail('Only the selected part may open'),
+                          ),
+                        ),
+                      ),
+                    ),
+                    child: const Text('选集'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await pressRemote(tester);
+      expect(find.text('片段二').hitTestable(), findsOneWidget);
+      expect(Focus.of(tester.element(find.text('片段二'))).hasFocus, isTrue);
+      await pressRemote(tester, LogicalKeyboardKey.arrowUp);
+      expect(selected, isEmpty);
+      await pressRemote(tester);
+      expect(selected, [(current, '1')]);
+    },
+  );
+
   test(
     'confirmed removals change navigation while retaining the current source',
     () {

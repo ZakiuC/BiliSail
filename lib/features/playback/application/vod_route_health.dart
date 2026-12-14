@@ -9,18 +9,43 @@ extension on VodRoute {
   (String?, String?) get hosts => (video?.host, audio?.host);
 }
 
-/// Keep the resolver's order and original signed addresses on each track.
-List<VodRoute> vodRoutes(PlaybackMedia media, {required bool audioOnly}) {
+/// Signatures expire in Unix seconds, independently of the playback position.
+/// Check only the tracks used by this route, and only when recovering.
+bool vodRouteNeedsRefresh(VodRoute route, DateTime now) {
+  final threshold = now.millisecondsSinceEpoch ~/ 1000 + 60;
+  for (final uri in [route.video, route.audio]) {
+    if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
+      continue;
+    }
+    final deadline = int.tryParse(uri.queryParameters['deadline'] ?? '');
+    if (deadline != null && deadline > 0 && deadline <= threshold) return true;
+  }
+  return false;
+}
+
+/// Keep signed track pairs intact. On recovery, try a different host pair
+/// before another signature on the same hosts, preserving order within each.
+List<VodRoute> vodRoutes(
+  PlaybackMedia media, {
+  required bool audioOnly,
+  VodRoute? failedRoute,
+}) {
   final video = audioOnly ? const <Uri>[] : media.video.urls;
   final audio = media.kind == PlaybackMediaKind.dash
       ? media.audio?.urls ?? const <Uri>[]
       : const <Uri>[];
   Uri? at(List<Uri> urls, int index) =>
       urls.elementAtOrNull(index) ?? urls.firstOrNull;
-  return {
+  final routes = {
     for (var i = 0; i < math.max(video.length, audio.length); i++)
       (video: at(video, i), audio: at(audio, i)),
-  }.toList();
+  };
+  if (failedRoute == null) return routes.toList();
+  final hosts = failedRoute.hosts;
+  return [
+    ...routes.where((route) => route.hosts != hosts),
+    ...routes.where((route) => route.hosts == hosts),
+  ];
 }
 
 /// mpv observes the combined EDL reader. Penalize only the exact host pair

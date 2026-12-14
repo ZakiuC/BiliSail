@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,7 +11,12 @@ import '../../domain/dynamic_post.dart';
 import '../../domain/user.dart';
 import '../../domain/video.dart';
 import 'dynamic_post_card.dart';
+import '../../core/presentation/television_scope.dart';
+import '../../core/presentation/television_grid_focus.dart';
+import 'paged_scroll_viewport.dart';
+import 'sliver_cached_extent_list.dart';
 import 'dynamic_post_interactions.dart';
+import 'television_browse_card.dart';
 import 'widget_measurement.dart';
 
 /// Natural-height, lazy dynamic cards with a known extent for every loaded post.
@@ -89,6 +97,7 @@ class _RetainedDynamicPostList extends StatefulWidget {
 }
 
 class _SliverDynamicPostListState extends State<_RetainedDynamicPostList> {
+  static const _maxRowWidth = 780.0;
   final _extents = <String, (DynamicPost, double)>{};
   final _pendingSizes = <String, (DynamicPost, double)>{};
   final _expansionState = DynamicPostExpansionState();
@@ -121,6 +130,7 @@ class _SliverDynamicPostListState extends State<_RetainedDynamicPostList> {
     final defaults = DefaultTextStyle.of(context);
     final textLayout = (
       Theme.of(context),
+      TelevisionScope.active(context),
       MediaQuery.textScalerOf(context),
       MediaQuery.boldTextOf(context),
       Directionality.of(context),
@@ -150,7 +160,7 @@ class _SliverDynamicPostListState extends State<_RetainedDynamicPostList> {
       _extents.clear();
     }
     if (identical(oldWidget.posts, widget.posts)) return;
-    final ids = widget.posts.map((post) => post.id).toSet();
+    final ids = <String>{};
     void retainOriginals(DynamicPost post, int depth) {
       ids.add(post.id);
       if (post.original case final original? when depth < 2) {
@@ -171,7 +181,7 @@ class _SliverDynamicPostListState extends State<_RetainedDynamicPostList> {
     child: Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 780),
+        constraints: const BoxConstraints(maxWidth: _maxRowWidth),
         child: card,
       ),
     ),
@@ -201,8 +211,9 @@ class _SliverDynamicPostListState extends State<_RetainedDynamicPostList> {
   @override
   Widget build(BuildContext context) => SliverLayoutBuilder(
     builder: (context, constraints) {
-      if (_width != constraints.crossAxisExtent) {
-        _width = constraints.crossAxisExtent;
+      final width = math.min(constraints.crossAxisExtent, _maxRowWidth);
+      if (_width != width) {
+        _width = width;
         _extents.clear();
         _pendingSizes.clear();
         _sliver = null;
@@ -210,24 +221,31 @@ class _SliverDynamicPostListState extends State<_RetainedDynamicPostList> {
       final cached = _sliver;
       if (cached != null) return cached;
 
+      final tv = TelevisionScope.active(context);
       final missing = widget.posts.where(
         (post) => !identical(_extents[post.id]?.$1, post),
       );
       if (missing.isNotEmpty) {
-        final measurement = WidgetMeasurement(
-          context,
-          constraints.crossAxisExtent,
-        );
+        final measurement = WidgetMeasurement(context, width);
         try {
           for (final post in missing) {
+            // The detached tree has neither TelevisionScope nor the
+            // focus border reserved by TelevisionBrowseCard on each side.
+            final card = DynamicPostCard.forLayout(
+              television: tv,
+              key: ValueKey(post.id),
+              post: post,
+              expansionState: _expansionState,
+              onOpenLink: widget.onOpenLink,
+            );
             final height = measurement.height(
               _row(
-                DynamicPostCard.forLayout(
-                  key: ValueKey(post.id),
-                  post: post,
-                  expansionState: _expansionState,
-                  onOpenLink: widget.onOpenLink,
-                ),
+                tv
+                    ? Padding(
+                        padding: TelevisionBrowseCard.contentInsets,
+                        child: card,
+                      )
+                    : card,
               ),
             );
             _extents[post.id] = (post, height);
@@ -236,18 +254,18 @@ class _SliverDynamicPostListState extends State<_RetainedDynamicPostList> {
           measurement.dispose();
         }
       }
-      final extent = widget.posts.fold<double>(
-        0,
-        (sum, post) => sum + _extents[post.id]!.$2,
-      );
-      final indices = {
-        for (final (index, post) in widget.posts.indexed) post.id: index,
-      };
-      return _sliver = _KnownExtentSliverList(
+      final offsets = Float64List(widget.posts.length + 1);
+      final indices = <String, int>{};
+      for (final (index, post) in widget.posts.indexed) {
+        offsets[index + 1] = offsets[index] + _extents[post.id]!.$2;
+        indices[post.id] = index;
+      }
+      final list = SliverCachedExtentList.measured(
+        offsets: offsets,
         delegate: _KnownExtentDelegate(
           (context, index) {
             final post = widget.posts[index];
-            return _ObserveHeight(
+            final child = _ObserveHeight(
               key: ValueKey(post.id),
               onHeight: (height) => _recordSize(post, height),
               child: _row(
@@ -262,13 +280,29 @@ class _SliverDynamicPostListState extends State<_RetainedDynamicPostList> {
                 ),
               ),
             );
+            if (!tv) return child;
+            return TelevisionGridCell(
+              key: ValueKey(post.id),
+              index: index,
+              child: child,
+            );
           },
           childCount: widget.posts.length,
           findChildIndexCallback: (key) =>
               key is ValueKey<String> ? indices[key.value] : null,
-          extent: extent,
+          extent: offsets.last,
         ),
       );
+      final posts = widget.posts;
+      return _sliver = tv
+          ? TelevisionGridRegion(
+              columns: 1,
+              itemCount: posts.length,
+              identityAt: (i) => posts[i].id,
+              loadMore: () => PagedScrollViewport.requestMore(context),
+              child: list,
+            )
+          : list;
     },
   );
 
@@ -276,18 +310,6 @@ class _SliverDynamicPostListState extends State<_RetainedDynamicPostList> {
   void dispose() {
     PaintingBinding.instance.systemFonts.removeListener(_invalidateLayout);
     super.dispose();
-  }
-}
-
-class _KnownExtentSliverList extends SliverList {
-  const _KnownExtentSliverList({required super.delegate});
-
-  @override
-  void updateRenderObject(BuildContext context, RenderSliverList renderObject) {
-    super.updateRenderObject(context, renderObject);
-    // Appending offscreen entries or changing a recorded extent can leave every
-    // mounted row's size unchanged. The delegate still changes total geometry.
-    renderObject.markNeedsLayout();
   }
 }
 

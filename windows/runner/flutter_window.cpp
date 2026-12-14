@@ -123,6 +123,9 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_DISPLAYCHANGE && hdr_video_channel_) {
+    hdr_video_channel_->DisplayChanged();
+  }
   if (message == SystemMediaControlsChannel::kCommandMessage && system_media_channel_) {
     system_media_channel_->DispatchCommands();
     return 0;
@@ -141,9 +144,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                                                       lparam);
     if (result) {
       if (message == WM_GETMINMAXINFO && lparam != 0) {
-        // The plugin scales its logical minimum to physical pixels first.
-        // Clamp against this monitor's current work area, including taskbars.
-        window_layout::ConstrainMinimumTrackSizeToMonitor(
+        window_layout::ApplyDesktopMinimumTrackSize(
             hwnd, *reinterpret_cast<MINMAXINFO*>(lparam));
       }
       return *result;

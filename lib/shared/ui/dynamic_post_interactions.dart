@@ -1,3 +1,6 @@
+import '../../core/presentation/television_scope.dart';
+import 'television_text_field.dart';
+
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -5,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'app_dialog.dart';
+import 'television_browse_card.dart';
 import '../../core/platform/external_links.dart';
 import '../../core/presentation/history_back_region.dart';
 import '../../domain/dynamic_post.dart';
@@ -22,7 +26,6 @@ import '../../features/dynamic/application/dynamic_management_controller.dart';
 import '../../features/dynamic/domain/dynamic_link.dart';
 import 'dynamic_post_menu.dart';
 import 'dynamic_poll_dialog.dart';
-import 'dynamic_content_card.dart';
 import 'dynamic_reservation_card.dart';
 import 'workspace_link.dart';
 
@@ -36,6 +39,7 @@ class InteractiveDynamicPostCard extends ConsumerWidget {
     this.onLogin,
     this.expansionState,
     this.inDetail = false,
+    this.autofocusPictures = false,
   });
   final DynamicPost post;
   final ValueChanged<UserId>? onOpenUser;
@@ -44,6 +48,7 @@ class InteractiveDynamicPostCard extends ConsumerWidget {
   final VoidCallback? onLogin;
   final DynamicPostExpansionState? expansionState;
   final bool inDetail;
+  final bool autofocusPictures;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -130,13 +135,13 @@ class InteractiveDynamicPostCard extends ConsumerWidget {
       );
     }
 
-    return Column(
+    final body = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         DynamicPostCard(
           post: current,
           contentCardBuilder: (owner, card) => card.reservation == null
-              ? DynamicContentCardView(card: card, onOpenLink: link)
+              ? null
               : DynamicReservationCard(
                   post: owner,
                   card: card,
@@ -144,6 +149,7 @@ class InteractiveDynamicPostCard extends ConsumerWidget {
                   onLogin: login,
                 ),
           inDetail: inDetail,
+          autofocusPictures: autofocusPictures,
           expansionState: expansionState,
           onOpenUser: onOpenUser,
           onOpenVideo: onOpenVideo,
@@ -190,6 +196,25 @@ class InteractiveDynamicPostCard extends ConsumerWidget {
             label: const Text('点赞结果未确认，刷新状态'),
           ),
       ],
+    );
+    if (!TelevisionScope.active(context) || inDetail) return body;
+    return TelevisionBrowseCard(
+      identity: post.id,
+      label: '${current.authorName}，${current.text}',
+      onOpen: () => unawaited(details()),
+      allowBackground: false,
+      actions: {
+        if (!current.commentForbidden && !current.unavailable)
+          '评论': () => unawaited(details(focusComments: true)),
+        '更多操作': () => showDynamicPostMenu(
+          context,
+          current,
+          onShare: share,
+          onOpenLink: onOpenLink,
+          onLogin: onLogin,
+        ),
+      },
+      child: body,
     );
   }
 }
@@ -329,6 +354,8 @@ class _DynamicDetailContentState extends ConsumerState<DynamicDetailContent> {
       content: InteractiveDynamicPostCard(
         post: post,
         inDetail: true,
+        autofocusPictures:
+            !widget.focusComments && TelevisionScope.active(context),
         expansionState: _expansion,
         onOpenUser: widget.onOpenUser,
         onOpenVideo: widget.onOpenVideo,
@@ -461,21 +488,39 @@ class _ShareDialogState extends ConsumerState<_ShareDialog> {
                     label: Text(article ? '复制专栏链接' : '复制动态链接'),
                   ),
                   const Divider(),
-                  TextField(
-                    controller: _text,
-                    enabled:
-                        !state.busy &&
-                        state.signedIn &&
-                        !widget.post.unavailable &&
-                        !widget.post.repostForbidden,
-                    maxLength: 1000,
-                    minLines: 2,
-                    maxLines: 5,
-                    decoration: const InputDecoration(
-                      hintText: '说说转发的理由（可选）',
-                      border: OutlineInputBorder(),
+                  if (TelevisionScope.active(context))
+                    TelevisionTextField(
+                      controller: _text,
+                      label: '说说转发的理由（可选）',
+                      maxLength: 1000,
+                      multiline: true,
+                      enabled:
+                          !state.busy &&
+                          state.signedIn &&
+                          !widget.post.unavailable &&
+                          !widget.post.repostForbidden,
+                      stillCurrent: () {
+                        final now = ref.read(provider);
+                        return state.sessionEpoch == now.sessionEpoch &&
+                            state.accountScope == now.accountScope;
+                      },
+                    )
+                  else
+                    TextField(
+                      controller: _text,
+                      enabled:
+                          !state.busy &&
+                          state.signedIn &&
+                          !widget.post.unavailable &&
+                          !widget.post.repostForbidden,
+                      maxLength: 1000,
+                      minLines: 2,
+                      maxLines: 5,
+                      decoration: const InputDecoration(
+                        hintText: '说说转发的理由（可选）',
+                        border: OutlineInputBorder(),
+                      ),
                     ),
-                  ),
                   if (state.message != null)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),

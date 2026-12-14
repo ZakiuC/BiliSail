@@ -38,6 +38,8 @@ import '../../settings/domain/app_settings.dart';
 
 part 'featured_session_preparation.dart';
 
+enum SponsorLoadState { idle, disabled, loading, loaded, failed }
+
 final playbackSessionProvider = Provider<PlaybackSession>(
   (ref) => throw UnimplementedError('PlaybackSession'),
   dependencies: const [],
@@ -217,10 +219,27 @@ class PlaybackSession extends ChangeNotifier {
   final PlaybackListeningMode _listeningMode;
   AppSettings _settings = const AppSettings.defaults();
   List<double> get playbackRates => _settings.playbackRates;
+  bool autoSwitchSystemHdr({required bool fullScreen}) =>
+      _settings.windowsHdrSwitch.allows(fullScreen: fullScreen);
   RequestCancellation? _sponsorCancellation;
   List<SponsorSegment> sponsorSegments = const [];
   final Set<String> _skippedSponsors = {};
-  bool sponsorLoading = false;
+  SponsorLoadState _sponsorState = SponsorLoadState.idle;
+  SponsorLoadState get sponsorState => _sponsorState;
+  bool get sponsorLoading => _sponsorState == SponsorLoadState.loading;
+  bool get supportsSkipSegments =>
+      contentTarget == null || contentTarget is PgcPlaybackTarget;
+
+  /// Keep valid official ranges visible in playback information even when
+  /// neither skip setting enables them.
+  Iterable<SponsorSegment> get officialSkipSegments {
+    final source = media;
+    if (contentTarget is! PgcPlaybackTarget || source == null) return const [];
+    return source.pgcSkipSegments
+        .where((s) => s.isOfficial && s.matches(source.duration))
+        .take(64);
+  }
+
   String? sponsorMessage;
   bool _sponsorSeeking = false;
   SponsorSegment? get currentSponsor => sponsorSegments
@@ -261,7 +280,8 @@ class PlaybackSession extends ChangeNotifier {
   final _liveReadRetries = <({Duration time, int line})>[];
   bool _liveCacheRecoveryUsed = false;
   bool _reopening = false;
-  bool _vodRecoveryUsed = false;
+  Duration? _vodRecoveryPosition;
+  bool get _vodRecoveryUsed => _vodRecoveryPosition != null;
   VodRoute? _vodRoute;
   final VodRouteHealth? vodRouteHealth;
   void Function()? _confirmRoute;
@@ -301,8 +321,18 @@ class PlaybackSession extends ChangeNotifier {
     final terminalLiveRead =
         target is LivePlaybackTarget &&
         kind == PlayerFailureKind.liveReadTerminated;
+    final rejected =
+        target is! LivePlaybackTarget &&
+        kind == PlayerFailureKind.networkRejected;
+    final failedRoute = _vodRoute;
+    final expiredInterruption =
+        kind == PlayerFailureKind.videoInterrupted &&
+        failedRoute != null &&
+        vodRouteNeedsRefresh(failedRoute, DateTime.now());
     if (source == null ||
         (!terminalLiveRead &&
+            !rejected &&
+            !expiredInterruption &&
             kind != PlayerFailureKind.cacheUnderrun &&
             kind != PlayerFailureKind.networkRead &&
             kind != PlayerFailureKind.networkOpen) ||
@@ -355,6 +385,8 @@ class PlaybackSession extends ChangeNotifier {
     // A terminal network error has no active reader left to check.
     _recoveryTimer = Timer(
       kind == PlayerFailureKind.networkRead ||
+              rejected ||
+              expiredInterruption ||
               kind == PlayerFailureKind.cacheUnderrun
           ? Duration.zero
           : const Duration(seconds: 3),
@@ -409,7 +441,15 @@ class PlaybackSession extends ChangeNotifier {
           }
         }
         if (current()) {
-          await _retry(source, liveLine: _liveLinePinned ? null : nextLine);
+          await _retry(
+            source,
+            refreshUrls:
+                rejected ||
+                expiredInterruption ||
+                (failedRoute != null &&
+                    vodRouteNeedsRefresh(failedRoute, DateTime.now())),
+            liveLine: _liveLinePinned ? null : nextLine,
+          );
         }
       },
     );
@@ -431,8 +471,9 @@ class PlaybackSession extends ChangeNotifier {
   final _subscriptions = <StreamSubscription<Object?>>[];
   final _owners = <Object>{};
   final _checkpoints = <Object, _PlaybackCheckpoint>{};
-  // Only media identity and local playback preferences are retained, never
-  // resolved URLs. Closing the session or changing accounts clears this cache.
+  // Keep lightweight checkpoints across mode changes for the slot's full
+  // history. They contain no resolved URLs, engines or widget owners.
+  // Multi-tab playback ignores them. Closing or changing accounts clears them.
   final _navigationCheckpoints =
       <
         (VideoId?, (String, String?)?, ContentPlaybackTarget?),
@@ -483,6 +524,8 @@ class PlaybackSession extends ChangeNotifier {
   bool _disposed = false;
   bool _closing = false;
   bool _resolving = false;
+  int? _awaitingOpen;
+  bool _localResumeFailed = false;
   int? _openingLiveGeneration;
   bool _desiredPlaying = true;
   ({
@@ -496,8 +539,9 @@ class PlaybackSession extends ChangeNotifier {
   _nextSourceIntent;
   bool _playbackAllowed = true;
   Future<void>? _playbackCommands;
+  int? _startingPlayback;
   Duration _lastSaved = const Duration(seconds: -10);
-  int? _lastCommentWindow;
+  Duration? _commentWindowEnd;
   String _scope = 'guest';
   VideoDetail? detail;
   VideoPart? part;
@@ -579,7 +623,7 @@ class PlaybackSession extends ChangeNotifier {
         return;
       }
       danmaku.seekConfirmed(engine.currentSnapshot.position);
-      _lastCommentWindow = null;
+      _commentWindowEnd = null;
       _ensureComments(engine.currentSnapshot.position);
       await _syncPlayback(forcePlay: true);
       if (!_disposed && generation == _generation) await _saveProgress();
@@ -863,12 +907,7 @@ class PlaybackSession extends ChangeNotifier {
         _featuredPlaying == null &&
         !_isFeaturedClip(video, selected)) {
       final key = (video?.summary.id, selected?.playbackKey, contentTarget);
-      _navigationCheckpoints.remove(key);
       _navigationCheckpoints[key] = checkpoint;
-      // Sixteen back entries plus the current source while capturing a pop.
-      while (_navigationCheckpoints.length > 17) {
-        _navigationCheckpoints.remove(_navigationCheckpoints.keys.first);
-      }
     }
   }
 
@@ -940,7 +979,8 @@ class PlaybackSession extends ChangeNotifier {
             owned?.partKey == selected?.playbackKey &&
             owned?.target == target
         ? owned
-        : openingFeatured
+        : openingFeatured ||
+              _settings.navigationMode == WorkspaceNavigationMode.multipleTabs
         ? null
         : _navigationCheckpoints[(
             video?.summary.id,
@@ -1074,13 +1114,23 @@ class PlaybackSession extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  /// Keep the entire presentation window, including a neighboring segment
+  /// when a comment can still be on screen across a segment boundary.
+  void trimInactiveComments() {
+    if (_disposed || _ownerVisible || _resolving) return;
+    final position = snapshots.value.position;
+    final first = _commentSegmentAt(position - danmaku.requiredHistory);
+    final last = _commentSegmentAt(position + _commentLookAhead);
+    _segments.removeWhere((index, _) => index < first || index > last);
+  }
+
   void _suspendCommentPresentation() {
     for (final token in _segmentRequests.values) {
       token.cancel();
     }
     _segmentRequests.clear();
     _commentRefreshRequest = null;
-    _lastCommentWindow = null;
+    _commentWindowEnd = null;
     final snapshot = snapshots.value;
     danmaku.sync(
       confirmedPosition: snapshot.position,
@@ -1099,18 +1149,19 @@ class PlaybackSession extends ChangeNotifier {
     // window so comments seen before hiding cannot resume with a stale age.
     danmaku.seekConfirmed(snapshot.position);
     _syncDanmaku(snapshot);
-    _lastCommentWindow = null;
+    _commentWindowEnd = null;
     _ensureComments(snapshot.position);
   }
 
   void _syncDanmaku(PlaybackSnapshot snapshot) {
-    danmaku.sync(
+    final discontinuity = danmaku.sync(
       confirmedPosition: snapshot.position,
       playing: !_audioOnly && snapshot.phase == PlaybackPhase.playing,
       buffering: snapshot.isBuffering,
       seeking: snapshot.isSeeking,
       rate: snapshot.rate,
     );
+    if (discontinuity) _commentWindowEnd = null;
   }
 
   Future<void> open(
@@ -1167,8 +1218,11 @@ class PlaybackSession extends ChangeNotifier {
     bool? liveLinePinned,
     LiveStreamPreference? liveStream,
     bool allowColorFallback = true,
+    bool reuseForQualitySwitch = false,
+    PlaybackMedia? incompatibleMedia,
     Duration? startupBudget,
     PlaybackMedia? retryMedia,
+    bool refreshUrls = false,
     PlaybackMedia? selectedLiveMedia,
     RecommendationPlaybackContext? recommendation,
     bool useRouteAttribution = false,
@@ -1214,14 +1268,16 @@ class PlaybackSession extends ChangeNotifier {
     _featuredPlaying = null;
     _featuredWaitingForBuffer = false;
     final generation = ++_generation;
-    final failedRoute = retryMedia == null ? null : _vodRoute;
+    final failedRoute = retryMedia == null || refreshUrls ? null : _vodRoute;
     _vodRoute = null;
     _confirmRoute = null;
     _routePlayingFrom = null;
     _cancelRecovery();
     if (_interruptedGeneration != null) unawaited(_releaseAudioFocus());
     _reopening = retryMedia != null;
-    _vodRecoveryUsed = retryMedia != null && target is! LivePlaybackTarget;
+    _vodRecoveryPosition = retryMedia != null && target is! LivePlaybackTarget
+        ? position ?? Duration.zero
+        : null;
     if (retryMedia == null) {
       _liveReadRetries.clear();
       _liveCacheRecoveryUsed = false;
@@ -1235,8 +1291,11 @@ class PlaybackSession extends ChangeNotifier {
     sleepTimer.checkDeadline();
     // Capture source settings together; a preference change during resolution
     // applies to the next open rather than half of this source generation.
+    final retryCodec = refreshUrls && retryMedia != null
+        ? VideoCodecPreference.fromCodec(retryMedia.video.codec)
+        : null;
     final preferredCodec = allowColorFallback
-        ? _settings.preferredVideoCodec
+        ? retryCodec ?? _settings.preferredVideoCodec
         : VideoCodecPreference.h264;
     final videoDecoding = switch (_settings.videoDecoding) {
       VideoDecodingPreference.automatic => VideoDecodingMode.automatic,
@@ -1244,7 +1303,7 @@ class PlaybackSession extends ChangeNotifier {
     };
     _sponsorCancellation?.cancel();
     sponsorSegments = const [];
-    sponsorLoading = false;
+    _sponsorState = SponsorLoadState.idle;
     sponsorMessage = null;
     _skippedSponsors.clear();
     _sponsorSeeking = false;
@@ -1259,12 +1318,13 @@ class PlaybackSession extends ChangeNotifier {
     _commentRefreshRequest = null;
     _failedSegments.clear();
     _prefetchFailedSegments.clear();
-    _lastCommentWindow = null;
+    _commentWindowEnd = null;
     final savedProgress = startupDiagnostics.measure(
       generation,
       PlaybackStartupStage.saveProgress,
       _saveProgress,
     );
+    _localResumeFailed = false;
     _cancelCloudResume();
     final resumeRevision = _resumeRevision;
     final mediaReady = Completer<bool>();
@@ -1374,16 +1434,34 @@ class PlaybackSession extends ChangeNotifier {
         sourceScope == accountScope() &&
         sourceEpoch == sessionEpoch();
     _resolving = true;
+    _awaitingOpen = generation;
     danmaku.replaceEvents(const []);
     _notify();
     Duration? nativeOpenStarted;
     PlaybackMedia? compatibilityMedia;
+    var heldForSwitch = false;
     try {
       await savedProgress;
       if (!isCurrent()) return;
       // Saving the previous source must finish before reading its local resume
       // record. Release, resolution and that read otherwise share no state.
       final scope = _scope;
+      Future<Duration?> readLocalResume(VideoId id, String cid) async {
+        try {
+          return await startupDiagnostics.measure(
+            generation,
+            PlaybackStartupStage.localResumeRead,
+            () => progress.read(scope, id, cid),
+          );
+        } catch (_) {
+          if (isCurrent()) {
+            _localResumeFailed = true;
+            auxiliaryMessage = '本地进度读取失败，本次仍可继续播放';
+          }
+          return null;
+        }
+      }
+
       final requestedVoice = _voice;
       final readResume =
           !isLive &&
@@ -1399,6 +1477,11 @@ class PlaybackSession extends ChangeNotifier {
         () async {
           if (retryMedia != null) {
             await previousEngine.pause();
+          } else if (reuseForQualitySwitch && samePart && !openingFeatured) {
+            // Keep one silent backend during resolution. The engine still
+            // checks its native configuration before resetting the source.
+            heldForSwitch = true;
+            await previousEngine.pause();
           } else if (canPark) {
             parked = await _parkFeaturedEngine(previousEngine, isCurrent);
           } else {
@@ -1411,7 +1494,7 @@ class PlaybackSession extends ChangeNotifier {
         generation,
         PlaybackStartupStage.resolve,
         () async {
-          if (retryMedia != null) return retryMedia;
+          if (retryMedia != null && !refreshUrls) return retryMedia;
           if (selectedLiveMedia != null) return selectedLiveMedia;
           if (resumeFeaturedMedia) {
             return featuredVisit!.media;
@@ -1446,7 +1529,9 @@ class PlaybackSession extends ChangeNotifier {
             );
           } else if (video != null && selected != null) {
             final resolver = repository;
-            if (!requestedVoice.isOriginal &&
+            // Explicit voice selection bypasses speculative playurl responses,
+            // including when refreshing the original audio.
+            if ((refreshUrls || !requestedVoice.isOriginal) &&
                 resolver is VoicePlaybackRepository) {
               return (resolver as VoicePlaybackRepository).resolveVoice(
                 video.summary.id,
@@ -1486,35 +1571,53 @@ class PlaybackSession extends ChangeNotifier {
           compatibilityMedia = resolved;
         }),
         if (readResume)
-          startupDiagnostics
-              .measure(
-                generation,
-                PlaybackStartupStage.localResumeRead,
-                () => progress.read(scope, video.summary.id, selected.cid),
-              )
-              .then<void>((value) {
-                localResume = value;
-              }),
+          readLocalResume(video.summary.id, selected.cid).then<void>((value) {
+            localResume = value;
+          }),
       ]);
       if (!isCurrent()) return;
+      if (heldForSwitch && !_ordinaryDash(resolved)) {
+        heldForSwitch = false;
+        await previousEngine.stop();
+        if (!isCurrent()) return;
+      }
+      // A compatibility request may resolve back to the only available
+      // representation. Changing the CDN cannot fix its color format.
+      if (incompatibleMedia != null &&
+          (resolved.isDolbyVision && incompatibleMedia.isDolbyVision ||
+              resolved.quality == incompatibleMedia.quality &&
+                  resolved.video.codec == incompatibleMedia.video.codec)) {
+        throw const AppFailure(
+          AppFailureKind.playback,
+          '当前设备无法正确显示此视频格式，未取得兼容视频流',
+        );
+      }
       // A user may enable resume while resolution is pending. Preserve that
       // intent without treating an unread local record as a cache miss.
       if (!readResume &&
           !isLive &&
           position == null &&
+          _seekTargetGeneration != generation &&
           _settings.resumePlayback &&
           video != null &&
           selected != null) {
-        localResume = await startupDiagnostics.measure(
-          generation,
-          PlaybackStartupStage.localResumeRead,
-          () => progress.read(scope, video.summary.id, selected.cid),
-        );
+        localResume = await readLocalResume(video.summary.id, selected.cid);
         if (!isCurrent()) return;
       }
-      final resume = isLive
+      Duration? pendingSeek() {
+        final target = _seekTargetGeneration == generation ? _seekTarget : null;
+        if (target != null &&
+            resolved.duration > Duration.zero &&
+            target > resolved.duration) {
+          return resolved.duration;
+        }
+        return target;
+      }
+
+      var resume = isLive
           ? Duration.zero
-          : position ??
+          : pendingSeek() ??
+                position ??
                 (_settings.resumePlayback && video != null && selected != null
                     ? _resumePosition(
                         localResume,
@@ -1535,7 +1638,11 @@ class PlaybackSession extends ChangeNotifier {
       }
       final candidates = isLive || target is OfflinePlaybackTarget
           ? const <VodRoute>[]
-          : vodRoutes(resolved, audioOnly: requestedAudioOnly);
+          : vodRoutes(
+              resolved,
+              audioOnly: requestedAudioOnly,
+              failedRoute: failedRoute,
+            );
       VodRoute? choose(VodRoute? exclude) =>
           health?.select(
             candidates,
@@ -1614,7 +1721,7 @@ class PlaybackSession extends ChangeNotifier {
           throw const AppFailure(AppFailureKind.playback, '打开媒体超时');
         }
 
-        if (openingFeatured && _featuredDolby(resolved)) {
+        if (openingFeatured && resolved.hasDolbyAudio) {
           _discardFeaturedPaused();
           await featuredStandby?.clear(owner: this).timeout(remainingBudget());
           if (parked && isCurrent()) await previousEngine.stop();
@@ -1639,6 +1746,13 @@ class PlaybackSession extends ChangeNotifier {
               park: parked ? outgoingClip : null,
               useVisited: resumeFeaturedMedia,
             )) {
+          if (!isCurrent()) return;
+          _awaitingOpen = null;
+          final target = pendingSeek();
+          _seekTarget = null;
+          if (target != null && target != resume) {
+            await engine.seek(target).timeout(remainingBudget());
+          }
           return;
         }
         if (openingFeatured) {
@@ -1660,17 +1774,30 @@ class PlaybackSession extends ChangeNotifier {
           _markFeaturedPresentation(nextFeaturedClip, engine);
           _notify();
         }
+        if (!isCurrent()) return;
+        // Preview release and featured handoff can outlive a manual seek.
+        // From the first native open onwards the engine coalesces seeks.
+        resume = pendingSeek() ?? resume;
+        _openingPosition = resume;
+        _seekTarget = null;
+        _awaitingOpen = null;
         try {
-          await engine.open(
-            source,
-            optionsFor(openingFeatured ? remainingBudget() : openBudget),
-          );
+          final options = optionsFor(remainingBudget());
+          heldForSwitch = false;
+          await engine.open(source, options);
         } on PlayerFailure catch (failure) {
           if (isCurrent() &&
-              canSwitchRoute &&
               !_vodRecoveryUsed &&
               failure.kind == PlayerFailureKind.networkOpen) {
-            _vodRecoveryUsed = true;
+            final attempted = route;
+            if (attempted != null &&
+                vodRouteNeedsRefresh(attempted, DateTime.now())) {
+              // Same-batch backups usually carry the same signatures.
+              _vodRoute = attempted;
+              rethrow;
+            }
+            if (!canSwitchRoute) rethrow;
+            _vodRecoveryPosition = resume;
             replaced = route;
             route = choose(replaced);
             if (network == null) readNetwork();
@@ -1710,10 +1837,17 @@ class PlaybackSession extends ChangeNotifier {
       if (!isCurrent()) return;
       media = resolved;
       _vodRoute = route;
-      if ((replaced, route) case (final from?, final to?)
-          when health != null && from != to) {
+      if (_vodRecoveryUsed) {
         _confirmRoute = () {
-          if (network case final id?) {
+          _vodRecoveryPosition = null;
+          if (engine case final PlaybackRouteControl control) {
+            control.confirmNetworkRecovery(
+              hasNetworkAlternative: canSwitchRoute,
+            );
+          }
+          if ((replaced, route, network)
+              case (final from?, final to?, final id?)
+              when health != null && from != to) {
             health.recovered(sourceScope, sourceEpoch, id, from, to);
           }
         };
@@ -1888,6 +2022,7 @@ class PlaybackSession extends ChangeNotifier {
             voice: _voice,
             audioQuality: requestedAudioQuality,
             allowColorFallback: false,
+            incompatibleMedia: original,
             startupBudget: remaining,
           );
           if (!_disposed &&
@@ -1927,6 +2062,10 @@ class PlaybackSession extends ChangeNotifier {
         _notify();
       }
     } finally {
+      if (_awaitingOpen == generation) {
+        _awaitingOpen = null;
+        _seekTarget = null;
+      }
       if (_openingLiveGeneration == generation) _openingLiveGeneration = null;
       if (isCurrent()) _finishFeaturedSwipePreview(nextFeaturedClip);
       if (isCurrent() &&
@@ -1939,6 +2078,7 @@ class PlaybackSession extends ChangeNotifier {
         _notify();
       }
       if (!mediaReady.isCompleted) mediaReady.complete(false);
+      if (heldForSwitch && isCurrent()) await _command(engine.stop);
     }
   }
 
@@ -1948,12 +2088,19 @@ class PlaybackSession extends ChangeNotifier {
     }
     sleepTimer.checkDeadline();
     final previous = snapshots.value;
-    if (_confirmRoute case final confirm?) {
-      if (!sourceMatchesAccount ||
+    if ((_confirmRoute, _vodRecoveryPosition) case (
+      final confirm?,
+      final stalledAt?,
+    )) {
+      if (!_desiredPlaying ||
+          !_playbackAllowed ||
+          !sourceMatchesAccount ||
           value.isSeeking ||
           value.isBuffering ||
           value.phase != PlaybackPhase.playing ||
-          !value.desiredPlaying) {
+          !value.desiredPlaying ||
+          value.position < stalledAt ||
+          value.position < previous.position) {
         _routePlayingFrom = null;
       } else {
         _routePlayingFrom ??= value.position;
@@ -2023,6 +2170,7 @@ class PlaybackSession extends ChangeNotifier {
   Future<void> _saveProgress({bool report = true}) async {
     // A temporary start-at-zero position must not replace the resume record.
     if (_cloudResumeCancellation != null) return;
+    if (_localResumeFailed && snapshots.value.position == Duration.zero) return;
     if (report) _reportProgress(force: true);
     final generation = _generation;
     final video = detail;
@@ -2191,7 +2339,7 @@ class PlaybackSession extends ChangeNotifier {
       await engine.seek(remote);
       if (!current()) return;
       danmaku.seekConfirmed(engine.currentSnapshot.position);
-      _lastCommentWindow = null;
+      _commentWindowEnd = null;
       _ensureComments(engine.currentSnapshot.position);
     } on AppFailure catch (failure) {
       if (current() && failure.kind != AppFailureKind.cancelled) {
@@ -2315,9 +2463,6 @@ class PlaybackSession extends ChangeNotifier {
       enabled: _settings.rememberVolumeGlobally,
       defaultVolume: _settings.defaultVolume,
     );
-    if (_settings.navigationMode == WorkspaceNavigationMode.multipleTabs) {
-      _navigationCheckpoints.clear();
-    }
     if (!_settings.highEnergyProgressEnabled) {
       _cancelHighEnergy();
       highEnergy.value = null;
@@ -2367,7 +2512,7 @@ class PlaybackSession extends ChangeNotifier {
         ),
       );
     }
-    if (windowChanged) _lastCommentWindow = null;
+    if (windowChanged) _commentWindowEnd = null;
     configureComments(
       enabled: _settings.danmakuEnabled,
       fontScale: _settings.danmakuFontScale,
@@ -2415,7 +2560,8 @@ class PlaybackSession extends ChangeNotifier {
         unawaited(_loadSponsorSegments());
       }
     }
-    if (!listEquals(previous.playbackRates, _settings.playbackRates)) {
+    if (previous.windowsHdrSwitch != _settings.windowsHdrSwitch ||
+        !listEquals(previous.playbackRates, _settings.playbackRates)) {
       notifyListeners();
     }
   }
@@ -2437,13 +2583,15 @@ class PlaybackSession extends ChangeNotifier {
     _sponsorCancellation?.cancel();
     _setSponsorSegments(const []);
     sponsorMessage = null;
-    sponsorLoading = false;
+    _sponsorState = _settings.sponsorBlockMode == SponsorBlockMode.disabled
+        ? SponsorLoadState.disabled
+        : SponsorLoadState.idle;
     _maybeSkipSponsor();
     final repository = sponsorRepository;
     final video = detail;
     final selected = part;
-    if ((contentTarget != null && contentTarget is! PgcPlaybackTarget) ||
-        _settings.sponsorBlockMode == SponsorBlockMode.disabled ||
+    if (!supportsSkipSegments ||
+        _sponsorState == SponsorLoadState.disabled ||
         repository == null ||
         video == null ||
         selected == null ||
@@ -2454,7 +2602,7 @@ class PlaybackSession extends ChangeNotifier {
     final generation = _generation;
     final token = RequestCancellation();
     _sponsorCancellation = token;
-    sponsorLoading = true;
+    _sponsorState = SponsorLoadState.loading;
     _notify();
     try {
       final result = await repository.segments(
@@ -2468,16 +2616,17 @@ class PlaybackSession extends ChangeNotifier {
       );
       if (_disposed || token.isCancelled || generation != _generation) return;
       _setSponsorSegments(result);
+      _sponsorState = SponsorLoadState.loaded;
       _maybeSkipSponsor();
       sponsorMessage = sponsorSegments.isEmpty ? '当前视频没有可跳过片段' : null;
     } catch (_) {
       if (_disposed || token.isCancelled || generation != _generation) return;
+      _sponsorState = SponsorLoadState.failed;
       sponsorMessage = '空降助手暂时不可用，视频播放不受影响';
     } finally {
       if (!_disposed &&
           identical(_sponsorCancellation, token) &&
           generation == _generation) {
-        sponsorLoading = false;
         _notify();
       }
     }
@@ -2485,22 +2634,14 @@ class PlaybackSession extends ChangeNotifier {
 
   void _setSponsorSegments(List<SponsorSegment> community) {
     final duration = media?.duration ?? Duration.zero;
-    final official = contentTarget is PgcPlaybackTarget
-        ? (media?.pgcSkipSegments ?? const <SponsorSegment>[])
-              .where(
-                (segment) =>
-                    segment.isOfficial &&
-                    segment.matches(duration) &&
-                    (_settings.autoSkipPgcIntroOutro ||
-                        _settings.sponsorBlockMode !=
-                                SponsorBlockMode.disabled &&
-                            _settings.sponsorBlockCategories.contains(
-                              segment.category,
-                            )),
-              )
-              .take(64)
-              .toList()
-        : const <SponsorSegment>[];
+    final official = officialSkipSegments
+        .where(
+          (segment) =>
+              _settings.autoSkipPgcIntroOutro ||
+              _settings.sponsorBlockMode != SponsorBlockMode.disabled &&
+                  _settings.sponsorBlockCategories.contains(segment.category),
+        )
+        .toList();
     final officialCategories = official
         .map((segment) => segment.category)
         .toSet();
@@ -2578,7 +2719,7 @@ class PlaybackSession extends ChangeNotifier {
       await engine.seek(segment.end);
       if (_disposed || generation != _generation) return;
       danmaku.seekConfirmed(engine.currentSnapshot.position);
-      _lastCommentWindow = null;
+      _commentWindowEnd = null;
       _ensureComments(engine.currentSnapshot.position);
       sponsorMessage = '已跳过${sponsorCategoryLabel(segment.category)}';
       _notify();
@@ -2598,7 +2739,7 @@ class PlaybackSession extends ChangeNotifier {
     commentsEnabled = enabled;
     commentFontScale = fontScale;
     if (changed) {
-      _lastCommentWindow = null;
+      _commentWindowEnd = null;
       if (!enabled) {
         _cancelFeaturedComments();
         _suspendCommentPresentation();
@@ -2658,10 +2799,12 @@ class PlaybackSession extends ChangeNotifier {
         unawaited(_loadComments(_generation, cid, segment));
       }
     }
-    final window = displayPosition.inSeconds ~/ 15;
-    if (window != _lastCommentWindow) {
-      _lastCommentWindow = window;
+    final end = _commentWindowEnd;
+    if (end == null || displayPosition >= end) {
       _refreshCommentWindow(position);
+    } else if (end - displayPosition <=
+        const Duration(seconds: 2) * danmaku.playbackRate) {
+      _refreshCommentWindow(position, appendFrom: end);
     }
   }
 
@@ -2678,8 +2821,11 @@ class PlaybackSession extends ChangeNotifier {
     try {
       var comments = prepared == null ? null : await prepared.result;
       if (!isCurrent()) return;
-      comments ??= CommentSegment(
-        await repository.comments(cid, segment, cancellation: token),
+      comments ??= await CommentSegment.load(
+        repository,
+        cid,
+        segment,
+        cancellation: token,
       );
       if (!isCurrent()) return;
       _segments[segment] = comments;
@@ -2764,70 +2910,89 @@ class PlaybackSession extends ChangeNotifier {
     _refreshCommentWindow(snapshots.value.position);
   }
 
-  void _refreshCommentWindow(Duration position) {
+  Duration get _commentLookAhead =>
+      const Duration(seconds: 4) * danmaku.playbackRate;
+
+  void _refreshCommentWindow(Duration position, {Duration? appendFrom}) {
     if (_disposed || !_ownerVisible || !commentsEnabled) return;
     final displayPosition = position - _settings.danmakuOffset;
-    final requiredHistory = danmaku.requiredHistory;
-    final history = requiredHistory > const Duration(seconds: 16)
-        ? requiredHistory
-        : const Duration(seconds: 16);
+    // Track scanned time, not the last accepted event. Even an empty or fully
+    // filtered interval is covered until a segment or filter changes.
+    final ahead = displayPosition + _commentLookAhead;
+    final end = Duration(
+      seconds: (ahead.inMicroseconds / Duration.microsecondsPerSecond).ceil(),
+    );
+    final retainFrom = Duration(
+      seconds: (displayPosition - danmaku.requiredHistory).inSeconds,
+    );
     final events = mergeCommentWindow(
       [
         if (_sentComments.isNotEmpty) CommentSegment(_sentComments),
         ..._segments.values,
       ],
-      displayPosition - history,
-      displayPosition + const Duration(seconds: 60),
+      appendFrom ?? retainFrom,
+      end,
+      includeEnd: false,
     );
-    final density = <int, int>{};
+    _commentWindowEnd = end;
+    final filtered = _filterComments(events);
+    if (appendFrom == null) {
+      danmaku.replaceEvents(filtered, sorted: true);
+    } else {
+      danmaku.appendEvents(filtered, retainFrom: retainFrom);
+    }
+  }
+
+  Iterable<DanmakuEvent> _filterComments(Iterable<TimedComment> events) {
+    final limit = _settings.danmakuMaxPerSecond;
+    int? currentSecond;
+    var count = 0;
     final ids = <String>{};
     final sentIds = {for (final event in _sentComments) event.id};
-    danmaku.replaceEvents(
-      events
-          .where((event) {
-            if (!ids.add(event.id)) return false;
-            final modeEnabled = switch (event.mode) {
-              4 => _settings.danmakuBottomEnabled,
-              5 => _settings.danmakuTopEnabled,
-              _ => _settings.danmakuScrollEnabled,
-            };
-            if (!modeEnabled ||
-                (_settings.danmakuBlockColored &&
-                    (event.colorful || (event.color & 0xffffff) != 0xffffff)) ||
-                (!sentIds.contains(event.id) &&
-                    _settings.danmakuMinimumWeight > 0 &&
-                    event.weight < _settings.danmakuMinimumWeight) ||
-                _settings.danmakuBlockedWords.any(
-                  (word) => word.isNotEmpty && event.text.contains(word),
-                )) {
-              return false;
-            }
-            // Locally acknowledged sends have already passed the explicit
-            // write path; a dense remote second must not hide their feedback.
-            if (sentIds.contains(event.id)) return true;
-            final second = event.position.inSeconds;
-            final count = (density[second] ?? 0) + 1;
-            density[second] = count;
-            return _settings.danmakuMaxPerSecond == 0 ||
-                count <= _settings.danmakuMaxPerSecond;
-          })
-          .map(
-            (event) => DanmakuEvent(
-              id: event.id,
-              at: event.position,
-              text: event.text,
-              mode: switch (event.mode) {
-                4 => DanmakuMode.bottom,
-                5 => DanmakuMode.top,
-                _ => DanmakuMode.scroll,
-              },
-              color: Color(0xff000000 | event.color),
-              isColorful: event.colorful && _settings.danmakuShowVip,
-              fontSize: event.fontSize.clamp(12, 36) * commentFontScale,
-            ),
+    return events
+        .where((event) {
+          if (!ids.add(event.id)) return false;
+          final modeEnabled = switch (event.mode) {
+            4 => _settings.danmakuBottomEnabled,
+            5 => _settings.danmakuTopEnabled,
+            _ => _settings.danmakuScrollEnabled,
+          };
+          if (!modeEnabled ||
+              (_settings.danmakuBlockColored &&
+                  (event.colorful || (event.color & 0xffffff) != 0xffffff)) ||
+              (!sentIds.contains(event.id) &&
+                  _settings.danmakuMinimumWeight > 0 &&
+                  event.weight < _settings.danmakuMinimumWeight) ||
+              _settings.danmakuBlockedWords.any(
+                (word) => word.isNotEmpty && event.text.contains(word),
+              )) {
+            return false;
+          }
+          // Locally acknowledged sends have already passed the explicit
+          // write path; a dense remote second must not hide their feedback.
+          if (limit == 0 || sentIds.contains(event.id)) return true;
+          final second = event.position.inSeconds;
+          if (second != currentSecond) {
+            currentSecond = second;
+            count = 0;
+          }
+          return ++count <= limit;
+        })
+        .map(
+          (event) => DanmakuEvent(
+            id: event.id,
+            at: event.position,
+            text: event.text,
+            mode: switch (event.mode) {
+              4 => DanmakuMode.bottom,
+              5 => DanmakuMode.top,
+              _ => DanmakuMode.scroll,
+            },
+            color: Color(0xff000000 | event.color),
+            isColorful: event.colorful && _settings.danmakuShowVip,
+            fontSize: event.fontSize.clamp(12, 36) * commentFontScale,
           ),
-      sorted: true,
-    );
+        );
   }
 
   int _commentSegmentAt(Duration playerPosition) {
@@ -3054,7 +3219,7 @@ class PlaybackSession extends ChangeNotifier {
         await engine.seek(Duration.zero);
         if (_disposed || generation != _generation) return;
         danmaku.seekConfirmed(engine.currentSnapshot.position);
-        _lastCommentWindow = null;
+        _commentWindowEnd = null;
         _ensureComments(engine.currentSnapshot.position);
         await _syncPlayback(forcePlay: true);
         if (_disposed || generation != _generation) return;
@@ -3160,9 +3325,20 @@ class PlaybackSession extends ChangeNotifier {
       if (sleepTimer.elapsed) _desiredPlaying = false;
       return _syncOpeningLivePlayback(generation);
     }
-    final operation = (_playbackCommands ?? Future<void>.value()).then((
-      _,
-    ) async {
+    // pause() cancels the engine's pending audio and first-frame checks.
+    // Keep the actual pause in the queue barrier for the next playback owner.
+    final previous = _playbackCommands ?? Future<void>.value();
+    final interrupt =
+        _startingPlayback == generation &&
+        (!_desiredPlaying ||
+            !_playbackAllowed ||
+            isCastingRemotely ||
+            _featuredWaitingForPanel);
+    if (interrupt) _startingPlayback = null;
+    final barrier = interrupt
+        ? Future.wait<void>([previous, engine.pause()])
+        : previous;
+    final operation = barrier.then<void>((_) async {
       if (_disposed || generation != _generation) return;
       sleepTimer.checkDeadline();
       if (sleepTimer.elapsed) _desiredPlaying = false;
@@ -3177,10 +3353,16 @@ class PlaybackSession extends ChangeNotifier {
         if (_desiredPlaying &&
             (forcePlay || !engine.currentSnapshot.desiredPlaying)) {
           if (audioFocus == null || await _requestAudioFocus(generation)) {
-            await engine.play();
+            _startingPlayback = generation;
+            try {
+              await engine.play();
+            } finally {
+              if (_startingPlayback == generation) _startingPlayback = null;
+            }
           }
         } else if (!_desiredPlaying &&
-            (forcePause || engine.currentSnapshot.desiredPlaying)) {
+            (forcePause && !interrupt ||
+                engine.currentSnapshot.desiredPlaying)) {
           await engine.pause();
         }
       }
@@ -3223,16 +3405,23 @@ class PlaybackSession extends ChangeNotifier {
   int? _seekTargetGeneration;
 
   // Command anchors may use an unconfirmed target; playback clocks must not.
-  Duration get commandPosition => _seekTargetGeneration == _generation
-      ? _seekTarget ?? snapshots.value.position
-      : snapshots.value.position;
+  Duration get commandPosition {
+    if (_seekTargetGeneration == _generation && _seekTarget != null) {
+      return _seekTarget!;
+    }
+    return _awaitingOpen == _generation
+        ? _openingPosition ?? Duration.zero
+        : snapshots.value.position;
+  }
 
   Future<void> seekBy(Duration offset) {
     // Native position remains at the old frame until seek finishes. Repeated
     // relative commands must advance the pending target instead of restarting it.
     final position = commandPosition;
     var target = position + offset;
-    final duration = snapshots.value.duration;
+    final duration = _awaitingOpen == _generation
+        ? Duration.zero
+        : snapshots.value.duration;
     if (target < Duration.zero) target = Duration.zero;
     if (duration > Duration.zero && target > duration) target = duration;
     if (target == position) return Future.value();
@@ -3241,6 +3430,7 @@ class PlaybackSession extends ChangeNotifier {
 
   Future<void> seek(Duration target) async {
     if (isLive || _disposed || _closing) return;
+    _routePlayingFrom = null;
     if (_recoveryTimer != null) _cancelRecovery();
     if (target < Duration.zero) target = Duration.zero;
     final revision = ++_seekRevision;
@@ -3252,6 +3442,10 @@ class PlaybackSession extends ChangeNotifier {
       _desiredPlaying = false;
     }
     _cancelCloudResume();
+    if (_awaitingOpen == generation) {
+      _openingPosition = target;
+      return;
+    }
     try {
       await _command(() => engine.seek(target));
     } finally {
@@ -3268,7 +3462,7 @@ class PlaybackSession extends ChangeNotifier {
       return;
     }
     danmaku.seekConfirmed(engine.currentSnapshot.position);
-    _lastCommentWindow = null;
+    _commentWindowEnd = null;
     _ensureComments(engine.currentSnapshot.position);
     await _saveProgress();
   }
@@ -3511,14 +3705,39 @@ class PlaybackSession extends ChangeNotifier {
     }
   }
 
+  static bool _ordinaryDash(PlaybackMedia? source) =>
+      source != null &&
+      source.kind == PlaybackMediaKind.dash &&
+      source.audio != null &&
+      !source.isHdr &&
+      !source.hasDolbyAudio;
+
+  bool get _canSwitchQualityInPlace =>
+      contentTarget == null &&
+      _featuredOwner == null &&
+      !_audioOnly &&
+      !_listeningMode.enabled &&
+      !_resolving &&
+      !_reopening &&
+      !isCastingRemotely &&
+      error == null &&
+      sourceMatchesAccount &&
+      _playbackCommands == null &&
+      !snapshots.value.isSeeking &&
+      (snapshots.value.phase == PlaybackPhase.paused ||
+          snapshots.value.phase == PlaybackPhase.playing) &&
+      engine.capabilities.canReuseBackend &&
+      _ordinaryDash(media);
+
   Future<void> changeQuality(int quality) async {
     final video = detail;
     final selected = part;
     if (contentTarget == null && (video == null || selected == null)) return;
-    await open(
+    await _open(
       video,
       selected,
       quality: quality,
+      reuseForQualitySwitch: _canSwitchQualityInPlace,
       force: true,
       position: media == null ? _openingPosition : snapshots.value.position,
       rate:
@@ -3542,13 +3761,14 @@ class PlaybackSession extends ChangeNotifier {
         current.audioQuality == quality) {
       return;
     }
-    await open(
+    await _open(
       detail,
       part,
       target: contentTarget,
       title: contentTitle,
       quality: _quality,
       audioQuality: quality,
+      reuseForQualitySwitch: _canSwitchQualityInPlace,
       force: true,
       position: snapshots.value.position,
       rate: _temporaryRateOriginal ?? snapshots.value.rate,
@@ -3698,7 +3918,11 @@ class PlaybackSession extends ChangeNotifier {
 
   Future<void> retry() => _retry(null);
 
-  Future<void> _retry(PlaybackMedia? retryMedia, {int? liveLine}) async {
+  Future<void> _retry(
+    PlaybackMedia? retryMedia, {
+    int? liveLine,
+    bool refreshUrls = false,
+  }) async {
     final video = detail;
     final selected = part;
     if (contentTarget != null || (video != null && selected != null)) {
@@ -3706,7 +3930,8 @@ class PlaybackSession extends ChangeNotifier {
         video,
         selected,
         force: true,
-        quality: _quality,
+        quality: refreshUrls ? retryMedia?.quality ?? _quality : _quality,
+        audioQuality: refreshUrls ? retryMedia?.audioQuality : null,
         position: media == null ? _openingPosition : snapshots.value.position,
         rate:
             _temporaryRateOriginal ??
@@ -3717,6 +3942,7 @@ class PlaybackSession extends ChangeNotifier {
         title: contentTitle,
         allowColorFallback: _allowColorFallback,
         retryMedia: retryMedia,
+        refreshUrls: refreshUrls,
         liveLine: liveLine,
       );
     }
@@ -3724,6 +3950,7 @@ class PlaybackSession extends ChangeNotifier {
 
   Future<void> stop({bool clearCheckpoints = true}) async {
     _confirmRoute = null;
+    _vodRecoveryPosition = null;
     _vodRoute = null;
     _featuredWaitingForBuffer = false;
     _featuredPresentation = null;
@@ -3765,7 +3992,7 @@ class PlaybackSession extends ChangeNotifier {
     _clearTimeline();
     _sponsorCancellation?.cancel();
     sponsorSegments = const [];
-    sponsorLoading = false;
+    _sponsorState = SponsorLoadState.idle;
     sponsorMessage = null;
     _skippedSponsors.clear();
     _sponsorSeeking = false;

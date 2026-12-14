@@ -22,19 +22,18 @@ void main() {
         );
         final uri = transport.requests.last;
         expect(uri.host, 'api.bilibili.com');
-        expect(uri.path, '/x/web-interface/index/top/feed/rcmd');
-        expect(uri.queryParameters, containsPair('fresh_type', type));
-        expect(uri.queryParameters, containsPair('fresh_idx', '$batch'));
-        expect(uri.queryParameters, containsPair('ps', '10'));
-        expect(
-          uri.queryParameters,
-          containsPair('feed_version', 'CLIENT_SELECTED'),
-        );
-        expect(
-          uri.queryParameters,
-          containsPair('web_location', 'bilibili-electron'),
-        );
-        expect(uri.queryParameters['w_rid'], hasLength(32));
+        expect(uri.path, '/x/web-interface/wbi/index/top/feed/rcmd');
+        final query = Map.of(uri.queryParameters);
+        expect(query.remove('w_rid'), matches(RegExp(r'^[0-9a-f]{32}$')));
+        expect(int.tryParse(query.remove('wts') ?? ''), isNotNull);
+        expect(query, {
+          'plat': '1',
+          'feed_version': 'CLIENT_SELECTED',
+          'ps': '10',
+          'fresh_idx': '$batch',
+          'fresh_type': type,
+          'web_location': 'bilibili-electron',
+        });
         expect(page.items.single.previewCid, '77');
         expect(page.items.single.featuredTrackId, 'sample-track');
       }
@@ -55,6 +54,11 @@ void main() {
           cid: '77',
           bvid: 'BV1234567890',
           trackId: 'sample',
+          from: 7,
+          fromSpmid: 'tm.recommend.0.0',
+          goto: 'vertical_av',
+          storyParam: 'entry%2Fa +&=',
+          requestFrom: 3,
         );
         final uri = transport.requests.last;
         expect(uri.host, 'app.bilibili.com');
@@ -62,6 +66,18 @@ void main() {
         expect(uri.queryParameters, containsPair('display_id', '$batch'));
         expect(uri.queryParameters, containsPair('aid', '4'));
         expect(uri.queryParameters, containsPair('trackid', 'sample'));
+        final query = uri.queryParameters;
+        expect(query['pull'], batch == 1 ? '1' : '0');
+        expect(query['request_from'], '3');
+        expect(query['contain'], 'false');
+        expect(query['story_param'], 'entry%2Fa +&=');
+        expect(query['goto'], batch == 1 ? 'vertical_av' : '');
+        expect(query['from'], batch == 1 ? '7' : isNull);
+        expect(query['from_spmid'], batch == 1 ? 'tm.recommend.0.0' : isNull);
+        expect(
+          query['spmid'],
+          batch == 1 ? 'main.ugc-video-detail-vertical.0.0' : isNull,
+        );
         expect(uri.queryParameters['sign'], hasLength(32));
         expect(uri.queryParameters.containsKey('access_key'), isFalse);
         expect(page.items.single.previewCid, '77');
@@ -99,8 +115,6 @@ void main() {
           'fresh_type': freshType,
           'x_num': '3',
           'y_num': '4',
-          'pc_wx_install': '0',
-          'pc_wx_gm_install': '0',
         });
         expect(page.items.single.bvid, 'BV1234567890');
         expect(page.hasMore, isTrue);

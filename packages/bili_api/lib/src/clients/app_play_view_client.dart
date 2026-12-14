@@ -187,7 +187,7 @@ final class AppPlayViewClient {
       return await Future.any<ApiHttpResponse>([
         _transport.postGrpc(
           _uri,
-          body: _grpcFrame(request),
+          bytes: _grpcFrame(request),
           headers: _metadata(
             buvid: buvid,
             accessToken: accessToken,

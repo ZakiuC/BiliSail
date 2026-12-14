@@ -1,3 +1,6 @@
+import 'package:flutter/services.dart';
+
+import '../../support/television_test_host.dart';
 import '../../support/material_tooltip_finder.dart';
 
 import 'dart:async';
@@ -6,11 +9,13 @@ import 'package:bilisail/core/network/api_requests.dart';
 import 'package:bilisail/core/platform/external_links.dart';
 import 'package:bilisail/core/presentation/workspace_activity.dart';
 import 'package:bilisail/domain/app_failure.dart';
+import 'package:bilisail/domain/user.dart';
 import 'package:bilisail/domain/video.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
 import 'package:bilisail/features/library/application/library_controller.dart';
 import 'package:bilisail/features/library/domain/library_repository.dart';
 import 'package:bilisail/features/library/presentation/history_screen.dart';
+import 'package:bilisail/shared/ui/bili_icons.dart';
 import 'package:bilisail/shared/ui/video_card.dart';
 import 'package:bilisail/shared/ui/app_notice.dart';
 import 'package:bilisail/shared/ui/content_section_tabs.dart';
@@ -21,6 +26,69 @@ import 'package:flutter/gestures.dart';
 import 'package:go_router/go_router.dart';
 
 void main() {
+  testWidgets('TV history searches from the tab row only after confirmation', (
+    tester,
+  ) async {
+    const ime = MethodChannel('dev.bilisail.bilisail/text_input');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(ime, (_) async => true);
+    addTearDown(() => messenger.setMockMethodCallHandler(ime, null));
+    await tester.binding.setSurfaceSize(const Size(646, 440));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final repository = _HistoryRepository(_entries());
+    await _pump(tester, repository, television: true, showHeading: false);
+    final search = find.byKey(const ValueKey('history-search'));
+    final tabs = find.byType(ContentSectionTabs<HistoryCategory>);
+    expect(tester.getCenter(search).dy, closeTo(tester.getCenter(tabs).dy, 4));
+    expect(tester.getSize(search).width, lessThanOrEqualTo(100));
+    await tester.tap(search);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '取消草稿');
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(repository.keywords, ['']);
+    await pressRemote(tester);
+    await tester.enterText(find.byType(TextField), 'Flutter');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(repository.keywords, ['']);
+    await pressRemote(tester);
+    expect(repository.keywords, ['', 'Flutter']);
+    expect(find.text('Flutter'), findsOneWidget);
+    await tester.tap(findMaterialTooltip('清除搜索'));
+    await tester.pumpAndSettle();
+    expect(repository.keywords, ['', 'Flutter', '']);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('TV deletes only the selected part after scoped confirmation', (
+    tester,
+  ) async {
+    final repository = _HistoryRepository(_entries());
+    await _pump(tester, repository, television: true);
+    await focusRemoteCard(tester, index: 1);
+    Future<void> chooseDelete() async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
+      await tester.pump(const Duration(milliseconds: 510));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      await pressRemote(tester, LogicalKeyboardKey.arrowDown);
+      await pressRemote(tester);
+      expect(find.textContaining('第 2 集'), findsOneWidget);
+      expect(find.textContaining('不会删除下载文件'), findsOneWidget);
+    }
+
+    await chooseDelete();
+    await pressRemote(tester);
+    expect(repository.deleted, isEmpty);
+    await chooseDelete();
+    await pressRemote(tester, LogicalKeyboardKey.arrowRight);
+    await pressRemote(tester);
+    expect(repository.deleted, ['pgc_102']);
+    expect(repository.clears, 0);
+    expect(find.byType(VideoCard), findsOneWidget);
+  });
+
   for (final width in [320.0, 1280.0]) {
     testWidgets(
       'mixed histories open live rooms and official articles at $width',
@@ -497,6 +565,26 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
   }
+  testWidgets('course history shows the lesson beside the watch date', (
+    tester,
+  ) async {
+    final course = WatchHistoryEntry.content(
+      type: HistoryContentType.course,
+      id: '18',
+      title: '课程标题',
+      coverUrl: '',
+      author: '课程作者',
+      authorId: const UserId('123'),
+      episodeTitle: '第8课 复习',
+      watchedAt: DateTime(2026, 10, 5),
+    );
+    await _pump(tester, _HistoryRepository([course]), scale: 2);
+    expect(find.text('第8课 复习'), findsOneWidget);
+    expect(find.text('课程作者'), findsNothing);
+    expect(find.textContaining('10-05'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final pgc in [false, true]) {
     testWidgets('history preserves each ${pgc ? 'episode' : 'part'} identity', (
       tester,
@@ -506,6 +594,7 @@ void main() {
         title: '同一视频的两条历史',
         coverUrl: '',
         author: '作者',
+        authorId: UserId('123'),
         duration: Duration(seconds: 100),
         playCount: 12345,
         danmakuCount: 0,
@@ -521,6 +610,7 @@ void main() {
               duration: const Duration(seconds: 100),
             ),
             episodeId: pgc ? '${100 + index}' : null,
+            episodeTitle: pgc ? '第$index话 归来' : null,
             position: Duration(seconds: index * 20),
             watchedAt: DateTime(2026, 10, 5),
           ),
@@ -546,6 +636,13 @@ void main() {
       );
       await tester.pumpAndSettle();
       final cards = find.byType(VideoCard);
+      expect(find.text('作者'), pgc ? findsNothing : findsNWidgets(2));
+      expect(find.text('第1话 归来'), pgc ? findsOneWidget : findsNothing);
+      expect(find.text('第2话 归来'), pgc ? findsOneWidget : findsNothing);
+      expect(
+        tester.widget<VideoCard>(cards.at(1)).onOpenUser,
+        pgc ? isNull : isNotNull,
+      );
       expect(tester.widget<VideoCard>(cards.at(0)).progress, 0.2);
       expect(tester.widget<VideoCard>(cards.at(1)).progress, 0.4);
       expect(find.text('全部'), findsOneWidget);
@@ -557,9 +654,17 @@ void main() {
         tester.widget<VideoCard>(cards.at(0)).publishText,
         DateTime.now().year == 2026 ? '10-05' : '2026-10-05',
       );
-      expect(find.text('1.2万'), findsNWidgets(2));
-      expect(find.text('0'), findsNWidgets(2));
-      await tester.tap(cards.at(1));
+      expect(find.byIcon(BiliIcons.playCount), findsNothing);
+      expect(find.byIcon(BiliIcons.danmaku), findsNothing);
+      expect(find.text('1.2万'), findsNothing);
+      expect(find.text('0'), findsNothing);
+      expect(find.text(durationLabel(video.duration)), findsNWidgets(2));
+      expect(
+        find.bySemanticsLabel(RegExp('时长 ${durationLabel(video.duration)}')),
+        findsNWidgets(2),
+      );
+      expect(find.bySemanticsLabel(RegExp('观看 1.2万|弹幕 0')), findsNothing);
+      await tester.tap(pgc ? find.text('第2话 归来') : cards.at(1));
       await tester.pumpAndSettle();
       expect(router.routeInformationProvider.value.uri, entries[1].location);
       expect(tester.takeException(), isNull);
@@ -574,20 +679,24 @@ Future<void> _pump(
   TargetPlatform platform = TargetPlatform.android,
   double scale = 1,
   bool showHeading = true,
+  bool television = false,
 }) async {
   await tester.pumpWidget(
     ProviderScope(
       overrides: [libraryRepositoryProvider.overrideWithValue(repository)],
-      child: MaterialApp(
-        theme: ThemeData(platform: platform),
-        builder: (context, child) => AppNoticeHost(
-          child: MediaQuery(
-            data: MediaQuery.of(context)
-                .copyWith(textScaler: TextScaler.linear(scale)),
-            child: child ?? const SizedBox(),
+      child: withTelevisionScope(
+        enabled: television,
+        MaterialApp(
+          theme: ThemeData(platform: platform),
+          builder: (context, child) => AppNoticeHost(
+            child: MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(scale)),
+              child: child ?? const SizedBox(),
+            ),
           ),
+          home: Scaffold(body: HistoryScreen(showHeading: showHeading)),
         ),
-        home: Scaffold(body: HistoryScreen(showHeading: showHeading)),
       ),
     ),
   );

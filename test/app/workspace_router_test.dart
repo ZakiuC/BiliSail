@@ -35,9 +35,10 @@ import 'dart:ui' show ViewFocusDirection, ViewFocusEvent, ViewFocusState;
 import 'package:bili_player/bili_player.dart' show PlaybackPhase;
 import 'package:bilisail/app/router.dart';
 import 'package:bilisail/app/shell.dart';
-import 'package:bilisail/app/platform_defaults.dart';
 import 'package:bilisail/app/workspace_navigation.dart';
 import 'package:bilisail/features/auth/presentation/account_screen.dart';
+import 'package:bilisail/features/downloads/application/download_controller.dart';
+import 'package:bilisail/features/downloads/domain/download_repository.dart';
 import 'package:bilisail/shared/ui/retained_tab_view.dart';
 import 'package:bilisail/features/messages/application/messages_controller.dart';
 import 'package:bilisail/features/messages/presentation/messages_screen.dart';
@@ -1012,6 +1013,77 @@ void main() {
       },
     );
   }
+  for (final season in [false, true]) {
+    _workspaceTestWidgets(
+      'completed download opens the online ${season ? 'episode' : 'part'}',
+      (tester) async {
+        final video = _videoWithTitle(const VideoId('BV1234567890'), '分 P 样本');
+        final item = season
+            ? DownloadItem(
+                video: video.summary,
+                part: video.parts.first,
+                seasonId: '28747',
+                episodeId: '123',
+              )
+            : DownloadItem.fromVideo(video).last;
+        final router = createBiliRouter(
+          initialLocation: '/downloads',
+          playerBuilder: (_, _, part) => Text('在线播放分 P ${part.cid}'),
+          pgcPlayerBuilder: (_, _, episode) =>
+              Text('在线播放剧集 ${episode.episodeId}'),
+        );
+        addTearDown(router.dispose);
+        final auth = _AuthRepository();
+        addTearDown(auth.dispose);
+        final pgc = _ContentPgcRepository();
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              settingsRepositoryProvider.overrideWithValue(
+                _SettingsRepository(
+                  navigationMode: WorkspaceNavigationMode.singlePage,
+                ),
+              ),
+              authRepositoryProvider.overrideWithValue(auth),
+              downloadRepositoryProvider.overrideWithValue(
+                _CompletedDownload(item),
+              ),
+              videoRepositoryProvider.overrideWithValue(_VideoRepository()),
+              relatedVideosProvider.overrideWith((ref, id) async => []),
+              videoTagsProvider.overrideWith((ref, id) async => []),
+              pgcRepositoryProvider.overrideWithValue(pgc),
+              feedRepositoryProvider.overrideWithValue(_FeedRepository()),
+              homeRepositoryProvider.overrideWithValue(_HomeRepository()),
+            ],
+            child: InputTestApp.router(routerConfig: router),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('已完成'));
+        await tester.pumpAndSettle();
+        if (season) {
+          await tester.tap(find.text('分 P 样本'));
+          await tester.pumpAndSettle();
+        }
+        expect(pgc.reads, 0);
+        await tester.tap(find.text('在线观看'));
+        await tester.pumpAndSettle();
+        if (season) {
+          expect(find.byType(PgcScreen), findsOneWidget);
+          expect(find.text('在线播放剧集 123'), findsOneWidget);
+        } else {
+          expect(
+            tester.widget<VideoScreen>(find.byType(VideoScreen)).id,
+            video.summary.id,
+          );
+          expect(find.text('在线播放分 P 2'), findsOneWidget);
+        }
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
+
   for (final (path, label, screenType) in [
     ('/video/BV1234567890', '视频', VideoScreen),
     ('/pgc/episode/123', '影视', PgcScreen),
@@ -1190,14 +1262,24 @@ void main() {
           scope.read(profileControllerProvider(const UserId('42'))).folderId,
           '12',
         );
-        await tester.tap(find.byKey(const ValueKey('profile-back')));
+        final bar = find.byKey(const ValueKey('workspace-integrated-header'));
+        final back = find.descendant(
+          of: bar,
+          matching: find.byKey(const ValueKey('workspace-back')),
+        );
+        expect(find.byKey(const ValueKey('profile-back')), findsNothing);
+        expect(
+          find.descendant(of: bar, matching: find.text('个人空间')),
+          findsOneWidget,
+        );
+        await tester.tap(back);
         await tester.pumpAndSettle();
         expect(router.routeInformationProvider.value.uri.path, '/user/42');
         expect(
           scope.read(profileControllerProvider(const UserId('42'))).folderId,
           isNull,
         );
-        await tester.tap(find.byKey(const ValueKey('profile-back')));
+        await tester.tap(back);
         await tester.pumpAndSettle();
         expect(
           router.routeInformationProvider.value.uri.path,
@@ -1319,7 +1401,9 @@ void main() {
           } else {
             router.go('/video/BV0987654321');
             await tester.pumpAndSettle();
-            expect(sessions, hasLength(2));
+            expect(sessions.single, same(session));
+            expect(engines.single.disposals, 0);
+            expect(find.text('原播放分 P 1'), findsOneWidget);
             await tester.binding.handlePopRoute();
             await tester.pumpAndSettle();
             expect(find.byType(ProfileScreen), findsOneWidget);
@@ -1422,7 +1506,11 @@ void main() {
           final inbox = ProviderScope.containerOf(
             tester.element(find.byType(MessagesScreen)),
           );
-          await tester.enterText(find.byType(TextField), '返回保留草稿');
+          final composer = find.descendant(
+            of: find.byType(MessagesScreen),
+            matching: find.byType(TextField),
+          );
+          await tester.enterText(composer, '返回保留草稿');
           final dialog = showAppDialog<void>(
             context: tester.element(find.byType(MessagesScreen)),
             builder: (_) => const AlertDialog(content: Text('消息弹窗')),
@@ -1445,7 +1533,7 @@ void main() {
           await tester.pumpAndSettle();
           expect(router.routeInformationProvider.value.uri.path, '/messages');
           expect(inbox.read(messagesControllerProvider).selected, isNull);
-          expect(find.byType(TextField), findsNothing);
+          expect(composer, findsNothing);
           expect(find.text('另一会话'), findsOneWidget);
           if (platform == TargetPlatform.android) {
             await tester.binding.handlePopRoute();
@@ -1528,7 +1616,13 @@ void main() {
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
         expect(find.byType(MessagesScreen), findsOneWidget);
-        expect(find.byType(TextField), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byType(MessagesScreen),
+            matching: find.byType(TextField),
+          ),
+          findsNothing,
+        );
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
         expect(router.routeInformationProvider.value.uri.path, '/user/2');
@@ -2188,6 +2282,23 @@ void main() {
         expect(root.read(searchControllerProvider).query, isEmpty);
         expect(find.byKey(const ValueKey('home-channel-strip')), findsNothing);
         expect(find.byType(SearchCategoryBar), findsOneWidget);
+        expect(
+          ProviderScope.containerOf(
+            tester.element(find.byType(SearchCategoryBar)),
+            listen: false,
+          ),
+          same(catScope),
+        );
+        expect(
+          tester.getCenter(find.byType(SearchCategoryBar)).dy,
+          tester.getCenter(searchInput).dy,
+        );
+        expect(
+          tester
+              .getCenter(find.byKey(const ValueKey('search-category-strip')))
+              .dx,
+          closeTo(720, .1),
+        );
         expect(find.text('99+'), findsOneWidget);
         expect(find.text('0'), findsOneWidget);
         expect(
@@ -2335,14 +2446,14 @@ void main() {
     );
   }
 
-  for (final platform in [
-    TargetPlatform.windows,
-    TargetPlatform.macOS,
-    TargetPlatform.android,
-    TargetPlatform.iOS,
-  ]) {
+  for (final platform in TargetPlatform.values) {
+    final savedMode = switch (platform) {
+      TargetPlatform.windows ||
+      TargetPlatform.macOS => WorkspaceNavigationMode.multipleTabs,
+      _ => WorkspaceNavigationMode.dualTabs,
+    };
     _workspaceTestWidgets(
-      '$platform uses its default while loading and preserves a saved override',
+      '$platform starts in single-page mode and applies saved $savedMode',
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = const Size(420, 850);
@@ -2364,30 +2475,25 @@ void main() {
           ),
         );
         await tester.pump();
-        final dual =
-            workspaceNavigationModeForPlatform(platform) ==
-            WorkspaceNavigationMode.dualTabs;
         expect(
           tester.widget<BiliAppShell>(find.byType(BiliAppShell)).navigationMode,
-          workspaceNavigationModeForPlatform(platform),
+          WorkspaceNavigationMode.singlePage,
         );
         expect(find.byKey(const ValueKey('workspace-tab-strip')), findsNothing);
-        final savedMode = dual
-            ? WorkspaceNavigationMode.multipleTabs
-            : WorkspaceNavigationMode.dualTabs;
         settings.loaded.complete(AppSettings(navigationMode: savedMode));
         await tester.pumpAndSettle();
         expect(
           tester.widget<BiliAppShell>(find.byType(BiliAppShell)).navigationMode,
           savedMode,
         );
+        final showsTabStrip = savedMode == WorkspaceNavigationMode.multipleTabs;
         expect(
           find.byKey(const ValueKey('workspace-tab-strip')),
-          dual ? findsOneWidget : findsNothing,
+          showsTabStrip ? findsOneWidget : findsNothing,
         );
         expect(
           find.byKey(const ValueKey('new-workspace-tab')),
-          dual ? findsOneWidget : findsNothing,
+          showsTabStrip ? findsOneWidget : findsNothing,
         );
         expect(tester.takeException(), isNull);
       },
@@ -2898,6 +3004,20 @@ void main() {
           final feed = tester.state(find.byType(FeedScreen));
           final colors = Theme.of(tester.element(find.byType(FeedScreen)))
               .colorScheme;
+          Future<void> checkSkippedTab(String key) async {
+            final skipped = find.byKey(ValueKey(key));
+            await tester.pump();
+            for (var frame = 0; frame < 12; frame++) {
+              await tester.pump(const Duration(milliseconds: 16));
+              final style = tester.widget<TextButton>(skipped).style!;
+              expect(style.backgroundColor?.resolve({}), Colors.transparent);
+              expect(
+                style.foregroundColor?.resolve({}),
+                colors.onSurfaceVariant,
+              );
+            }
+          }
+
           void expectHighlight(HomeChannel selected) {
             expect(
               tester.widget<FeedScreen>(find.byType(FeedScreen)).channel,
@@ -2911,16 +3031,29 @@ void main() {
               final button = find.byKey(ValueKey('channel-${channel.name}'));
               final color = channel == selected
                   ? colors.primary
+                  : width >= 600
+                  ? colors.onSurfaceVariant
                   : colors.onSurface;
-              expect(
-                IconTheme.of(
-                  tester.element(
-                    find.descendant(of: button, matching: find.byType(Icon)),
-                  ),
-                ).color,
-                color,
-                reason: '${channel.name} icon with ${selected.name} selected',
+              final icon = find.descendant(
+                of: button,
+                matching: find.byType(Icon),
               );
+              if (width >= 600) {
+                expect(icon, findsNothing);
+                final style = tester.widget<TextButton>(button).style!;
+                expect(
+                  style.backgroundColor?.resolve({}),
+                  channel == selected
+                      ? colors.primaryContainer
+                      : Colors.transparent,
+                );
+              } else {
+                expect(
+                  IconTheme.of(tester.element(icon)).color,
+                  color,
+                  reason: '${channel.name} icon with ${selected.name} selected',
+                );
+              }
               expect(
                 DefaultTextStyle.of(
                   tester.element(
@@ -2965,6 +3098,9 @@ void main() {
             final button = find.byKey(ValueKey('channel-${channel.name}'));
             await tester.ensureVisible(button);
             await tester.tap(button);
+            if (width >= 600 && channel == HomeChannel.recommended) {
+              await checkSkippedTab('channel-popular');
+            }
             await tester.pumpAndSettle();
             expectHighlight(channel);
             expect(tester.state(find.byType(FeedScreen)), same(feed));
@@ -2987,6 +3123,25 @@ void main() {
                   ?.foregroundColor
                   ?.resolve({}),
               colors.primary,
+            );
+          }
+          if (width >= 600) {
+            await tester.tap(find.byKey(const ValueKey('workspace-nav-live')));
+            await tester.pumpAndSettle();
+            final sections = HomeChannel.live.sections;
+            final last = find.byKey(
+              ValueKey('workspace-live-section-${sections.last}'),
+            );
+            await tester.tap(last);
+            await checkSkippedTab('workspace-live-section-${sections[1]}');
+            await tester.pumpAndSettle();
+            expect(
+              tester
+                  .widget<TextButton>(last)
+                  .style
+                  ?.backgroundColor
+                  ?.resolve({}),
+              colors.primaryContainer,
             );
           }
           expect(tester.takeException(), isNull);
@@ -3417,6 +3572,64 @@ void main() {
   });
 
   _workspaceTestWidgets(
+    'changing the playback tab limit blocks new videos without closing existing ones',
+    (tester) async {
+      final settings = _SettingsRepository(
+        navigationMode: WorkspaceNavigationMode.multipleTabs,
+      );
+      final router = createBiliRouter(
+        initialLocation: '/video/BV1abc123456',
+        playerBuilder: (_, detail, part) => Text(detail.summary.id.value),
+      );
+      addTearDown(router.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            settingsRepositoryProvider.overrideWithValue(settings),
+            feedRepositoryProvider.overrideWithValue(_FeedRepository()),
+            homeRepositoryProvider.overrideWithValue(_HomeRepository()),
+            videoRepositoryProvider.overrideWithValue(_VideoRepository()),
+          ],
+          child: InputTestApp.router(
+            builder: AppNoticeHost.builder,
+            routerConfig: router,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final first = tester.state(find.byType(VideoScreen));
+      final controller = ProviderScope.containerOf(
+        tester.element(find.byType(VideoScreen)),
+        listen: false,
+      ).read(settingsControllerProvider.notifier);
+      await controller.setPlaybackTabLimit(1);
+      await tester.pumpAndSettle();
+      router.go('/video/BV2abc123456');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('最多打开 1 个播放标签页'), findsOneWidget);
+      expect(tester.state(find.byType(VideoScreen)), same(first));
+      expect(
+        router.routeInformationProvider.value.uri.path,
+        '/video/BV1abc123456',
+      );
+      await controller.setPlaybackTabLimit(0);
+      await tester.pumpAndSettle();
+      router.go('/video/BV2abc123456');
+      await tester.pumpAndSettle();
+      expect(
+        router.routeInformationProvider.value.uri.path,
+        '/video/BV2abc123456',
+      );
+      await controller.setPlaybackTabLimit(1);
+      await tester.pumpAndSettle();
+      expect(find.byType(VideoScreen, skipOffstage: false), findsNWidgets(2));
+      await tester.tap(find.byKey(const ValueKey('workspace-tab-tab-1')));
+      await tester.pumpAndSettle();
+      expect(tester.state(find.byType(VideoScreen)), same(first));
+    },
+  );
+
+  _workspaceTestWidgets(
     'at capacity new navigation preserves all existing tabs',
     (tester) async {
       final search = _SearchRepository();
@@ -3666,6 +3879,31 @@ VideoDetail _videoWithTitle(VideoId id, String title) => VideoDetail(
     VideoPart(cid: '2', page: 2, title: '第二集', duration: Duration(minutes: 1)),
   ],
 );
+
+final class _CompletedDownload extends Fake implements DownloadRepository {
+  _CompletedDownload(DownloadItem item)
+    : current = DownloadQueueState(
+        initialized: true,
+        tasks: [
+          DownloadTask(
+            id: 'local',
+            scope: 'guest',
+            item: item,
+            selection: const DownloadSelection(),
+            status: DownloadStatus.completed,
+            directory: '',
+            createdAt: DateTime(2026),
+            updatedAt: DateTime(2026),
+          ),
+        ],
+      );
+  @override
+  final DownloadQueueState current;
+  @override
+  Stream<DownloadQueueState> get changes => const Stream.empty();
+  @override
+  Future<void> initialize() async {}
+}
 
 final class _VideoRepository implements VideoRepository {
   _VideoRepository({this.authorId});

@@ -12,6 +12,95 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   late AppDatabase database;
   late SqliteSettingsRepository repository;
+
+  test('TV defaults preserve existing Android choices on upgrade', () async {
+    final old = jsonEncode({
+      'schemaVersion': 75,
+      'navigationMode': 'multipleTabs',
+      'playbackTabLimit': 0,
+      'defaultPlaybackRate': 1.5,
+      'font': 'harmonyOsSans',
+      'shortcuts': {'enabled': false},
+      'danmakuEnabled': false,
+      'preferredQuality': 120,
+    });
+    final fresh = await repository.load();
+    await database.writeSetting('preferences.v1', old);
+    final upgraded = await repository.load();
+    for (final settings in [AppSettings(), fresh, upgraded]) {
+      expect(settings.androidInterfaceMode, AndroidInterfaceMode.automatic);
+      expect(settings.tvResourceMode, TvResourceMode.automatic);
+      expect(settings.tvSafeInsetPercent, 4);
+    }
+    expect(await database.readSetting('preferences.v1'), old);
+    await repository.save(upgraded);
+    final restored = await SqliteSettingsRepository(database).load();
+    expect(restored.navigationMode, WorkspaceNavigationMode.multipleTabs);
+    expect(restored.playbackTabLimit, 0);
+    expect(restored.defaultPlaybackRate, 1.5);
+    expect(restored.font, AppFontPreference.harmonyOsSans);
+    expect(restored.shortcuts.enabled, isFalse);
+    expect(restored.danmakuEnabled, isFalse);
+    expect(restored.preferredQuality, 120);
+    expect(database.schemaVersion, 4);
+  });
+
+  test('TV preferences persist independently of the current device', () async {
+    for (final mode in AndroidInterfaceMode.values) {
+      for (final resources in TvResourceMode.values) {
+        for (final inset in [0, 7, 10]) {
+          final settings = AppSettings.defaults(
+            androidInterfaceMode: mode,
+            tvResourceMode: resources,
+            tvSafeInsetPercent: inset,
+          );
+          await repository.save(settings.copyWith(cacheImages: false));
+          final saved = jsonDecode(
+            (await database.readSetting('preferences.v1'))!,
+          ) as Map<String, Object?>;
+          expect(saved['schemaVersion'], 78);
+          expect(saved['androidInterfaceMode'], mode.name);
+          expect(saved['tvResourceMode'], resources.name);
+          expect(saved['tvSafeInsetPercent'], inset);
+          final restored = await SqliteSettingsRepository(database).load();
+          expect(restored.androidInterfaceMode, mode);
+          expect(restored.tvResourceMode, resources);
+          expect(restored.tvSafeInsetPercent, inset);
+        }
+      }
+    }
+  });
+
+  test('invalid TV preferences only reset the affected field', () async {
+    Future<AppSettings> read(String key, Object? value) async {
+      final snapshot = <String, Object?>{
+        'androidInterfaceMode': 'television',
+        'tvResourceMode': 'economy',
+        'tvSafeInsetPercent': 8,
+      };
+      snapshot[key] = value;
+      await database.writeSetting('preferences.v1', jsonEncode(snapshot));
+      return repository.load();
+    }
+
+    for (final invalid in [null, true, 'unknown', 1, <String>[]]) {
+      final layout = await read('androidInterfaceMode', invalid);
+      expect(layout.androidInterfaceMode, AndroidInterfaceMode.automatic);
+      expect(layout.tvResourceMode, TvResourceMode.economy);
+      expect(layout.tvSafeInsetPercent, 8);
+      final resources = await read('tvResourceMode', invalid);
+      expect(resources.androidInterfaceMode, AndroidInterfaceMode.television);
+      expect(resources.tvResourceMode, TvResourceMode.automatic);
+      expect(resources.tvSafeInsetPercent, 8);
+    }
+    for (final invalid in [null, true, '5', 1.0, 2.5, -1, 11]) {
+      final settings = await read('tvSafeInsetPercent', invalid);
+      expect(settings.androidInterfaceMode, AndroidInterfaceMode.television);
+      expect(settings.tvResourceMode, TvResourceMode.economy);
+      expect(settings.tvSafeInsetPercent, 4);
+    }
+  });
+
   test(
     'playback progress reporting defaults and persists each interface',
     () async {
@@ -264,7 +353,7 @@ void main() {
         final snapshot = jsonDecode(
           (await database.readSetting('preferences.v1'))!,
         ) as Map<String, Object?>;
-        expect(snapshot['schemaVersion'], 74);
+        expect(snapshot['schemaVersion'], 78);
         expect(snapshot['wheelScrollAnimation'], mode.name);
       }
       expect(database.schemaVersion, 4);
@@ -530,7 +619,7 @@ void main() {
       expect(snapshot['pgcResolverEnabled'], isTrue);
       expect(snapshot['pgcResolverHk'], 'https://hk.example.com');
       expect(snapshot['pgcResolverDefaultRegion'], 'tw');
-      expect(snapshot['schemaVersion'], 74);
+      expect(snapshot['schemaVersion'], 78);
       await database.writeSetting(
         'preferences.v1',
         jsonEncode({'schemaVersion': 56, 'preferredQuality': 112}),
@@ -902,6 +991,32 @@ void main() {
     }
   });
   for (final platform in TargetPlatform.values) {
+    test('full text tooltips migrate and persist on $platform', () async {
+      final enabled = fullTextTooltipsForPlatform(platform);
+      SqliteSettingsRepository open() =>
+          SqliteSettingsRepository(database, defaultFullTextTooltips: enabled);
+      final store = open();
+      expect((await store.load()).fullTextTooltips, enabled);
+      for (final snapshot in [
+        '{"schemaVersion":77,"theme":"dark"}',
+        for (final invalid in ['null', '"true"', '1', '[]'])
+          '{"theme":"dark","fullTextTooltips":$invalid}',
+      ]) {
+        await database.writeSetting('preferences.v1', snapshot);
+        final loaded = await store.load();
+        expect(loaded.fullTextTooltips, enabled);
+        expect(loaded.theme, AppThemePreference.dark);
+      }
+      for (final choice in [!enabled, enabled]) {
+        await store.save(
+          (await store.load()).copyWith(fullTextTooltips: choice),
+        );
+        final reloaded = await open().load();
+        expect(reloaded.fullTextTooltips, choice);
+        expect(reloaded.theme, AppThemePreference.dark);
+      }
+    });
+
     test('hover playback migrates and persists choices on $platform', () async {
       final platformDefault = videoCardHoverPlaybackForPlatform(platform);
       repository = SqliteSettingsRepository(
@@ -1384,10 +1499,10 @@ void main() {
       expect(database.schemaVersion, 4);
     },
   );
-  test('empty settings use the injected platform default', () async {
+  test('empty settings default to single page', () async {
     expect(
       (await repository.load()).navigationMode,
-      WorkspaceNavigationMode.dualTabs,
+      WorkspaceNavigationMode.singlePage,
     );
     for (final mode in WorkspaceNavigationMode.values) {
       final settings = await SqliteSettingsRepository(
@@ -1486,7 +1601,7 @@ void main() {
       );
       final settings = await repository.load();
       expect(settings.theme, AppThemePreference.dark);
-      expect(settings.navigationMode, WorkspaceNavigationMode.dualTabs);
+      expect(settings.navigationMode, WorkspaceNavigationMode.singlePage);
       expect(settings.font, AppFontPreference.douyinSans);
       expect(settings.cacheImages, isTrue);
       expect(settings.danmakuEnabled, isFalse);
@@ -1516,7 +1631,7 @@ void main() {
       expect(database.schemaVersion, 4);
     },
   );
-  test('navigation modes survive reload and unknown values use the injected default', () async {
+  test('saved modes survive and unknown modes use single page', () async {
     for (final mode in WorkspaceNavigationMode.values) {
       await repository.save(
         AppSettings(navigationMode: mode, theme: AppThemePreference.dark),
@@ -1530,8 +1645,33 @@ void main() {
       jsonEncode({'navigationMode': 'unknown', 'theme': 'dark'}),
     );
     final reloaded = await repository.load();
-    expect(reloaded.navigationMode, WorkspaceNavigationMode.dualTabs);
+    expect(reloaded.navigationMode, WorkspaceNavigationMode.singlePage);
     expect(reloaded.theme, AppThemePreference.dark);
+  });
+  test('playback tab limit defaults old or invalid values and survives mode changes', () async {
+    for (final value in [null, '8', 2.5, 0, -1, 65, 1, 24, 64]) {
+      await database.writeSetting(
+        'preferences.v1',
+        jsonEncode({
+          'schemaVersion': 74,
+          'playbackTabLimit': ?value,
+          'allowConcurrentPlayback': true,
+        }),
+      );
+      final loaded = await repository.load();
+      final expected = value is int && value >= 0 && value <= 64 ? value : 16;
+      expect(loaded.playbackTabLimit, expected);
+      expect(loaded.allowConcurrentPlayback, isTrue);
+      await repository.save(
+        loaded.copyWith(navigationMode: WorkspaceNavigationMode.multipleTabs),
+      );
+      expect((await repository.load()).playbackTabLimit, expected);
+      final snapshot = jsonDecode(
+        (await database.readSetting('preferences.v1'))!,
+      );
+      expect(snapshot['schemaVersion'], 78);
+      expect(snapshot['playbackTabLimit'], expected);
+    }
   });
   test('concurrent playback migrates with compatible defaults and retains its preference', () async {
     expect((await repository.load()).allowConcurrentPlayback, isFalse);
@@ -1587,7 +1727,7 @@ void main() {
       expect(migrated.systemFontFamily, 'Microsoft YaHei');
       expect(jsonDecode((await database.readSetting('preferences.v1'))!), {
         ...legacy,
-        'schemaVersion': 74,
+        'schemaVersion': 78,
         'font': 'douyinSans',
       });
 

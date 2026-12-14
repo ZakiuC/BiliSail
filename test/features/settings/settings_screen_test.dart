@@ -11,6 +11,8 @@ import 'package:bilisail/features/settings/domain/shortcut_settings.dart';
 import 'package:bilisail/features/settings/presentation/settings_screen.dart';
 import 'package:bilisail/shared/ui/app_notice.dart';
 import 'package:bilisail/shared/ui/android_audio_output_settings.dart';
+import 'package:bilisail/shared/ui/page_toolbar.dart';
+import 'package:bilisail/shared/ui/paging_tab_strip.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -317,6 +319,36 @@ void main() {
   }
 
   for (final failSave in [false, true]) {
+    testWidgets('full text tooltips save or roll back (failure: $failSave)', (
+      tester,
+    ) async {
+      final repository = _SettingsRepository()
+        ..settings = const AppSettings.defaults(fullTextTooltips: false)
+        ..failSave = failSave;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [settingsRepositoryProvider.overrideWithValue(repository)],
+          child: MaterialApp(
+            builder: AppNoticeHost.builder,
+            home: const Scaffold(
+              body: SettingsScreen(category: SettingsCategory.appearance),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final toggle = find.widgetWithText(SwitchListTile, '显示全文提示');
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(repository.settings.fullTextTooltips, !failSave);
+      expect(tester.widget<SwitchListTile>(toggle).value, !failSave);
+      expect(repository.settings.videoCardHoverPlayback, isTrue);
+      if (failSave) expect(find.text('设置保存失败，请重试'), findsOneWidget);
+    });
+
     testWidgets(
       'tab close options allow multiple selections and rollback: $failSave',
       (tester) async {
@@ -975,6 +1007,83 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('integrated settings keep actions beside scrollable categories', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 800);
+    addTearDown(tester.view.reset);
+    final integrated = ValueNotifier(true);
+    addTearDown(integrated.dispose);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          settingsRepositoryProvider.overrideWithValue(_SettingsRepository()),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: ValueListenableBuilder(
+              valueListenable: integrated,
+              builder: (_, enabled, _) => PageToolbarLeading(
+                leading: null,
+                integrated: enabled,
+                child: const SettingsScreen(),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final strip = find.byKey(const ValueKey('settings-category-strip'));
+    final title = find.byKey(const ValueKey('settings-page-title'));
+    final reset = find.byKey(const ValueKey('reset-settings'));
+    final export = find.byKey(const ValueKey('export-logs'));
+    final pager = find.byKey(const ValueKey('settings-category-swipe'));
+    final page = tester.element(pager);
+    for (final width in [1200.0, 420.0]) {
+      tester.view.physicalSize = Size(width, 800);
+      await tester.pumpAndSettle();
+      expect(title, findsNothing);
+      final tabs = tester.widget<PagingTabStrip<SettingsCategory>>(
+        find.byType(PagingTabStrip<SettingsCategory>),
+      );
+      expect(tabs.filledSelection, isTrue);
+      if (width == 1200) {
+        expect(tester.getCenter(strip).dx, width / 2);
+      }
+      expect(
+        tester.getRect(strip).right,
+        lessThanOrEqualTo(tester.getRect(reset).left),
+      );
+      for (final action in [reset, export]) {
+        expect(action.hitTestable(), findsOneWidget);
+        expect(tester.getCenter(action).dy, tester.getCenter(strip).dy);
+      }
+    }
+    final category = find.byKey(const ValueKey('settings-category-shortcuts'));
+    await tester.ensureVisible(category);
+    await tester.pumpAndSettle();
+    await tester.tap(category);
+    await tester.pumpAndSettle();
+    for (final enabled in [false, true]) {
+      integrated.value = enabled;
+      await tester.pumpAndSettle();
+      expect(title, enabled ? findsNothing : findsOneWidget);
+      expect(tester.element(pager), same(page));
+      expect(
+        find.byKey(const PageStorageKey('settings-shortcuts')),
+        findsOneWidget,
+      );
+    }
+    await tester.tap(reset);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('title and category strip stay above the scrolling settings', (
     tester,
@@ -2005,6 +2114,14 @@ void main() {
         );
         await tester.pumpAndSettle();
         final toggle = find.widgetWithText(SwitchListTile, '允许多个标签页同时播放');
+        final limit = find.byWidgetPredicate(
+          (widget) => widget is Slider && widget.min == 0 && widget.max == 64,
+        );
+        expect(find.text('多标签页播放容量 · 16 个'), findsOneWidget);
+        expect(
+          tester.widget<Slider>(limit).onChanged != null,
+          mode == WorkspaceNavigationMode.multipleTabs,
+        );
         await tester.ensureVisible(toggle);
         await tester.pumpAndSettle();
         expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
@@ -2029,8 +2146,20 @@ void main() {
         await tester.tap(toggle);
         await tester.pumpAndSettle();
         expect(repository.settings.allowConcurrentPlayback, isTrue);
+        tester.widget<Slider>(limit).onChangeEnd!(8);
+        await tester.pumpAndSettle();
+        expect(repository.settings.playbackTabLimit, 8);
+        tester.widget<Slider>(limit).onChanged!(0);
+        await tester.pump();
+        expect(find.text('多标签页播放容量 · 无限制'), findsOneWidget);
+        expect(repository.settings.playbackTabLimit, 8);
+        tester.widget<Slider>(limit).onChangeEnd!(0);
+        await tester.pumpAndSettle();
+        expect(repository.settings.playbackTabLimit, 0);
         await controller.setNavigationMode(WorkspaceNavigationMode.dualTabs);
         await tester.pumpAndSettle();
+        expect(tester.widget<Slider>(limit).onChanged, isNull);
+        expect(find.text('多标签页播放容量 · 无限制'), findsOneWidget);
         expect(tester.widget<SwitchListTile>(toggle).onChanged, isNull);
         expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
         await controller.setNavigationMode(
@@ -2041,6 +2170,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.widget<SwitchListTile>(toggle).onChanged, isNotNull);
         expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+        expect(tester.widget<Slider>(limit).value, 0);
         expect(tester.takeException(), isNull);
       },
     );

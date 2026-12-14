@@ -1,3 +1,4 @@
+import 'package:bilisail/domain/app_failure.dart';
 import 'package:bilisail/domain/video.dart';
 import 'package:bilisail/features/downloads/domain/download_models.dart';
 import 'package:bilisail/features/downloads/domain/offline_library.dart';
@@ -31,6 +32,142 @@ DownloadTask task(
 );
 
 void main() {
+  test(
+    'online downloads target the selected CID or the episode even with a BV',
+    () {
+      final item = DownloadItem(video: video(first), part: part(5));
+      expect(item.onlineLocation?.toString(), '/video/BV1234567890?cid=5');
+      final episode = DownloadItem(
+        video: video(first),
+        part: part(1),
+        episodeId: '9007199254740993',
+        seasonId: '42',
+      );
+      expect(
+        episode.onlineLocation?.toString(),
+        '/pgc/episode/9007199254740993',
+      );
+      expect(
+        DownloadItem(
+          video: video(const VideoId('')),
+          part: part(1),
+        ).onlineLocation,
+        isNull,
+      );
+    },
+  );
+
+  test('only distinct local parts form a folder outside a collection', () {
+    final item = DownloadItem(video: video(first), part: part(5));
+    final tasks = [task('high', item), task('low', item, quality: 32)];
+    final single = OfflineLibrary(tasks, {
+      item.workKey: const DownloadWork(partCount: 10, collectionId: ' '),
+    });
+    expect(single.groups.single.showFolder, isFalse);
+    expect(single.isMultipart(single.groups.single, item), isTrue);
+    final multi = OfflineLibrary([
+      ...tasks,
+      task('p2', DownloadItem(video: video(first), part: part(2))),
+    ], {});
+    expect(multi.groups.single.showFolder, isTrue);
+    expect(multi.groups.single.count, '2 P');
+    final collection = OfflineLibrary(tasks, {
+      item.workKey: const DownloadWork(
+        collectionId: '42',
+        collectionTitle: '摄影合集',
+      ),
+    });
+    expect(collection.groups.single.showFolder, isTrue);
+    expect(collection.groups.single.title, '摄影合集');
+  });
+
+  test('collection downloads use each BV and the full current part list', () {
+    final cover = Uri.parse('https://i0.hdslb.com/second.jpg');
+    final collection = VideoCollection(
+      id: '9',
+      title: '摄影合集',
+      entries: [
+        VideoCollectionEntry(
+          id: second,
+          title: '其他投稿',
+          aid: '22',
+          coverUrl: cover,
+          description: '其他简介',
+          author: '其他作者',
+          parts: [part(1), part(1), part(3)],
+        ),
+        VideoCollectionEntry(id: first, title: '当前投稿摘要', parts: [part(1)]),
+        const VideoCollectionEntry(id: second, title: '重复', parts: []),
+      ],
+    );
+    final current = DownloadItem.fromVideo(
+      VideoDetail(
+        summary: video(first),
+        description: '投稿介绍',
+        aid: '11',
+        parts: [part(1), part(2)],
+        collection: collection,
+      ),
+    );
+    final groups = DownloadVideoGroup.forCollection(collection, current);
+    expect(groups.map((group) => group.id), [second, first]);
+    final other = groups.first.items;
+    expect(other.first.video.title, '其他投稿');
+    expect(other.first.video.coverUrl, cover.toString());
+    expect(other.first.video.author, '其他作者');
+    expect(other.first.aid, '22');
+    expect(other.first.work?.description, '其他简介');
+    expect(other.first.work, same(other.last.work));
+    expect(other.first.work?.partCount, 2);
+    expect(groups.last.items.last.aid, '11');
+    expect(groups.last.items.last.work?.description, '投稿介绍');
+    expect(groups.last.items.last.work?.partCount, 2);
+    expect(other.first.key, isNot(current.first.key));
+    final items = groups.expand((group) => group.items);
+    final library = OfflineLibrary([
+      for (final item in items.toList().reversed) task(item.key, item),
+    ], {});
+    final offline = library.groups.single;
+    expect(offline.title, '摄影合集');
+    expect(
+      offline.entries.map((e) => (e.task.item.video.id, e.task.item.part.page)),
+      [(second, 1), (second, 3), (first, 1), (first, 2)],
+    );
+  });
+
+  test('missing current BV stays independent and lazy parts retain their source position', () {
+    const collection = VideoCollection(
+      id: '9',
+      title: '摄影合集',
+      entries: [
+        VideoCollectionEntry(id: VideoId('invalid'), title: '无效', parts: []),
+        VideoCollectionEntry(id: second, title: '其他投稿', parts: []),
+      ],
+    );
+    VideoDetail detail(VideoId id) => VideoDetail(
+      summary: video(id),
+      description: '介绍',
+      parts: [part(1), part(2)],
+      collection: id == first ? collection : null,
+    );
+    final groups = DownloadVideoGroup.forCollection(
+      collection,
+      DownloadItem.fromVideo(detail(first)),
+    );
+    expect(groups.map((group) => group.id), [first, second]);
+    expect(groups.first.items, hasLength(2));
+    expect(groups.first.items.first.work?.collectionId, isNull);
+    expect(groups.last.items, isEmpty);
+    expect(
+      () => groups.last.withDetail(collection, detail(first)),
+      throwsA(isA<AppFailure>()),
+    );
+    final loaded = groups.last.withDetail(collection, detail(second));
+    expect(loaded.items, hasLength(2));
+    expect(loaded.items.last.work?.collectionId, '9');
+    expect(loaded.items.last.work?.collectionPosition, 1);
+  });
+
   test('collection uses source order and original P numbers, one row per content across versions', () {
     const collection = VideoCollection(
       id: '9',

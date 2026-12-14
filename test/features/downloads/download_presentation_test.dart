@@ -3,6 +3,9 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:bilisail/app/theme.dart';
+import 'package:bilisail/core/presentation/page_back_scope.dart';
+import 'package:bilisail/core/presentation/television_playback_scope.dart';
+import 'package:bilisail/core/presentation/television_scope.dart';
 import 'package:bilisail/core/presentation/workspace_activity.dart';
 import 'package:bilisail/domain/app_failure.dart';
 import 'package:bilisail/domain/audio_quality.dart';
@@ -14,6 +17,11 @@ import 'package:bilisail/features/downloads/domain/download_repository.dart';
 import 'package:bilisail/features/downloads/presentation/download_dialog.dart';
 import 'package:bilisail/features/downloads/presentation/downloads_screen.dart';
 import 'package:bilisail/features/downloads/presentation/offline_screen.dart';
+import 'package:bilisail/features/pgc/domain/pgc_repository.dart';
+import 'package:bilisail/features/video/application/video_controller.dart';
+import 'package:bilisail/features/video/domain/video_repository.dart';
+import 'package:bilisail/shared/ui/page_toolbar.dart';
+import 'package:bilisail/shared/ui/paging_tab_strip.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:bilisail/features/downloads/domain/public_download_storage.dart';
@@ -42,11 +50,48 @@ DownloadItem _item(int index) => DownloadItem(
   ),
 );
 
-DownloadTask _task(int index, DownloadStatus status) => DownloadTask(
+const _otherId = VideoId('BV1234567891');
+
+DownloadDialog _collectionDialog(
+  List<VideoCollectionEntry> entries, {
+  int currentPage = 2,
+}) {
+  final detail = VideoDetail(
+    summary: _video,
+    description: '当前视频简介',
+    parts: [for (var i = 1; i <= currentPage; i++) _item(i).part],
+    collection: VideoCollection(
+      id: '42',
+      title: '测试合集',
+      entries: [
+        ...entries,
+        VideoCollectionEntry(
+          id: _video.id,
+          title: '摘要',
+          parts: [_item(1).part],
+        ),
+      ],
+    ),
+  );
+  final items = DownloadItem.fromVideo(detail);
+  return DownloadDialog(
+    items: items,
+    initialKey: items.last.key,
+    collection: detail.collection,
+  );
+}
+
+DownloadTask _task(
+  int index,
+  DownloadStatus status, {
+  DownloadItem? item,
+  int quality = 80,
+  String scope = 'user:1',
+}) => DownloadTask(
   id: '$index',
-  scope: 'user:1',
-  item: _item(index),
-  selection: const DownloadSelection(),
+  scope: scope,
+  item: item ?? _item(index),
+  selection: DownloadSelection(quality: quality),
   status: status,
   directory: '/tmp/offline',
   createdAt: DateTime(2026, 10, 7),
@@ -66,6 +111,11 @@ Future<void> _pump(
   double textScale = 1,
   GlobalKey? captureKey,
   PublicDownloadStorage? storage,
+  DownloadDirectoryPicker? pickDirectory,
+  bool pickerOnly = false,
+  Future<void> Function(String)? discardDirectory,
+  VideoRepository? videos,
+  bool television = false,
 }) async {
   tester.view.physicalSize = size * pixelRatio;
   tester.view.devicePixelRatio = pixelRatio;
@@ -76,10 +126,27 @@ Future<void> _pump(
       overrides: [
         downloadRepositoryProvider.overrideWithValue(repository),
         publicDownloadStorageProvider.overrideWithValue(storage),
+        if (pickDirectory != null)
+          downloadDirectoryPickerProvider.overrideWithValue(
+            DownloadDirectoryChooser(
+              pick: pickDirectory,
+              pickerOnly: pickerOnly,
+              discard: discardDirectory,
+            ),
+          ),
         downloadSourceRepositoryProvider.overrideWithValue(source),
+        if (videos != null) videoRepositoryProvider.overrideWithValue(videos),
       ],
       child: MaterialApp(
         theme: BiliTheme.light(),
+        builder: (context, child) => TelevisionScope(
+          enabled: television,
+          safeInsetPercent: 0,
+          economy: false,
+          chooseMode: null,
+          offerMode: null,
+          child: child!,
+        ),
         home: MediaQuery(
           data: MediaQueryData(
             size: size,
@@ -99,6 +166,162 @@ Future<void> _pump(
 }
 
 void main() {
+  testWidgets(
+    'TV multi-select keeps the current part, summary and ordered submission',
+    (tester) async {
+      final repository = _DownloadRepository(canMerge: true);
+      addTearDown(repository.close);
+      final source = _SourceRepository();
+      final items = [for (var i = 1; i <= 42; i++) _item(i)];
+      await _pump(
+        tester,
+        Builder(
+          builder: (context) => TextButton(
+            autofocus: true,
+            onPressed: () => showDownloadDialog(
+              context,
+              items: items,
+              initialKey: items.last.key,
+            ),
+            child: const Text('下载'),
+          ),
+        ),
+        repository,
+        source,
+        television: true,
+        size: const Size(960, 540),
+      );
+      Future<void> key(LogicalKeyboardKey key) async {
+        await tester.sendKeyEvent(key);
+        await tester.pumpAndSettle();
+      }
+
+      await key(LogicalKeyboardKey.enter);
+      expect(find.text('第 42 集'), findsOneWidget);
+      await key(LogicalKeyboardKey.arrowUp);
+      await key(LogicalKeyboardKey.enter);
+      expect(find.textContaining('已选 2 / 42'), findsOneWidget);
+      await key(LogicalKeyboardKey.arrowRight);
+      await key(LogicalKeyboardKey.enter);
+      expect(find.text('画质'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('已选 2 / 42'), findsOneWidget);
+      await key(LogicalKeyboardKey.arrowRight);
+      await key(LogicalKeyboardKey.enter);
+      await key(LogicalKeyboardKey.arrowRight);
+      await key(LogicalKeyboardKey.enter);
+      expect(find.textContaining('共 2 项'), findsOneWidget);
+      expect(find.text('保存到 应用离线目录'), findsOneWidget);
+      expect(repository.enqueued, isEmpty);
+      await key(LogicalKeyboardKey.arrowRight);
+      await key(LogicalKeyboardKey.enter);
+      expect(repository.enqueued.single.map((item) => item.part.cid), [
+        '41',
+        '42',
+      ]);
+      expect(repository.selection?.output, DownloadOutput.mp4);
+      expect(source.optionCids, ['42']);
+    },
+  );
+
+  testWidgets(
+    'TV queue keeps the paused task focused and cancellation is the safe delete default',
+    (tester) async {
+      final repository = _DownloadRepository(
+        tasks: [_task(1, DownloadStatus.paused)],
+      );
+      addTearDown(repository.close);
+      final source = _SourceRepository();
+      await _pump(
+        tester,
+        const DownloadsScreen(),
+        repository,
+        source,
+        television: true,
+        size: const Size(960, 540),
+      );
+      Future<void> key(LogicalKeyboardKey key) async {
+        await tester.sendKeyEvent(key);
+        await tester.pumpAndSettle();
+      }
+
+      final search = find.text('搜索');
+      expect(
+        tester.getCenter(search).dy,
+        closeTo(tester.getCenter(find.text('队列')).dy, 5),
+      );
+      expect(
+        tester.getCenter(search).dx,
+        lessThan(tester.getCenter(find.byTooltip('刷新下载')).dx),
+      );
+      await key(LogicalKeyboardKey.arrowDown);
+      expect(Focus.of(tester.element(find.text('继续'))).hasFocus, isTrue);
+      await key(LogicalKeyboardKey.enter);
+      expect(repository.resumed, ['1']);
+      repository.setTasks([_task(1, DownloadStatus.downloading)]);
+      await tester.pump();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(repository.paused, ['1']);
+      repository.setTasks([_task(1, DownloadStatus.paused)]);
+      await tester.pumpAndSettle();
+      await key(LogicalKeyboardKey.arrowRight);
+      await key(LogicalKeyboardKey.enter);
+      expect(find.text('删除下载任务'), findsOneWidget);
+      await key(LogicalKeyboardKey.enter);
+      expect(find.text('删除下载任务'), findsNothing);
+      expect(repository.removed, isEmpty);
+      await key(LogicalKeyboardKey.enter);
+      source.epoch++;
+      await key(LogicalKeyboardKey.arrowRight);
+      await key(LogicalKeyboardKey.enter);
+      expect(repository.removed, isEmpty);
+      await key(LogicalKeyboardKey.enter);
+      await key(LogicalKeyboardKey.arrowRight);
+      await key(LogicalKeyboardKey.enter);
+      expect(repository.removed, [('1', false)]);
+    },
+  );
+  testWidgets(
+    'TV offline details return to the same local player without fetching tracks',
+    (tester) async {
+      final repository = _DownloadRepository(
+        tasks: [_task(1, DownloadStatus.completed)],
+      );
+      addTearDown(repository.close);
+      final source = _SourceRepository();
+      var details = true;
+      await _pump(
+        tester,
+        StatefulBuilder(
+          builder: (context, update) => TelevisionPlaybackScope(
+            showingDetails: details,
+            toggleDetails: () => update(() => details = !details),
+            openPanel: () {},
+            child: OfflineScreen(
+              taskId: '1',
+              playerBuilder: (_, task) => Text('本地播放器 ${task.id}'),
+            ),
+          ),
+        ),
+        repository,
+        source,
+        television: true,
+        size: const Size(960, 540),
+      );
+      await tester.pumpAndSettle();
+      final player = tester.element(find.text('本地播放器 1'));
+      expect(find.text('返回画面'), findsOneWidget);
+      expect(find.text('在线观看'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(details, isFalse);
+      expect(tester.element(find.text('本地播放器 1')), same(player));
+      expect(source.optionCids, isEmpty);
+    },
+  );
   final previewDirectory = Platform.environment['DOWNLOAD_PREVIEW_DIR'];
   if (previewDirectory != null && previewDirectory.isNotEmpty) {
     for (final width in [390.0, 1000.0]) {
@@ -191,6 +414,200 @@ void main() {
     expect(repository.selection?.output, DownloadOutput.mp4);
     await repository.close();
   });
+
+  testWidgets(
+    'collection selects whole videos and individual parts across BVs',
+    (tester) async {
+      final repository = _DownloadRepository();
+      addTearDown(repository.close);
+      final source = _SourceRepository();
+      await _pump(
+        tester,
+        _collectionDialog([
+          VideoCollectionEntry(
+            id: _otherId,
+            title: '其他多 P',
+            parts: [_item(1).part, _item(2).part],
+          ),
+          VideoCollectionEntry(
+            id: const VideoId('BV1234567892'),
+            title: '其他单 P',
+            parts: [_item(1).part],
+          ),
+        ]),
+        repository,
+        source,
+      );
+      CheckboxListTile tile(String text) =>
+          tester.widget(find.widgetWithText(CheckboxListTile, text));
+      expect(find.text('测试合集'), findsOneWidget);
+      expect(find.textContaining('已选 1 / 5'), findsOneWidget);
+      expect(tile('测试视频').value, isNull);
+      expect(tile('P2 · 第 2 集').value, isTrue);
+      expect(tile('其他多 P').value, isFalse);
+      await tester.tap(find.text('全选'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('已选 5 / 5'), findsOneWidget);
+      await tester.tap(find.text('清空'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('已选 0 / 5'), findsOneWidget);
+      await tester.tap(find.text('测试视频'));
+      await tester.pumpAndSettle();
+      expect(tile('测试视频').value, isTrue);
+      await tester.tap(find.text('P1 · 第 1 集'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('收起分 P'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('其他单 P'));
+      await tester.tap(find.byTooltip('展开分 P').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('P1 · 第 1 集'));
+      await tester.pumpAndSettle();
+      expect(tile('其他多 P').value, isNull);
+      expect(find.textContaining('已选 3 / 5'), findsOneWidget);
+      expect(repository.enqueued, isEmpty);
+      await tester.tap(find.text('开始下载'));
+      await tester.pumpAndSettle();
+      expect(source.optionKeys, [_item(2).key]);
+      expect(repository.enqueued.single.map((item) => item.key), [
+        'video:BV1234567891:1',
+        'video:BV1234567892:1',
+        _item(2).key,
+      ]);
+    },
+  );
+
+  testWidgets(
+    'omitted collection parts load on demand and retry without changing selection',
+    (tester) async {
+      final repository = _DownloadRepository();
+      addTearDown(repository.close);
+      final videos = _Videos();
+      final source = _SourceRepository();
+      await _pump(
+        tester,
+        _collectionDialog(const [
+          VideoCollectionEntry(id: _otherId, title: '待加载', parts: []),
+        ]),
+        repository,
+        source,
+        videos: videos,
+      );
+      expect(videos.requests, isEmpty);
+      expect(find.text('全选已加载'), findsOneWidget);
+      await tester.tap(find.text('加载分 P'));
+      await tester.pump();
+      videos.requests.single.completeError(
+        const AppFailure(AppFailureKind.network, '网络中断'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('点击重试'));
+      await tester.pump();
+      expect(videos.requests, hasLength(2));
+      videos.requests.last.complete(_otherDetail);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('已选 1 / 4'), findsOneWidget);
+      expect(find.text('全选'), findsOneWidget);
+      await tester.tap(find.text('P2 · 花絮'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('开始下载'));
+      await tester.pumpAndSettle();
+      final batch = repository.enqueued.single;
+      expect(batch.map((item) => item.key), [
+        'video:BV1234567891:44',
+        _item(2).key,
+      ]);
+      expect(batch.first.work?.collectionPosition, 0);
+      expect(batch.first.aid, '55');
+      expect(source.optionKeys, [_item(2).key]);
+    },
+  );
+
+  testWidgets(
+    'a single-part video can be replaced by another collection selection',
+    (tester) async {
+      final repository = _DownloadRepository();
+      addTearDown(repository.close);
+      final source = _SourceRepository();
+      await _pump(
+        tester,
+        _collectionDialog([
+          VideoCollectionEntry(
+            id: _otherId,
+            title: '其他多 P',
+            parts: [_item(1).part, _item(2).part],
+          ),
+        ], currentPage: 1),
+        repository,
+        source,
+        size: const Size(320, 680),
+        textScale: 1.5,
+      );
+      expect(find.textContaining('已选 1 / 3'), findsOneWidget);
+      await tester.tap(find.text('测试视频'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('其他多 P'));
+      await tester.pumpAndSettle();
+      expect(find.text('2/2 P'), findsOneWidget);
+      await tester.tap(find.text('开始下载'));
+      await tester.pumpAndSettle();
+      expect(source.optionKeys, [_item(1).key]);
+      expect(repository.enqueued.single.map((item) => item.key), [
+        'video:BV1234567891:1',
+        'video:BV1234567891:2',
+      ]);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('closing collection cancels a pending part list', (tester) async {
+    final repository = _DownloadRepository();
+    addTearDown(repository.close);
+    final videos = _Videos();
+    await _pump(
+      tester,
+      _collectionDialog(const [
+        VideoCollectionEntry(id: _otherId, title: '待加载', parts: []),
+      ]),
+      repository,
+      _SourceRepository(),
+      videos: videos,
+    );
+    await tester.tap(find.text('加载分 P'));
+    await tester.pumpWidget(const SizedBox());
+    expect(videos.cancellation.isCancelled, isTrue);
+    videos.requests.single.complete(_otherDetail);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(repository.enqueued, isEmpty);
+  });
+
+  testWidgets(
+    'narrow collection opens at a late current part with large text',
+    (tester) async {
+      final repository = _DownloadRepository();
+      addTearDown(repository.close);
+      await _pump(
+        tester,
+        _collectionDialog([
+          for (var i = 0; i < 605; i++)
+            VideoCollectionEntry(
+              id: VideoId('BV${i.toString().padLeft(10, '0')}'),
+              title: '第 $i 个视频',
+              parts: [_item(1).part],
+            ),
+        ], currentPage: 110),
+        repository,
+        _SourceRepository(),
+        size: const Size(320, 680),
+        textScale: 1.5,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('P110 · 第 110 集').hitTestable(), findsOneWidget);
+      expect(find.textContaining('已选 1 / 715'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('download confirmation stays visible for 1.5 seconds', (
     tester,
@@ -562,6 +979,197 @@ void main() {
     await repository.close();
   });
 
+  testWidgets('download directory picker edits the pending path until saved', (
+    tester,
+  ) async {
+    final repository = _DownloadRepository();
+    addTearDown(repository.close);
+    final selected = Directory.systemTemp.absolute.path;
+    final calls = <String?>[];
+    final result = Completer<String?>();
+    await _pump(
+      tester,
+      const DownloadsScreen(allowCustomDirectory: true),
+      repository,
+      _SourceRepository(),
+      size: const Size(390, 700),
+      pickDirectory: (viewId, current) async {
+        expect(viewId, tester.view.viewId);
+        calls.add(current);
+        if (calls.length == 1) return result.future;
+        return null;
+      },
+    );
+    await tester.tap(find.byTooltip('下载设置'));
+    await tester.pumpAndSettle();
+    final field = find.widgetWithText(TextField, '自定义下载目录');
+    final pick = find.byTooltip('选择下载目录');
+    await tester.enterText(field, 'relative');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(find.text('请输入绝对路径'), findsOneWidget);
+    await tester.tap(pick);
+    await tester.pump();
+    expect(
+      tester
+          .widget<IconButton>(
+            find.widgetWithIcon(IconButton, Icons.folder_open),
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, '保存'))
+          .onPressed,
+      isNull,
+    );
+    result.complete(selected);
+    await tester.pumpAndSettle();
+    expect(find.text('请输入绝对路径'), findsNothing);
+    expect(tester.widget<TextField>(field).controller?.text, selected);
+    await tester.tap(pick);
+    await tester.pumpAndSettle();
+    expect(calls, [null, selected]);
+    expect(tester.widget<TextField>(field).controller?.text, selected);
+    expect(repository.current.preferences.directory, isNull);
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(repository.current.preferences.directory, selected);
+
+    await tester.tap(find.byTooltip('下载设置'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller?.text, selected);
+    await tester.enterText(field, '');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(repository.current.preferences.directory, isNull);
+  });
+
+  testWidgets(
+    'cancelling settings releases a provisional directory selection',
+    (tester) async {
+      final repository = _DownloadRepository();
+      addTearDown(repository.close);
+      final discarded = <String>[];
+      final folder = Directory.systemTemp.absolute.path;
+      await _pump(
+        tester,
+        const DownloadsScreen(allowCustomDirectory: true),
+        repository,
+        _SourceRepository(),
+        pickDirectory: (_, _) async => folder,
+        discardDirectory: (path) async => discarded.add(path),
+      );
+      await tester.tap(find.byTooltip('下载设置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('选择下载目录'));
+      await tester.pumpAndSettle();
+      expect(discarded, isEmpty);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(discarded, [folder]);
+      expect(repository.current.preferences.directory, isNull);
+    },
+  );
+
+  testWidgets('sandbox requires a picker grant and can restore the default', (
+    tester,
+  ) async {
+    final repository = _DownloadRepository();
+    addTearDown(repository.close);
+    final selected = '${Directory.systemTemp.absolute.path}/Videos ';
+    var attempts = 0;
+    await _pump(
+      tester,
+      const DownloadsScreen(allowCustomDirectory: true),
+      repository,
+      _SourceRepository(),
+      pickerOnly: true,
+      pickDirectory: (_, _) async {
+        if (++attempts == 1) {
+          throw const AppFailure(AppFailureKind.storage, '无法访问所选目录');
+        }
+        return selected;
+      },
+    );
+    await tester.tap(find.byTooltip('下载设置'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, '自定义下载目录'), findsNothing);
+    final field = find.text('自定义下载目录');
+    await tester.tap(field);
+    await tester.pumpAndSettle();
+    expect(find.text('无法访问所选目录'), findsOneWidget);
+    await tester.tap(field);
+    await tester.pumpAndSettle();
+    expect(find.text('无法访问所选目录'), findsNothing);
+    expect(find.text('Videos '), findsOneWidget);
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(repository.current.preferences.directory, selected);
+    await tester.tap(find.byTooltip('下载设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('恢复默认目录'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(repository.current.preferences.directory, isNull);
+    expect(attempts, 2);
+  });
+
+  testWidgets('integrated downloads keep tabs and actions on one row', (
+    tester,
+  ) async {
+    final repository = _DownloadRepository();
+    addTearDown(repository.close);
+    final integrated = ValueNotifier(true);
+    addTearDown(integrated.dispose);
+    await _pump(
+      tester,
+      ValueListenableBuilder(
+        valueListenable: integrated,
+        builder: (_, enabled, _) => PageToolbarLeading(
+          leading: null,
+          integrated: enabled,
+          child: const DownloadsScreen(),
+        ),
+      ),
+      repository,
+      _SourceRepository(),
+      size: const Size(1100, 800),
+    );
+    final title = find.text('下载');
+    final tabs = find.byType(PagingTabStrip<bool>);
+    final refresh = find.byTooltip('刷新下载');
+    final settings = find.byTooltip('下载设置');
+    expect(title, findsNothing);
+    expect(tester.widget<PagingTabStrip<bool>>(tabs).filledSelection, isTrue);
+    expect(tester.getCenter(tabs).dx, 550);
+    for (final action in [refresh, settings]) {
+      expect(action.hitTestable(), findsOneWidget);
+      expect(tester.getCenter(action).dy, tester.getCenter(tabs).dy);
+    }
+    expect(
+      tester.getRect(tabs).right,
+      lessThanOrEqualTo(tester.getRect(refresh).left),
+    );
+    await tester.tap(find.text('已完成'));
+    await tester.pumpAndSettle();
+    for (final enabled in [false, true]) {
+      integrated.value = enabled;
+      await tester.pumpAndSettle();
+      expect(title, enabled ? findsNothing : findsOneWidget);
+      expect(tester.widget<PagingTabStrip<bool>>(tabs).value, isTrue);
+      expect(find.text('还没有已完成的下载'), findsOneWidget);
+    }
+    await tester.tap(settings);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.text('自定义下载目录'), findsNothing);
+    expect(find.byTooltip('选择下载目录'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final width in [390.0, 1000.0]) {
     testWidgets('${width.toInt()}px download center has no overflow', (
       tester,
@@ -591,6 +1199,220 @@ void main() {
     });
   }
 
+  testWidgets(
+    'completed collections keep source order, versions and task actions',
+    (tester) async {
+      const collection = VideoCollection(
+        id: '42',
+        title: '旅行合集',
+        entries: [
+          VideoCollectionEntry(id: _otherId, title: '开篇', parts: []),
+          VideoCollectionEntry(
+            id: VideoId('BV1234567890'),
+            title: '测试视频',
+            parts: [],
+          ),
+        ],
+      );
+      final items = DownloadItem.fromVideo(
+        VideoDetail(
+          summary: _video,
+          description: '',
+          parts: [_item(2).part, _item(5).part],
+          collection: collection,
+        ),
+      );
+      final first = DownloadItem.fromVideo(
+        VideoDetail(
+          summary: _otherDetail.summary,
+          description: '',
+          parts: [_item(1).part],
+          collection: collection,
+        ),
+      ).single;
+      final tasks = [
+        _task(5, DownloadStatus.completed, item: items.last),
+        _task(2, DownloadStatus.completed, item: items.first),
+        _task(3, DownloadStatus.completed, item: items.first, quality: 32),
+        _task(1, DownloadStatus.completed, item: first),
+      ];
+      final repository = _DownloadRepository(tasks: tasks);
+      addTearDown(repository.close);
+      final back = PageBackController();
+      addTearDown(back.dispose);
+      DownloadTask? played;
+      await _pump(
+        tester,
+        PageBackScope(
+          controller: back,
+          child: DownloadsScreen(
+            onPlay: (task) => played = task,
+            onOpenDirectory: (_) async {},
+          ),
+        ),
+        repository,
+        _SourceRepository(),
+        size: const Size(1200, 900),
+      );
+      await tester.tap(find.text('已完成'));
+      await tester.pumpAndSettle();
+      expect(find.text('旅行合集'), findsOneWidget);
+      expect(find.text('2 个投稿 · 3 P'), findsOneWidget);
+      expect(find.text('播放'), findsNothing);
+      for (final query in ['旅行', '其他视频', 'P5', '第 5 集']) {
+        await tester.enterText(find.byType(TextField), query);
+        await tester.pump();
+        expect(find.text('旅行合集'), findsOneWidget);
+      }
+      await tester.tap(find.text('旅行合集'));
+      await tester.pumpAndSettle();
+      expect(back.canGoBack, isTrue);
+      expect(find.text('测试视频'), findsOneWidget);
+      expect(find.text('P2 · 第 2 集'), findsNWidgets(2));
+      expect(find.text('P5 · 第 5 集'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('其他视频')).dy,
+        lessThan(tester.getTopLeft(find.text('测试视频')).dy),
+      );
+      expect(
+        tester.getTopLeft(find.text('P2 · 第 2 集').last).dy,
+        lessThan(tester.getTopLeft(find.text('P5 · 第 5 集')).dy),
+      );
+      expect(find.text('在线观看'), findsNWidgets(4));
+      final low = find.byKey(const ValueKey('3'));
+      expect(
+        find.descendant(of: low, matching: find.textContaining('480P')),
+        findsOneWidget,
+      );
+      await tester.tap(find.descendant(of: low, matching: find.text('播放')));
+      expect(played?.id, '3');
+      await tester.tap(find.descendant(of: low, matching: find.text('删除任务')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, '删除任务'));
+      await tester.pumpAndSettle();
+      expect(repository.removed, [('3', false)]);
+      expect(back.goBack(), isTrue);
+      await tester.pumpAndSettle();
+      expect(back.canGoBack, isFalse);
+      expect(find.text('第 5 集'), findsOneWidget);
+      expect(find.text('旅行合集'), findsOneWidget);
+      await tester.tap(find.text('旅行合集'));
+      await tester.pumpAndSettle();
+      repository.setTasks([
+        _task(1, DownloadStatus.completed, item: first, scope: 'user:2'),
+      ]);
+      await tester.pumpAndSettle();
+      expect(back.canGoBack, isFalse);
+      expect(find.text('没有匹配的下载任务'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'a season shows downloaded episodes and extras at 320px with large text',
+    (tester) async {
+      final episodes = DownloadItem.fromSeason(
+        PgcSeason(
+          id: const PgcSeasonId('42'),
+          title: '第一季',
+          type: 1,
+          episodes: const [
+            PgcEpisode(
+              id: PgcEpisodeId('12'),
+              title: '2',
+              longTitle: '出发',
+              cid: '88',
+            ),
+            PgcEpisode(
+              id: PgcEpisodeId('30'),
+              title: '幕后',
+              sectionTitle: '花絮',
+              cid: '89',
+            ),
+          ],
+        ),
+      );
+      final tasks = [
+        _task(2, DownloadStatus.completed, item: episodes.last),
+        _task(1, DownloadStatus.completed, item: episodes.first),
+      ];
+      final repository = _DownloadRepository(tasks: tasks);
+      addTearDown(repository.close);
+      await _pump(
+        tester,
+        Theme(
+          data: BiliTheme.dark(),
+          child: DownloadsScreen(
+            showHeading: false,
+            onPlay: (_) {},
+            onOpenDirectory: (_) async {},
+          ),
+        ),
+        repository,
+        _SourceRepository(),
+        size: const Size(320, 840),
+        textScale: 2,
+      );
+      await tester.ensureVisible(find.text('已完成'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('已完成'));
+      await tester.pumpAndSettle();
+      expect(find.text('2 集'), findsOneWidget);
+      await tester.tap(find.text('第一季'));
+      await tester.pumpAndSettle();
+      expect(find.text('正片'), findsOneWidget);
+      expect(find.text('第 2 集 · 出发'), findsOneWidget);
+      expect(find.text('花絮'), findsOneWidget);
+      expect(find.text('幕后'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+      repository.setTasks([tasks.first]);
+      await tester.pumpAndSettle();
+      expect(find.text('1 集'), findsOneWidget);
+      await tester.tap(find.text('第一季'));
+      await tester.pumpAndSettle();
+      expect(find.text('幕后'), findsOneWidget);
+      repository.setTasks([]);
+      await tester.pumpAndSettle();
+      expect(find.text('还没有已完成的下载'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'standalone parts group by BV, then the remaining file is directly playable',
+    (tester) async {
+      final single = _task(5, DownloadStatus.completed);
+      final repository = _DownloadRepository(
+        tasks: [single, _task(2, DownloadStatus.completed)],
+      );
+      addTearDown(repository.close);
+      String? played;
+      await _pump(
+        tester,
+        DownloadsScreen(onPlay: (task) => played = task.id),
+        repository,
+        _SourceRepository(),
+      );
+      await tester.tap(find.text('已完成'));
+      await tester.pumpAndSettle();
+      expect(find.text('2 P'), findsOneWidget);
+      await tester.tap(find.text('测试视频'));
+      await tester.pumpAndSettle();
+      expect(find.text('P2 · 第 2 集'), findsOneWidget);
+      expect(find.text('P5 · 第 5 集'), findsOneWidget);
+      repository.setTasks([single]);
+      await tester.pumpAndSettle();
+      expect(find.text('已完成'), findsOneWidget);
+      expect(find.text('P5 · 第 5 集'), findsOneWidget);
+      expect(find.text('在线观看'), findsOneWidget);
+      await tester.tap(find.text('播放'));
+      expect(played, '5');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('scrollbar drag admits only nearby local thumbnails', (
     tester,
   ) async {
@@ -617,7 +1439,21 @@ void main() {
     final repository = _DownloadRepository(
       tasks: List.generate(467, (index) {
         File('${directory.path}/$index.img').writeAsBytesSync(cover);
-        return _task(index, DownloadStatus.completed);
+        // Distinct uploads exercise the overview even after grouping by BV.
+        return _task(
+          index,
+          DownloadStatus.completed,
+          item: DownloadItem(
+            video: VideoSummary(
+              id: VideoId('BV${index.toString().padLeft(10, '0')}'),
+              title: '投稿 $index',
+              author: '作者',
+              coverUrl: '',
+              duration: Duration.zero,
+            ),
+            part: _item(1).part,
+          ),
+        );
       }),
     );
     addTearDown(repository.close);
@@ -811,12 +1647,46 @@ void main() {
   }
 }
 
+final _otherDetail = VideoDetail(
+  summary: const VideoSummary(
+    id: _otherId,
+    title: '其他视频',
+    coverUrl: '',
+    author: '作者',
+    duration: Duration.zero,
+  ),
+  description: '其他简介',
+  aid: '55',
+  parts: [
+    _item(1).part,
+    const VideoPart(cid: '44', page: 2, title: '花絮', duration: Duration.zero),
+  ],
+);
+
+class _Videos implements VideoRepository {
+  final requests = <Completer<VideoDetail>>[];
+  late RequestCancellation cancellation;
+
+  @override
+  Future<VideoDetail> loadDetail(
+    VideoId id, {
+    required RequestCancellation cancellation,
+  }) {
+    expect(id, _otherId);
+    this.cancellation = cancellation;
+    final request = Completer<VideoDetail>();
+    requests.add(request);
+    return request.future;
+  }
+}
+
 final class _SourceRepository implements DownloadSourceRepository {
   Map<String, Set<DownloadVideoOption>> optionsByCid = {};
   Map<String, Set<AudioQualityPreference>> audioByCid = {};
   String scope = 'user:1';
   int epoch = 1;
   final optionCids = <String>[];
+  final optionKeys = <String>[];
   int get qualityCalls => optionCids.length;
   @override
   String get accountScope => scope;
@@ -828,6 +1698,7 @@ final class _SourceRepository implements DownloadSourceRepository {
     required RequestCancellation cancellation,
   }) async {
     optionCids.add(item.part.cid);
+    optionKeys.add(item.key);
     return (
       video:
           optionsByCid[item.part.cid] ??
@@ -919,7 +1790,16 @@ final class _DownloadRepository implements DownloadRepository {
   @override
   Future<void> refresh() async {}
   @override
-  Future<void> updatePreferences(DownloadPreferences preferences) async {}
+  Future<void> updatePreferences(DownloadPreferences preferences) async {
+    _state = DownloadQueueState(
+      tasks: _state.tasks,
+      initialized: true,
+      canMerge: _state.canMerge,
+      preferences: preferences,
+    );
+    _stream.add(_state);
+  }
+
   @override
   Future<void> sessionChanged() async {}
   @override

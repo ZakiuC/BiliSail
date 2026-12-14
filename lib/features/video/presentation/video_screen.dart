@@ -12,6 +12,9 @@ import '../../../domain/responsive_layout_settings.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../../../shared/ui/app_dialog.dart';
 import '../../../core/network/api_requests.dart';
+import '../../../core/presentation/television_playback_scope.dart';
+import '../../../core/presentation/television_scope.dart';
+import '../../../shared/ui/television_playback_layout.dart';
 
 import '../../../shared/ui/playback_page_commands.dart';
 import '../../../shared/ui/playback_layout_builder.dart';
@@ -52,6 +55,7 @@ import '../../../shared/ui/content_link_scope.dart';
 import 'watch_later_queue_panel.dart';
 import '../domain/watch_later_queue.dart';
 import '../domain/video_playback_sequence.dart';
+import '../domain/video_queue_order.dart';
 import '../application/watch_later_queue_registry.dart';
 import '../application/watch_later_queue_playback.dart';
 import '../../playback/application/playback_session.dart';
@@ -112,9 +116,9 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
   bool? _descriptionExpandedOverride;
   ProviderSubscription<AsyncValue<List<String>>>? _tagSubscription;
   bool _queueExpanded = true;
-  bool _queueReversed = false;
+  VideoQueueSequence _queueSequence = VideoQueueSequence.sequential;
   int _queueOrderRevision = 0;
-  int get _queueDirection => _queueReversed ? -1 : 1;
+  int get _queueDirection => _queueSequence.pageDirection;
   String? _reversedCollectionId;
   String? _reversedDisplayCollectionId;
   VideoDetail? _lastVideo;
@@ -198,7 +202,7 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
     if (oldWidget.queue?.id != widget.queue?.id) {
       _completionWaiting = null;
       _queueExpanded = true;
-      _queueReversed = false;
+      _queueSequence = VideoQueueSequence.sequential;
       _queueOrderRevision++;
       _queuePlayback.reset();
       _lastVideo = null;
@@ -231,12 +235,14 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
     }
     final tab = _tab ?? 0;
     final queueState = switch (widget.queue) {
-      final original? when original.isPaged => ref.watch(
-        playbackQueueProvider(original.id),
-      ),
+      final original? when original.isPaged || original.isWatchLater =>
+        ref.watch(playbackQueueProvider(original.id)),
       _ => null,
     };
     final originalQueue = _validQueue;
+    final watchLaterQueue = originalQueue != null && originalQueue.isWatchLater
+        ? ref.read(playbackQueueProvider(originalQueue.id).notifier)
+        : null;
     final removals = originalQueue == null || !originalQueue.isWatchLater
         ? null
         : ref.watch(watchLaterRemovalProvider(originalQueue.scope));
@@ -335,7 +341,7 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
         _openQueueVideo(id, part);
       },
       expanded: _queueExpanded,
-      reversed: _queueReversed,
+      sequence: _queueSequence,
       onToggleOrder: _toggleQueueOrder,
       onToggle: () => setState(() => _queueExpanded = !_queueExpanded),
       onSelect: (id) {
@@ -376,7 +382,7 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
             ref: ref,
             seed: video,
             queue: widget.queue,
-            reverseQueue: _queueReversed,
+            queueSequence: _queueSequence,
             reversedPlaybackCollectionId: reversedPlaybackCollectionId,
             reversedDisplayCollectionId: _reversedDisplayCollectionId,
             isOwnerCurrent: () =>
@@ -392,10 +398,27 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
         WidthLayoutBuilder(
           builder: (context, width) {
             final layout = ResponsiveLayoutScope.of(context);
-            final wide = width >= layout.playbackSideBySideWidth;
+            final tv = TelevisionPlaybackScope.maybeOf(context);
+            final wide = tv != null || width >= layout.playbackSideBySideWidth;
             final defaultShowInfo = !widget.autoCollapseSidebar;
-            bool showInfo() => _infoVisibilityOverride.value ?? defaultShowInfo;
-            void toggleInfo() => _infoVisibilityOverride.value = !showInfo();
+            bool showInfo() =>
+                tv?.showingDetails ??
+                _infoVisibilityOverride.value ??
+                defaultShowInfo;
+            void toggleInfo() {
+              if (tv != null) return tv.toggleDetails();
+              _infoVisibilityOverride.value = !showInfo();
+            }
+
+            void selectTab(int index) {
+              if (tv == null) return _toggleVideoDetails(index, showInfo());
+              if (!tv.showingDetails) tv.toggleDetails();
+              setState(() {
+                _queueExpanded = false;
+                _tab = index;
+              });
+            }
+
             return PlaybackPageCommands(
               castingEpisodes: castingEpisodes,
               episodePicker: transitioning || !hasEpisodes
@@ -405,6 +428,10 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
                         : queuePanel(queue, close: close),
               previousPart: () => _changePart(video, selected, -1),
               nextPart: () => _changePart(video, selected, 1),
+              hasPrevious:
+                  !transitioning &&
+                  (_adjacentSource(video, selected, -1) != null ||
+                      _canPageQueue(-1)),
               hasNext:
                   !transitioning &&
                   (_adjacentSource(video, selected, 1) != null ||
@@ -427,6 +454,13 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
                         return VideoBranchChoices(
                           key: ValueKey(interactiveNode),
                           choices: choices,
+                          onReplay: () {
+                            final session = _interactiveSession(
+                              interactiveNode,
+                              activePart,
+                            );
+                            if (session != null) unawaited(session.play());
+                          },
                           onChoose: (choice) => _chooseBranch(
                             interactiveNode,
                             activePart,
@@ -445,13 +479,11 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
                       },
                     ),
               toggleInfo: toggleInfo,
-              toggleDescription: transitioning
-                  ? null
-                  : () => _toggleVideoDetails(0, showInfo()),
-              toggleComments: transitioning
-                  ? null
-                  : () => _toggleVideoDetails(1, showInfo()),
+              toggleDescription: transitioning ? null : () => selectTab(0),
+              toggleComments: transitioning ? null : () => selectTab(1),
               child: Focus(
+                // The full page overlaps every control in the TV sidebar.
+                canRequestFocus: tv == null,
                 child: Builder(
                   builder: (context) {
                     final playerContent = _player(video, activePart);
@@ -605,6 +637,7 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
                                         ),
                                         sliver: _RelatedVideosSliver(
                                           id: widget.id,
+                                          watchLaterQueue: watchLaterQueue,
                                           onOpenVideo: widget.onOpenVideo,
                                           onOpenUser: widget.onOpenUser,
                                         ),
@@ -643,6 +676,16 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
                           ? infoTabs
                           : queuePanel(queue, details: infoTabs),
                     );
+                    if (tv != null) {
+                      return TelevisionPlaybackLayout(
+                        scope: tv,
+                        player: KeyedSubtree(
+                          key: _playerKey,
+                          child: playerContent,
+                        ),
+                        info: info,
+                      );
+                    }
                     return PlaybackLayoutBuilder(
                       builder: (context, constraints, listening) =>
                           PlaybackLayoutSnapshot(
@@ -972,10 +1015,10 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
       _reversedCollectionId == video.collection?.id;
 
   void _toggleQueueOrder() {
-    final queue = _validQueue;
+    final queue = _effectiveQueue;
     if (queue == null) return;
     setState(() {
-      _queueReversed = !_queueReversed;
+      _queueSequence = _queueSequence.next(queue, widget.id);
       _queueOrderRevision++;
       _completionWaiting = null;
     });
@@ -998,7 +1041,7 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
       selected.cid,
       direction,
       queue: queue,
-      reverseQueue: _queueReversed,
+      queueSequence: _queueSequence,
       reverseCollection: _collectionReversed(video),
     );
     if (next != null &&
@@ -1049,7 +1092,7 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
       try {
         await ref
             .read(playbackQueueProvider(queue.id).notifier)
-            .prepareAdjacent(widget.id, direction * queueDirection);
+            .prepareAdjacent(widget.id, direction, sequence: _queueSequence);
       } finally {
         _loadingNextQueue = false;
       }
@@ -1107,7 +1150,7 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
       next = firstVideoSource(
         video,
         queue: queue,
-        reverseQueue: _queueReversed,
+        queueSequence: _queueSequence,
         reverseCollection: _collectionReversed(video),
       );
     }
@@ -1170,6 +1213,7 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
         content: const Text('关闭后，当前视频将按普通视频播放。'),
         actions: [
           TextButton(
+            autofocus: TelevisionScope.active(context),
             onPressed: () => Navigator.pop(context, false),
             child: const Text('取消'),
           ),
@@ -1227,6 +1271,8 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
     final queue = switch (widget.queue) {
       final original? when original.isPaged =>
         ref.read(playbackQueueProvider(original.id)).queue,
+      final original? when original.isWatchLater =>
+        ref.read(playbackQueueProvider(original.id)).queue ?? original,
       final original => original,
     };
     return queue != null &&
@@ -1317,6 +1363,36 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
         ref.read(homeRepositoryProvider).accountScope != queue.scope) {
       return;
     }
+    if (TelevisionScope.active(context)) {
+      final confirmed = await showAppDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          title: const Text('从稍后再看删除？'),
+          content: Text('将从当前账号的稍后再看中移除“${item.video.title}”。'),
+          actions: [
+            TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('确认删除'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted ||
+          confirmed != true ||
+          !WorkspaceActivity.isActive(context) ||
+          item.video.id == widget.id ||
+          _effectiveQueue?.id != queue.id ||
+          _effectiveQueue?.items.contains(item) != true ||
+          ref.read(homeRepositoryProvider).accountScope != queue.scope) {
+        return;
+      }
+    }
     final operations = VideoCardInteractionScope.maybeOf(context)?.interactions;
     final synchronization = operations is VideoCardWatchLaterRemovalSync
         ? operations as VideoCardWatchLaterRemovalSync
@@ -1374,10 +1450,12 @@ final class _VideoScreenState extends ConsumerState<VideoScreen> {
 final class _RelatedVideosSliver extends ConsumerStatefulWidget {
   const _RelatedVideosSliver({
     required this.id,
+    this.watchLaterQueue,
     this.onOpenVideo,
     this.onOpenUser,
   });
   final VideoId id;
+  final PlaybackQueueController? watchLaterQueue;
   final ValueChanged<VideoSummary>? onOpenVideo;
   final ValueChanged<UserId>? onOpenUser;
 
@@ -1390,6 +1468,8 @@ final class _RelatedVideosSliverState
     extends ConsumerState<_RelatedVideosSliver> {
   ({
     List<VideoSummary> videos,
+    VideoId current,
+    PlaybackQueueController? watchLaterQueue,
     ValueChanged<VideoSummary>? onOpen,
     ValueChanged<UserId>? onOpenUser,
     SliverList sliver,
@@ -1417,10 +1497,14 @@ final class _RelatedVideosSliverState
             return _state(const StateView.empty(message: '暂无相关推荐'));
           }
           final cached = _cached;
+          final queue = widget.watchLaterQueue;
+          final current = widget.id;
           final onOpen = widget.onOpenVideo;
           final onOpenUser = widget.onOpenUser;
           if (cached != null &&
               identical(cached.videos, videos) &&
+              cached.current == current &&
+              cached.watchLaterQueue == queue &&
               cached.onOpen == onOpen &&
               cached.onOpenUser == onOpenUser) {
             return cached.sliver;
@@ -1439,6 +1523,9 @@ final class _RelatedVideosSliverState
                 padding: const EdgeInsets.only(bottom: 10),
                 child: HorizontalVideoCard(
                   video: video,
+                  onWatchLaterAdded: queue == null
+                      ? null
+                      : () => queue.onWatchLaterAdded(current, video),
                   onTap: onOpen == null ? null : () => onOpen(video),
                   opensWorkspaceLink: true,
                   onOpenUser: onOpenUser,
@@ -1450,6 +1537,8 @@ final class _RelatedVideosSliverState
           // toggles. Scrolling only creates rows in the viewport/cache extent.
           _cached = (
             videos: videos,
+            current: current,
+            watchLaterQueue: queue,
             onOpen: onOpen,
             onOpenUser: onOpenUser,
             sliver: sliver,

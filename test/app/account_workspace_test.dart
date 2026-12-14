@@ -164,6 +164,13 @@ void main() {
     (
       InboxSection.replies,
       WorkspaceNavigationMode.singlePage,
+      760.0,
+      const ArticleAddress(ArticleKind.column, '100'),
+      const CommentTarget('100', CommentTargetType.article),
+    ),
+    (
+      InboxSection.replies,
+      WorkspaceNavigationMode.singlePage,
       390.0,
       const ArticleAddress(ArticleKind.column, '100'),
       const CommentTarget('100', CommentTargetType.article),
@@ -184,7 +191,7 @@ void main() {
     ),
   ]) {
     testWidgets(
-      '$section ${address.kind.name} notification shows the images and locates its article comment',
+      '$section ${address.kind.name} notification shows the images and locates its article comment at $width',
       (tester) async {
         messages.entries = [
           InboxEntry(
@@ -241,6 +248,23 @@ void main() {
         expect(find.byType(Dialog), findsNothing);
         expect(articles.reads, [address]);
         final article = find.byType(ArticleScreen);
+        final header = find.byKey(
+          const ValueKey('workspace-integrated-header'),
+        );
+        if (width >= 900) {
+          for (final label in ['在浏览器打开', '更多操作', '调节专栏与评论宽度']) {
+            expect(
+              find
+                  .descendant(of: header, matching: findMaterialTooltip(label))
+                  .hitTestable(),
+              findsOneWidget,
+            );
+          }
+          expect(
+            find.descendant(of: article, matching: findMaterialTooltip('返回')),
+            findsNothing,
+          );
+        }
         final panel = find.descendant(
           of: article,
           matching: find.byType(CommentsPanel),
@@ -252,6 +276,7 @@ void main() {
         expect(find.text('根楼层的评论正文').hitTestable(), findsOneWidget);
         expect(find.text('被定位的回复').hitTestable(), findsOneWidget);
         expect(external, isEmpty);
+        expect(articles.history, isEmpty);
 
         await tester.tap(findMaterialTooltip('返回评论'));
         await tester.pumpAndSettle();
@@ -259,17 +284,31 @@ void main() {
         expect(find.text('普通评论').hitTestable(), findsOneWidget);
 
         if (width < 900) {
-          expect(find.text('专栏评论').hitTestable(), findsOneWidget);
-          await tester.binding.handlePopRoute();
+          if (width >= 600) {
+            expect(
+              find.descendant(of: header, matching: find.text('专栏评论')),
+              findsOneWidget,
+            );
+            expect(findMaterialTooltip('在浏览器打开'), findsNothing);
+            await tester.tap(find.byKey(const ValueKey('workspace-back')));
+          } else {
+            expect(find.text('专栏评论').hitTestable(), findsOneWidget);
+            await tester.binding.handlePopRoute();
+          }
           await tester.pumpAndSettle();
           expect(
             router.routeInformationProvider.value.uri.path,
             address.location,
           );
-          expect(find.text('专栏评论').hitTestable(), findsNothing);
+          expect(find.text('专栏评论'), findsNothing);
+          expect(findMaterialTooltip('在浏览器打开').hitTestable(), findsOneWidget);
         }
         final photo = find.bySemanticsLabel('查看图片 2');
         await tester.ensureVisible(photo);
+        expect(
+          articles.history,
+          target.type == CommentTargetType.article ? [target.oid] : isEmpty,
+        );
         final pixels = find.descendant(
           of: photo,
           matching: find.byType(RawImage),
@@ -294,7 +333,12 @@ void main() {
         await tester.tap(findMaterialTooltip('关闭图片'));
         await tester.pumpAndSettle();
         await tester.tap(
-          find.descendant(of: article, matching: findMaterialTooltip('返回')),
+          width >= 600
+              ? find.byKey(const ValueKey('workspace-back'))
+              : find.descendant(
+                  of: article,
+                  matching: findMaterialTooltip('返回'),
+                ),
         );
         await tester.pumpAndSettle();
         expect(router.routeInformationProvider.value.uri.path, '/messages');
@@ -352,6 +396,24 @@ void main() {
         if (mode == WorkspaceNavigationMode.multipleTabs) {
           router.go('/history');
           await tester.pumpAndSettle();
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('workspace-integrated-header')),
+              matching: find.text('观看历史'),
+            ),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(
+              of: find.byType(HistoryScreen),
+              matching: find.text('观看历史'),
+            ),
+            findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey('history-search')).hitTestable(),
+            findsOneWidget,
+          );
           router.go('/messages');
           await tester.pumpAndSettle();
         }
@@ -386,7 +448,13 @@ void main() {
           await tester.tap(findMaterialTooltip('返回评论'));
           await tester.pumpAndSettle();
         }
-        await tester.tap(find.byKey(const ValueKey('dynamic-detail-back')));
+        final localBack = find.byKey(const ValueKey('dynamic-detail-back'));
+        expect(localBack, width >= 600 ? findsNothing : findsOneWidget);
+        await tester.tap(
+          width >= 600
+              ? find.byKey(const ValueKey('workspace-back'))
+              : localBack,
+        );
         await tester.pumpAndSettle();
         expect(router.routeInformationProvider.value.uri.path, '/messages');
         expect(tester.state(find.byType(MessagesScreen)), same(inbox));
@@ -444,6 +512,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(router.routeInformationProvider.value.uri, inboxLocation);
       expect(articles.reads, isEmpty);
+      expect(articles.history, isEmpty);
 
       if (mode == WorkspaceNavigationMode.multipleTabs) {
         expect(links.reads, [Uri.parse('https://$url')]);
@@ -456,20 +525,17 @@ void main() {
       expect(links.reads, [Uri.parse('https://$url')]);
       expect(router.routeInformationProvider.value.uri.path, address.location);
       expect(articles.reads, [address]);
+      expect(articles.history, ['100']);
       expect(external, isEmpty);
 
       if (mode == WorkspaceNavigationMode.multipleTabs) {
         await tester.tap(find.text('我的消息').hitTestable().first);
       } else {
-        await tester.tap(
-          find.descendant(
-            of: find.byType(ArticleScreen),
-            matching: findMaterialTooltip('返回'),
-          ),
-        );
+        await tester.tap(find.byKey(const ValueKey('workspace-back')));
       }
       await tester.pumpAndSettle();
       expect(router.routeInformationProvider.value.uri.path, '/messages');
+      expect(findMaterialTooltip('在浏览器打开'), findsNothing);
       expect(tester.state(find.byType(MessagesScreen)), same(inbox));
       expect(tester.takeException(), isNull);
     });
@@ -477,12 +543,82 @@ void main() {
 
   Future<void> select(WidgetTester tester, String label) async {
     final target = find
-        .descendant(of: find.byType(AccountScreen), matching: find.text(label))
+        .descendant(
+          of: find.byKey(const ValueKey('account-tab-strip')),
+          matching: find.text(label),
+        )
         .first;
     await tester.ensureVisible(target);
     await tester.tap(target);
     await tester.pumpAndSettle();
   }
+
+  testWidgets(
+    'My tabs move between header and profile without losing the selected page',
+    (tester) async {
+      final router = await mount(
+        tester,
+        initialLocation: '/me?section=watchLater',
+      );
+      final strip = find.byKey(const ValueKey('account-tab-strip'));
+      final header = find.byKey(const ValueKey('workspace-integrated-header'));
+      final profile = find.byKey(const ValueKey('account-collapsing-profile'));
+      final page = tester.state(find.byType(AccountScreen));
+      final pager = tester.element(
+        find.byKey(const ValueKey('account-content-pages')),
+      );
+
+      void check(AccountContentTab selected, {required bool wide}) {
+        expect(tester.state(find.byType(AccountScreen)), same(page));
+        expect(
+          tester.element(find.byKey(const ValueKey('account-content-pages'))),
+          same(pager),
+        );
+        expect(strip, findsOneWidget);
+        expect(
+          find.descendant(of: header, matching: strip),
+          wide ? findsOneWidget : findsNothing,
+        );
+        final tabs = tester.widget<PagingTabStrip<AccountContentTab>>(
+          find.byType(PagingTabStrip<AccountContentTab>),
+        );
+        expect(tabs.value, selected);
+        expect(tabs.filledSelection, wide);
+        expect(tabs.progress?.value, selected.index.toDouble());
+        if (wide) {
+          expect(
+            tester.getTopLeft(profile).dy,
+            tester.getBottomLeft(header).dy,
+          );
+        } else {
+          expect(tester.getTopLeft(strip).dy, tester.getBottomLeft(profile).dy);
+        }
+      }
+
+      check(AccountContentTab.watchLater, wide: true);
+      await select(tester, '我的收藏');
+      expect(
+        router.routeInformationProvider.value.uri.queryParameters['section'],
+        'favorites',
+      );
+      check(AccountContentTab.favorites, wide: true);
+      router.go('/');
+      await tester.pumpAndSettle();
+      router.go('/me');
+      await tester.pumpAndSettle();
+      check(AccountContentTab.favorites, wide: true);
+      tester.view.physicalSize = const Size(390, 820);
+      await tester.pumpAndSettle();
+      check(AccountContentTab.favorites, wide: false);
+      expect(home.queries.map((q) => q.section), ['全部', '默认收藏夹', '默认收藏夹']);
+      await select(tester, '历史记录');
+      tester.view.physicalSize = const Size(1200, 820);
+      await tester.pumpAndSettle();
+      check(AccountContentTab.history, wide: true);
+      expect(history.loads, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   Future<void> openAccountTab(
     WidgetTester tester,
@@ -557,10 +693,10 @@ void main() {
         }
         expect(history.loads, 1);
         expect(
-          home.queries.where(
-            (query) => query.channel == HomeChannel.watchLater,
-          ),
-          hasLength(2),
+          home.queries
+              .where((query) => query.channel == HomeChannel.watchLater)
+              .map((query) => query.section),
+          ['全部', '未看完', '未看完'],
         );
 
         // A route can also change the selected tab while My stays visible.
@@ -592,6 +728,51 @@ void main() {
   }
 
   for (final mode in WorkspaceNavigationMode.values) {
+    testWidgets(
+      'settings keeps a single return action across resizing in ${mode.name}',
+      (tester) async {
+        final router = await mount(
+          tester,
+          width: 1200,
+          mode: mode,
+          initialLocation: '/settings?returnTo=%2Fme%3Fsection%3DwatchLater',
+        );
+        final header = find.byKey(
+          const ValueKey('workspace-integrated-header'),
+        );
+        final back = find.byKey(const ValueKey('workspace-back'));
+        await tester.tap(find.byKey(const ValueKey('settings-category-cache')));
+        await tester.pumpAndSettle();
+        for (final width in [1200.0, 390.0, 1200.0]) {
+          tester.view.physicalSize = Size(width, 820);
+          await tester.pumpAndSettle();
+          expect(
+            find.byType(BackButton),
+            width < 600 ? findsOneWidget : findsNothing,
+          );
+          expect(
+            find.descendant(of: header, matching: back),
+            width >= 600 ? findsOneWidget : findsNothing,
+          );
+          expect(
+            router
+                .routeInformationProvider
+                .value
+                .uri
+                .queryParameters['section'],
+            'cache',
+          );
+        }
+        await tester.tap(back);
+        await tester.pumpAndSettle();
+        final location = router.routeInformationProvider.value.uri;
+        expect(location.path, '/me');
+        expect(location.queryParameters['section'], 'watchLater');
+        await tester.pumpWidget(const SizedBox());
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    );
+
     testWidgets(
       'narrow settings has one back button and returns to the My section in ${mode.name}',
       (tester) async {
@@ -769,19 +950,24 @@ void main() {
 
       await select(tester, '历史记录');
       expect(historyView.controller!.offset, 240);
-      expect(history.loads, 1);
+      expect(history.loads, 2);
+      expect(home.queries.length, beforeAccountRefresh);
       await select(tester, '稍后再看');
       expect(find.text('稍后再看·未看完'), findsOneWidget);
       await select(tester, '我的收藏');
       expect(find.text('我的收藏·我创建的收藏夹'), findsOneWidget);
       await select(tester, '下载');
       expect(find.text('保留下载筛选'), findsOneWidget);
+      expect(
+        home.queries.skip(beforeAccountRefresh).map((query) => query.section),
+        ['未看完', '我创建的收藏夹'],
+      );
       expect(home.queries.length, greaterThan(loaded));
       router.go('/?channel=bangumi&section=时间表');
       await tester.pumpAndSettle();
       expect(tester.state(find.byType(FeedScreen)), same(feedState));
       expect(feedScroll.offset, 360);
-      expect(home.queries.length, beforeAccountRefresh);
+      expect(home.queries.length, beforeAccountRefresh + 2);
       router.go('/me');
       await tester.pumpAndSettle();
       expect(tester.state(find.byType(AccountScreen)), same(accountState));
@@ -813,9 +999,10 @@ void main() {
     expect(history.loads, 1);
     expect(home.queries.length, initialHome + 1);
     await select(tester, '历史记录');
+    expect(history.loads, 2);
     await tester.sendKeyEvent(LogicalKeyboardKey.f5);
     await tester.pumpAndSettle();
-    expect(history.loads, 2);
+    expect(history.loads, 3);
     expect(downloads.refreshes, 1);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
@@ -1097,6 +1284,15 @@ final class _NotificationArticles extends Fake implements ArticleRepository {
   _NotificationArticles(this.target);
   final CommentTarget target;
   final reads = <ArticleAddress>[];
+  final history = <String>[];
+
+  @override
+  Future<void> reportHistory(
+    String cvId,
+    RequestCancellation cancellation,
+  ) async {
+    history.add(cvId);
+  }
 
   @override
   Future<ArticleDocument> read(

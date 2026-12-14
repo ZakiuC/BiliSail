@@ -12,6 +12,35 @@ TimedComment _comment(String id, int milliseconds) => TimedComment(
 );
 
 void main() {
+  for (final sorted in [true, false]) {
+    test(
+      'worker index owns its input and keeps stable ties, sorted=$sorted',
+      () {
+        final early = _comment('early', 50);
+        final first = _comment('first', 100);
+        final second = _comment('second', 100);
+        final end = _comment('end', 150);
+        final wire = sorted
+            ? [early, first, second, end]
+            : [first, end, second, early];
+        final segment = CommentSegment.fromEvents(wire);
+        wire.clear();
+        expect(
+          segment.between(Duration.zero, const Duration(milliseconds: 150)),
+          [early, first, second, end],
+        );
+        expect(
+          segment.between(
+            const Duration(milliseconds: 100),
+            const Duration(milliseconds: 150),
+            includeEnd: false,
+          ),
+          [first, second],
+        );
+      },
+    );
+  }
+
   test(
     'binary slices merge inclusive boundaries and preserve equal-time order',
     () {
@@ -46,6 +75,22 @@ void main() {
       );
     },
   );
+
+  test('consecutive half-open slices cover a dense segment exactly once', () {
+    final segment = CommentSegment([
+      for (var i = 0; i <= 12000; i++) _comment('$i', i),
+    ]);
+    final ids = [
+      for (var second = 0; second <= 12; second += 2)
+        ...mergeCommentWindow(
+          [segment],
+          Duration(seconds: second),
+          Duration(seconds: second + 2),
+          includeEnd: false,
+        ).map((comment) => comment.id),
+    ];
+    expect(ids, [for (var i = 0; i <= 12000; i++) '$i']);
+  });
 
   test('three dense segments retain the complete authoritative window', () {
     final segments = [

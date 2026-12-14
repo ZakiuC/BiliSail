@@ -6,8 +6,11 @@ import '../../../shared/ui/app_dialog.dart';
 import '../../../core/input/input_stroke.dart';
 import '../../../core/input/shortcut_dispatcher.dart';
 import '../../../core/presentation/input_scope.dart';
+import '../../../core/presentation/television_scope.dart';
 import '../../../core/presentation/workspace_activity.dart';
 import '../../../shared/ui/app_notice.dart';
+import '../../../shared/ui/television_step_slider.dart';
+import '../../../shared/ui/television_text_field.dart';
 
 import '../domain/shortcut_settings.dart';
 import '../../../core/presentation/keyboard_shortcuts.dart';
@@ -94,6 +97,8 @@ class ShortcutSettingsSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Column(
     children: [
+      if (TelevisionScope.active(context))
+        const Text('遥控器方向键移动，确认键选择，返回键退出。关闭快捷键或录制组合键时，基本导航键仍可使用。'),
       SwitchListTile.adaptive(
         contentPadding: EdgeInsets.zero,
         title: const Text('启用快捷键'),
@@ -186,25 +191,38 @@ class _ShortcutSlider extends StatefulWidget {
 class _ShortcutSliderState extends State<_ShortcutSlider> {
   double? _drag;
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(
-        '${widget.label}：${(_drag ?? widget.value).toStringAsFixed(widget.max <= 3 ? 2 : 0)}',
-      ),
-      Slider(
-        value: _drag ?? widget.value,
+  Widget build(BuildContext context) {
+    if (TelevisionScope.active(context)) {
+      return TelevisionStepSlider(
+        label: widget.label,
+        value: widget.value,
         min: widget.min,
         max: widget.max,
         divisions: widget.divisions,
-        onChanged: (value) => setState(() => _drag = value),
-        onChangeEnd: (value) {
-          setState(() => _drag = null);
-          widget.save(value);
-        },
-      ),
-    ],
-  );
+        fractionDigits: widget.max <= 3 ? 2 : 0,
+        save: widget.save,
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '${widget.label}：${(_drag ?? widget.value).toStringAsFixed(widget.max <= 3 ? 2 : 0)}',
+        ),
+        Slider(
+          value: _drag ?? widget.value,
+          min: widget.min,
+          max: widget.max,
+          divisions: widget.divisions,
+          onChanged: (value) => setState(() => _drag = value),
+          onChangeEnd: (value) {
+            setState(() => _drag = null);
+            widget.save(value);
+          },
+        ),
+      ],
+    );
+  }
 }
 
 class _ShortcutEditor extends StatefulWidget {
@@ -283,18 +301,30 @@ class _ShortcutEditorState extends State<_ShortcutEditor> {
               '输入键名，以逗号分隔多个键位；留空解除绑定。鼠标侧键为 MouseBack / MouseForward，也可使用录制按钮。',
             ),
             const SizedBox(height: 12),
-            TextField(
-              controller: _text,
-              autofocus: true,
-              decoration: InputDecoration(
-                labelText: '快捷键',
-                hintText: widget.settings.useAppleDefaults
-                    ? '例如 Command+W, MouseBack'
-                    : '例如 Ctrl+W, MouseBack',
-                errorText: _error,
-                errorMaxLines: 3,
+            if (TelevisionScope.active(context)) ...[
+              TelevisionTextField(
+                controller: _text,
+                label: '快捷键',
+                autofocus: true,
               ),
-            ),
+              if (_error case final error?)
+                Text(
+                  error,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+            ] else
+              TextField(
+                controller: _text,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: '快捷键',
+                  hintText: widget.settings.useAppleDefaults
+                      ? '例如 Command+W, MouseBack'
+                      : '例如 Ctrl+W, MouseBack',
+                  errorText: _error,
+                  errorMaxLines: 3,
+                ),
+              ),
             TextButton.icon(
               onPressed: _record,
               icon: const Icon(Icons.keyboard),
@@ -353,6 +383,7 @@ class _ShortcutRecorderState extends State<_ShortcutRecorder> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: const Text('按下键盘或鼠标侧键'),
+    scrollable: true,
     content: Text(
       _candidate == null
           ? '按下键盘按键或鼠标侧键。支持 Ctrl / Alt / Shift / Meta 组合键；侧键在整个应用客户区均可录制。'
@@ -360,6 +391,7 @@ class _ShortcutRecorderState extends State<_ShortcutRecorder> {
     ),
     actions: [
       TextButton(
+        autofocus: TelevisionScope.active(context),
         onPressed: () => Navigator.pop(context),
         child: const Text('取消'),
       ),

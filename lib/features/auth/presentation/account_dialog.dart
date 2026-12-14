@@ -5,11 +5,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../../../core/presentation/television_scope.dart';
 import '../../../domain/user.dart';
 import '../../../shared/ui/network_avatar.dart';
 import '../application/auth_controller.dart';
 import '../domain/auth_repository.dart';
-import 'web_login_presenter.dart';
 import 'password_sms_login_dialog.dart';
 import '../../../shared/ui/app_dialog.dart';
 
@@ -24,8 +24,9 @@ class AccountDialog extends ConsumerStatefulWidget {
 class _AccountDialogState extends ConsumerState<AccountDialog>
     with WidgetsBindingObserver {
   late final AuthRepository _repository;
-  bool _openingWeb = false;
+  final _password = FocusNode(), _switch = FocusNode();
   bool _openingPasswordSms = false;
+  bool _closed = false;
   int _generation = 0;
 
   @override
@@ -37,20 +38,16 @@ class _AccountDialogState extends ConsumerState<AccountDialog>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (_openingPasswordSms) return;
-    if ((state == AppLifecycleState.paused ||
-            state == AppLifecycleState.hidden) &&
-        _repository.current.status != AuthStatus.waitingWeb) {
-      // Reading an SMS in another app is allowed while the official page waits.
-      // Authentication requests and QR polling still cancel on backgrounding.
+    if (_openingPasswordSms || _closed) return;
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
       _generation++;
       _repository.cancelSignIn();
-      if (_openingWeb) setState(() => _openingWeb = false);
     }
   }
 
   Future<void> _openPasswordSmsLogin() async {
-    if (_openingPasswordSms || _openingWeb) return;
+    if (_openingPasswordSms || _closed) return;
     final controller = ref.read(authControllerProvider.notifier);
     final attempt = controller.beginPasswordSmsLogin();
     if (attempt == null) return;
@@ -62,7 +59,11 @@ class _AccountDialogState extends ConsumerState<AccountDialog>
         builder: (_) => PasswordSmsLoginDialog(attempt: attempt),
       );
     } finally {
-      if (mounted) setState(() => _openingPasswordSms = false);
+      if (mounted && !_closed) {
+        setState(() => _openingPasswordSms = false);
+        _restoreFocus(_password);
+        _returnAfterLogin();
+      }
     }
   }
 
@@ -70,52 +71,94 @@ class _AccountDialogState extends ConsumerState<AccountDialog>
   void dispose() {
     _generation++;
     WidgetsBinding.instance.removeObserver(this);
-    _repository.cancelSignIn();
+    if (!_closed) _repository.cancelSignIn();
+    _password.dispose();
+    _switch.dispose();
     super.dispose();
   }
 
-  Future<void> _openWebLogin() async {
-    if (_openingWeb) return;
-    final controller = ref.read(authControllerProvider.notifier);
-    final attempt = controller.beginWebLogin();
-    if (attempt == null) return;
-    final generation = ++_generation;
-    final presenter = ref.read(webLoginPresenterProvider);
-    setState(() => _openingWeb = true);
-    try {
-      final cookies = await presenter(context);
-      if (!mounted || generation != _generation) return;
-      final lifecycle = WidgetsBinding.instance.lifecycleState;
-      if (lifecycle == AppLifecycleState.paused ||
-          lifecycle == AppLifecycleState.hidden) {
+  void _restoreFocus(FocusNode target) {
+    if (!TelevisionScope.active(context)) return;
+    final generation = _generation;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _closed ||
+          generation != _generation ||
+          ModalRoute.isCurrentOf(context) != true ||
+          target.context == null ||
+          !target.canRequestFocus) {
         return;
       }
-      if (cookies != null) await controller.completeWebLogin(attempt, cookies);
-    } finally {
-      if (mounted && generation == _generation) {
-        if (_repository.current.status == AuthStatus.waitingWeb) {
-          controller.cancelSignIn();
-        }
-        setState(() => _openingWeb = false);
-      }
+      target.requestFocus();
+      unawaited(Scrollable.ensureVisible(target.context!, alignment: .5));
+    });
+  }
+
+  void _returnAfterLogin() {
+    if (!mounted ||
+        _closed ||
+        !_repository.current.isSignedIn ||
+        !TelevisionScope.active(context)) {
+      return;
     }
+    final route = ModalRoute.of(context);
+    if (route != null && route.isCurrent && !route.isFirst) {
+      Navigator.pop(context);
+    }
+  }
+
+  void _startQr() {
+    if (_closed || _openingPasswordSms || _repository.current.isBusy) {
+      return;
+    }
+    ref.read(authControllerProvider.notifier).signIn();
   }
 
   @override
   Widget build(BuildContext context) {
     final auth = ref.watch(authControllerProvider);
     final controller = ref.read(authControllerProvider.notifier);
+    final tv = TelevisionScope.active(context);
+    final tvQr = tv && auth.qrUri != null;
+    if (tv) {
+      ref.listen(authControllerProvider.select((auth) => auth.qrUri != null), (
+        previous,
+        visible,
+      ) {
+        if (visible && previous == false) _restoreFocus(_switch);
+      });
+      ref.listen(authControllerProvider.select((auth) => auth.isSignedIn), (
+        previous,
+        signedIn,
+      ) {
+        if (previous == false && signedIn && !_openingPasswordSms) {
+          WidgetsBinding.instance.addPostFrameCallback(
+            (_) => _returnAfterLogin(),
+          );
+        }
+      });
+    }
     return PopScope(
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) {
+          _closed = true;
           _generation++;
           controller.cancelSignIn();
         }
       },
       child: Dialog(
-        insetPadding: const EdgeInsets.all(12),
+        insetPadding: tv
+            ? TelevisionScope.safeInsets(context)
+            : const EdgeInsets.all(12),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 440, maxHeight: 680),
+          constraints: BoxConstraints(
+            maxWidth: tvQr
+                ? 940
+                : tv
+                ? 560
+                : 440,
+            maxHeight: tvQr ? double.infinity : 680,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -139,6 +182,7 @@ class _AccountDialogState extends ConsumerState<AccountDialog>
                         },
                       ),
                     IconButton(
+                      autofocus: tv && auth.isBusy,
                       tooltip: '关闭',
                       onPressed: () => Navigator.pop(context),
                       icon: const Icon(Icons.close),
@@ -146,125 +190,193 @@ class _AccountDialogState extends ConsumerState<AccountDialog>
                   ],
                 ),
               ),
-              Flexible(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (auth.isSignedIn) ...[
-                        Center(
-                          child: NetworkAvatar(
-                            url: auth.avatarUrl,
-                            name: auth.userName ?? '',
-                            radius: 30,
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          auth.userName ?? '已登录',
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 20),
-                        if (UserId.tryParse(auth.mid) case final UserId id)
-                          if (widget.onOpenUser != null)
-                            FilledButton(
-                              onPressed: () {
-                                Navigator.pop(context);
-                                widget.onOpenUser?.call(id);
-                              },
-                              child: const Text('个人主页'),
-                            ),
-                        TextButton(
-                          onPressed: controller.signOut,
-                          child: const Text('退出登录'),
-                        ),
-                      ] else ...[
-                        if (auth.qrUri case final Uri uri) ...[
-                          LayoutBuilder(
-                            builder: (_, constraints) => Center(
-                              child: ColoredBox(
-                                color: Colors.white,
-                                child: QrImageView(
-                                  data: uri.toString(),
-                                  size: min(220, constraints.maxWidth),
-                                ),
-                              ),
+              if (tvQr)
+                Flexible(
+                  child: _TelevisionQr(
+                    uri: auth.qrUri!,
+                    confirmed: auth.status == AuthStatus.waitingConfirm,
+                    switchFocus: _switch,
+                    refresh: _startQr,
+                    switchMethod: controller.cancelSignIn,
+                  ),
+                )
+              else
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (auth.isSignedIn) ...[
+                          Center(
+                            child: NetworkAvatar(
+                              url: auth.avatarUrl,
+                              name: auth.userName ?? '',
+                              radius: 30,
                             ),
                           ),
                           const SizedBox(height: 16),
                           Text(
-                            auth.status == AuthStatus.waitingConfirm
-                                ? '已扫描，请在手机上确认'
-                                : '使用哔哩哔哩手机客户端扫一扫',
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 12),
-                          TextButton(
-                            onPressed: auth.isBusy
-                                ? null
-                                : controller.cancelSignIn,
-                            child: const Text('切换登录方式'),
-                          ),
-                        ] else if (auth.status == AuthStatus.creatingQr ||
-                            _openingWeb) ...[
-                          const Center(
-                            child: Padding(
-                              padding: EdgeInsets.all(32),
-                              child: CircularProgressIndicator(),
-                            ),
-                          ),
-                          if (_openingWeb)
-                            const Text(
-                              '正在等待官网登录完成',
-                              textAlign: TextAlign.center,
-                            ),
-                        ] else ...[
-                          const Icon(Icons.qr_code_2_rounded, size: 80),
-                          const SizedBox(height: 16),
-                          const Text(
-                            '扫码一次即可登录，并使用账号的 Web 和 App 推荐。\n也可以继续以游客身份观看。',
+                            auth.userName ?? '已登录',
                             textAlign: TextAlign.center,
                           ),
                           const SizedBox(height: 20),
-                          FilledButton(
-                            onPressed: auth.isBusy ? null : controller.signIn,
-                            child: const Text('获取登录二维码'),
+                          if (UserId.tryParse(auth.mid) case final UserId id)
+                            if (widget.onOpenUser != null)
+                              FilledButton(
+                                autofocus: tv,
+                                onPressed: () {
+                                  Navigator.pop(context);
+                                  widget.onOpenUser?.call(id);
+                                },
+                                child: const Text('个人主页'),
+                              ),
+                          TextButton(
+                            onPressed: controller.signOut,
+                            child: const Text('退出登录'),
                           ),
-                          if (controller.passwordSmsSupported) ...[
-                            const SizedBox(height: 12),
-                            OutlinedButton(
-                              onPressed: auth.isBusy || _openingPasswordSms
-                                  ? null
-                                  : () => unawaited(_openPasswordSmsLogin()),
-                              child: const Text('密码 / 短信登录'),
+                        ] else ...[
+                          if (auth.qrUri case final Uri uri) ...[
+                            LayoutBuilder(
+                              builder: (_, constraints) => Center(
+                                child: ColoredBox(
+                                  color: Colors.white,
+                                  child: QrImageView(
+                                    data: uri.toString(),
+                                    size: min(220, constraints.maxWidth),
+                                  ),
+                                ),
+                              ),
                             ),
-                          ],
-                          if (ref.watch(webLoginSupportedProvider)) ...[
+                            const SizedBox(height: 16),
+                            Text(
+                              auth.status == AuthStatus.waitingConfirm
+                                  ? '已扫描，请在手机上确认'
+                                  : '使用哔哩哔哩手机客户端扫一扫',
+                              textAlign: TextAlign.center,
+                            ),
                             const SizedBox(height: 12),
-                            OutlinedButton(
+                            TextButton(
                               onPressed: auth.isBusy
                                   ? null
-                                  : () => unawaited(_openWebLogin()),
-                              child: const Text('官网登录'),
+                                  : controller.cancelSignIn,
+                              child: const Text('切换登录方式'),
                             ),
+                          ] else if (auth.status == AuthStatus.creatingQr) ...[
+                            const Center(
+                              child: Padding(
+                                padding: EdgeInsets.all(32),
+                                child: CircularProgressIndicator(),
+                              ),
+                            ),
+                          ] else ...[
+                            const Icon(Icons.qr_code_2_rounded, size: 80),
+                            const SizedBox(height: 16),
+                            const Text(
+                              '扫码一次即可登录，并使用账号的 Web 和 App 推荐。\n也可以继续以游客身份观看。',
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 20),
+                            FilledButton(
+                              autofocus: tv,
+                              onPressed: auth.isBusy ? null : _startQr,
+                              child: Text(
+                                tv && auth.status == AuthStatus.expired
+                                    ? '刷新二维码'
+                                    : '获取登录二维码',
+                              ),
+                            ),
+                            if (controller.passwordSmsSupported) ...[
+                              const SizedBox(height: 12),
+                              OutlinedButton(
+                                focusNode: _password,
+                                onPressed: auth.isBusy || _openingPasswordSms
+                                    ? null
+                                    : () => unawaited(_openPasswordSmsLogin()),
+                                child: const Text('密码 / 短信登录'),
+                              ),
+                            ],
                           ],
                         ],
+                        if (auth.message case final String message)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 16),
+                            child: Text(message, textAlign: TextAlign.center),
+                          ),
                       ],
-                      if (auth.message case final String message)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 16),
-                          child: Text(message, textAlign: TextAlign.center),
-                        ),
-                    ],
+                    ),
                   ),
                 ),
-              ),
             ],
           ),
         ),
       ),
     );
   }
+}
+
+class _TelevisionQr extends StatelessWidget {
+  const _TelevisionQr({
+    required this.uri,
+    required this.confirmed,
+    required this.switchFocus,
+    required this.refresh,
+    required this.switchMethod,
+  });
+
+  final Uri uri;
+  final bool confirmed;
+  final FocusNode switchFocus;
+  final VoidCallback refresh, switchMethod;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        final size = min(constraints.maxHeight, constraints.maxWidth * .56);
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ColoredBox(
+              color: Colors.white,
+              child: QrImageView(
+                data: uri.toString(),
+                size: size,
+                padding: EdgeInsets.all(size * .08),
+              ),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      confirmed ? '已扫描，请在手机上确认' : '使用哔哩哔哩手机客户端扫一扫',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 16),
+                    FilledButton(
+                      focusNode: switchFocus,
+                      autofocus: true,
+                      onPressed: switchMethod,
+                      child: const Text('切换登录方式'),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton(
+                      onPressed: refresh,
+                      child: const Text('刷新二维码'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    ),
+  );
 }

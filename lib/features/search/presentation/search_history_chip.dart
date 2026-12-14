@@ -1,5 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/presentation/television_scope.dart';
+import '../../../shared/ui/full_text_tooltip.dart';
+
 final class SearchHistoryChip extends StatefulWidget {
   const SearchHistoryChip({
     super.key,
@@ -19,6 +22,34 @@ final class _SearchHistoryChipState extends State<SearchHistoryChip> {
 
   @override
   Widget build(BuildContext context) {
+    if (TelevisionScope.active(context)) {
+      return ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 280),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: OutlinedButton(
+                onPressed: widget.onSearch,
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                ),
+                child: Text(
+                  widget.query,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: '删除历史记录：${widget.query}',
+              onPressed: widget.onDelete,
+              icon: const Icon(Icons.close),
+            ),
+          ],
+        ),
+      );
+    }
     final colors = Theme.of(context).colorScheme;
     final radius = BorderRadius.circular(4);
     return Focus(
@@ -41,7 +72,7 @@ final class _SearchHistoryChipState extends State<SearchHistoryChip> {
                       alpha: 0.5,
                     ),
                     borderRadius: radius,
-                    child: Tooltip(
+                    child: FullTextTooltip(
                       message: widget.query,
                       child: InkWell(
                         borderRadius: radius,

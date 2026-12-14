@@ -15,6 +15,7 @@ import 'package:bilisail/features/downloads/domain/download_muxer.dart';
 import 'package:bilisail/features/downloads/domain/public_download_storage.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 void main() {
   late Directory root;
@@ -30,6 +31,8 @@ void main() {
   var rejectAudioOnce = false;
   var videoRequests = 0;
   Future<void> Function(HttpResponse)? streamVideo;
+  String? videoRange;
+  String? videoEtag;
   final media = List<int>.generate(2048, (index) => index % 256);
 
   Future<void> openRepository({
@@ -64,6 +67,8 @@ void main() {
     rejectAudioOnce = false;
     videoRequests = 0;
     streamVideo = null;
+    videoRange = null;
+    videoEtag = null;
     muxer = null;
     publicStorage = null;
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -76,6 +81,12 @@ void main() {
         return;
       }
       final range = request.headers.value(HttpHeaders.rangeHeader);
+      if (request.uri.path.startsWith('/video')) {
+        videoRange = range;
+        if (videoEtag case final etag?) {
+          request.response.headers.set(HttpHeaders.etagHeader, etag);
+        }
+      }
       final start = range == null
           ? 0
           : int.parse(range.substring(6, range.length - 1));
@@ -114,6 +125,79 @@ void main() {
     await server.close(force: true);
     await root.delete(recursive: true);
   });
+
+  test('custom directory persists and only applies to new tasks', () async {
+    final custom = p.join(root.path, '自定义 目录');
+    await repository.enqueue([item], const DownloadSelection());
+    await _waitFor(repository, DownloadStatus.completed);
+    final original = repository.current.tasks.single;
+    await repository.updatePreferences(DownloadPreferences(directory: custom));
+    expect(await Directory(custom).list().toList(), isEmpty);
+    await repository.close();
+    await db.close();
+    await openRepository();
+    expect(repository.current.preferences.directory, custom);
+    expect(
+      (await repository.offlineTask(original.id)).directory,
+      original.directory,
+    );
+
+    final second = DownloadItem(
+      video: item.video,
+      part: const VideoPart(
+        cid: '2',
+        page: 2,
+        title: 'P2',
+        duration: Duration(seconds: 3),
+      ),
+    );
+    await repository.enqueue([second], const DownloadSelection());
+    final added = repository.current.tasks.firstWhere(
+      (t) => t.id != original.id,
+    );
+    expect(p.isWithin(custom, added.directory), isTrue);
+    await repository.updatePreferences(const DownloadPreferences());
+    expect(repository.current.preferences.directory, isNull);
+    expect(
+      repository.current.tasks.firstWhere((t) => t.id == added.id).directory,
+      added.directory,
+    );
+    await repository.close();
+    await db.close();
+    await openRepository();
+    expect(repository.current.preferences.directory, isNull);
+    expect(
+      repository.current.tasks.firstWhere((t) => t.id == added.id).directory,
+      added.directory,
+    );
+  });
+
+  test(
+    'invalid download roots leave the previous preferences intact',
+    () async {
+      await repository.updatePreferences(
+        DownloadPreferences(directory: root.path),
+      );
+      for (final invalid in [
+        databaseFile.path,
+        p.join(root.path, '..', 'outside'),
+      ]) {
+        await expectLater(
+          repository.updatePreferences(
+            DownloadPreferences(directory: invalid, concurrency: 1),
+          ),
+          throwsA(isA<AppFailure>()),
+        );
+      }
+      expect(repository.current.preferences.directory, root.path);
+      expect(repository.current.preferences.concurrency, 2);
+      await repository.close();
+      await db.close();
+      await openRepository();
+      expect(repository.current.preferences.directory, root.path);
+      expect(repository.current.preferences.concurrency, 2);
+    },
+  );
 
   test(
     'shared season metadata survives restart alongside legacy episodes',
@@ -184,6 +268,78 @@ void main() {
     },
   );
 
+  test('a collection batch keeps saved BV descriptions and updates order after restart', () async {
+    final first = DownloadItem.fromVideo(
+      VideoDetail(
+        summary: item.video,
+        description: '已保存的投稿简介',
+        parts: [item.part],
+      ),
+    );
+    await repository.enqueue(first, const DownloadSelection());
+    await _waitFor(repository, DownloadStatus.completed);
+    const other = VideoSummary(
+      id: VideoId('BV1234567891'),
+      title: '当前视频',
+      coverUrl: '',
+      author: 'Author',
+      duration: Duration(seconds: 3),
+    );
+    const next = VideoPart(
+      cid: '2',
+      page: 2,
+      title: 'P2',
+      duration: Duration(seconds: 3),
+    );
+    final collection = VideoCollection(
+      id: '42',
+      title: '合集',
+      entries: [
+        VideoCollectionEntry(
+          id: other.id,
+          title: other.title,
+          parts: [item.part],
+        ),
+        VideoCollectionEntry(
+          id: item.video.id,
+          title: 'Fixture',
+          parts: [item.part, next],
+        ),
+      ],
+    );
+    final groups = DownloadVideoGroup.forCollection(
+      collection,
+      DownloadItem.fromVideo(
+        VideoDetail(
+          summary: other,
+          description: '当前视频简介',
+          parts: [item.part],
+          collection: collection,
+        ),
+      ),
+    );
+    await repository.enqueue(
+      groups.expand((group) => group.items).toList(),
+      const DownloadSelection(),
+    );
+    await repository.close();
+    await db.close();
+    await openRepository();
+    final tasks = repository.current.tasks;
+    expect(tasks, hasLength(3));
+    final original = tasks.where((t) => t.item.video.id == item.video.id);
+    expect(original.map((t) => t.item.part.cid), unorderedEquals(['1', '2']));
+    final work = original.first.item.work;
+    expect(original.last.item.work, same(work));
+    expect(work?.description, '已保存的投稿简介');
+    expect(work?.partCount, 2);
+    expect(work?.collectionPosition, 1);
+    expect(work?.collectionId, '42');
+    final current = tasks.singleWhere((t) => t.item.video.id == other.id);
+    expect(current.item.work?.description, '当前视频简介');
+    expect(current.item.work?.collectionPosition, 0);
+  });
+
   test(
     'background execution spans concurrent and queued jobs until idle',
     () async {
@@ -230,6 +386,70 @@ void main() {
     },
   );
 
+  test('economy admission throttles new downloads without pausing running work or overwriting settings', () async {
+    final gate = Completer<void>();
+    final first = Completer<void>();
+    final second = Completer<void>();
+    streamVideo = (response) async {
+      if (!first.isCompleted) {
+        first.complete();
+      } else if (!second.isCompleted) {
+        second.complete();
+      }
+      await gate.future;
+      response.add(media);
+    };
+    final items = [
+      for (var i = 1; i <= 3; i++)
+        DownloadItem(
+          video: item.video,
+          part: VideoPart(
+            cid: '$i',
+            page: i,
+            title: 'P$i',
+            duration: item.part.duration,
+          ),
+        ),
+    ];
+    repository.setEconomyMode(true);
+    final finished = repository.changes.firstWhere(
+      (state) =>
+          state.tasks.length == items.length &&
+          state.tasks.every((task) => task.status == DownloadStatus.completed),
+    );
+    try {
+      await repository.enqueue(items, const DownloadSelection());
+      await first.future.timeout(const Duration(seconds: 5));
+      expect(
+        repository.current.tasks.where(
+          (t) => t.status == DownloadStatus.queued,
+        ),
+        hasLength(2),
+      );
+      expect(repository.current.preferences.concurrency, 2);
+      repository.setEconomyMode(false);
+      await second.future.timeout(const Duration(seconds: 5));
+      repository.setEconomyMode(true);
+      expect(
+        repository.current.tasks.where(
+          (t) => t.status == DownloadStatus.queued,
+        ),
+        hasLength(1),
+      );
+      expect(
+        repository.current.tasks.where(
+          (t) => t.status == DownloadStatus.paused,
+        ),
+        isEmpty,
+      );
+    } finally {
+      gate.complete();
+    }
+    final completed = await finished.timeout(const Duration(seconds: 8));
+    expect(completed.preferences.concurrency, 2);
+    expect(videoRequests, 3);
+  });
+
   test('snapshots keep creation order through transfers and removal', () async {
     await repository.close();
     await db.close();
@@ -252,6 +472,13 @@ void main() {
     ];
     Iterable<String> order(DownloadQueueState state) =>
         state.tasks.map((task) => task.item.part.cid);
+    final queuedSizes = <int>[];
+    final subscription = repository.changes.listen((state) {
+      if (state.tasks.every((task) => task.status == DownloadStatus.queued)) {
+        queuedSizes.add(state.tasks.length);
+      }
+    });
+    addTearDown(subscription.cancel);
     final finished = repository.changes
         .firstWhere(
           (state) =>
@@ -265,12 +492,56 @@ void main() {
     final queued = repository.current;
     expect(order(queued), ['3', '2', '1']);
     final completed = await finished;
+    expect(queuedSizes, [3]);
     expect(order(completed), ['3', '2', '1']);
     expect(queued.tasks.first.status, isNot(DownloadStatus.completed));
     expect(completed.tasks.first.downloadedBytes, media.length * 2);
     await repository.remove(completed.tasks[1].id, deleteFiles: false);
     expect(order(repository.current), ['3', '1']);
     expect(order(completed), ['3', '2', '1']);
+  });
+
+  test('a failed batch publishes only its committed prefix', () async {
+    await db.customStatement('''
+      CREATE TRIGGER reject_third BEFORE INSERT ON download_tasks
+      WHEN (SELECT count(*) FROM download_tasks) = 2
+      BEGIN SELECT RAISE(ABORT, 'fixture failure'); END
+    ''');
+    final snapshots = <DownloadQueueState>[];
+    final subscription = repository.changes.listen(snapshots.add);
+    addTearDown(subscription.cancel);
+    final items = [
+      for (var i = 1; i <= 4; i++)
+        DownloadItem(
+          video: item.video,
+          part: VideoPart(
+            cid: '$i',
+            page: i,
+            title: 'P$i',
+            duration: item.part.duration,
+          ),
+        ),
+    ];
+    await expectLater(
+      repository.enqueue(items, const DownloadSelection()),
+      throwsA(
+        isA<Object>().having(
+          (e) => e.toString(),
+          'cause',
+          contains('fixture failure'),
+        ),
+      ),
+    );
+    final rows = await db.customSelect('SELECT id FROM download_tasks').get();
+    expect(
+      snapshots.single.tasks.map((task) => task.item.part.cid),
+      unorderedEquals(['1', '2']),
+    );
+    expect(
+      snapshots.single.tasks.map((task) => task.id),
+      unorderedEquals(rows.map((row) => row.read<String>('id'))),
+    );
+    expect(sources.resolveCalls, 0);
   });
 
   test(
@@ -588,6 +859,71 @@ void main() {
     await repository.sessionChanged();
     expect(repository.current.tasks.single.id, task.id);
   });
+
+  test(
+    'pause checkpoints bytes received between UI ticks and resumes from them',
+    () async {
+      await repository.close();
+      await db.close();
+      final now = DateTime.utc(2026, 10, 11);
+      final sendSecond = Completer<void>();
+      final receivedSecond = Completer<void>();
+      videoEtag = '"video"';
+      final finish = Completer<void>();
+      addTearDown(() {
+        if (!sendSecond.isCompleted) sendSecond.complete();
+        if (!finish.isCompleted) finish.complete();
+      });
+      await openRepository(
+        clock: () {
+          if (sendSecond.isCompleted && !receivedSecond.isCompleted) {
+            receivedSecond.complete();
+          }
+          return now;
+        },
+      );
+      streamVideo = (response) async {
+        response.bufferOutput = false;
+        response.add(media.sublist(0, 512));
+        await response.flush();
+        await sendSecond.future;
+        response.add(media.sublist(512, 1024));
+        await response.flush();
+        await finish.future;
+        response.add(media.sublist(1024));
+      };
+      final first = repository.changes.firstWhere(
+        (state) => state.tasks.single.downloadedBytes == 512,
+      );
+      await repository.enqueue([item], const DownloadSelection());
+      final original = (await first.timeout(const Duration(seconds: 5)))
+          .tasks
+          .single;
+      sendSecond.complete();
+      await receivedSecond.future.timeout(const Duration(seconds: 5));
+      await repository.pause(original.id).timeout(const Duration(seconds: 5));
+      finish.complete();
+      streamVideo = null;
+      expect(original.downloadedBytes, 512);
+      expect(repository.current.tasks.single.downloadedBytes, 1024);
+      final row = await db
+          .customSelect('SELECT record_json FROM download_tasks')
+          .getSingle();
+      final record =
+          jsonDecode(row.read<String>('record_json')) as Map<String, Object?>;
+      expect(
+        (record['tracks'] as List<Object?>).single,
+        containsPair('bytes', 1024),
+      );
+      await repository.resume(original.id);
+      await _waitFor(repository, DownloadStatus.completed);
+      expect(videoRange, 'bytes=1024-');
+      expect(
+        await File('${original.directory}/video.m4s').readAsBytes(),
+        media,
+      );
+    },
+  );
 
   test('streaming progress publishes a nonzero transfer speed', () async {
     var now = DateTime.utc(2026, 10, 11);
@@ -925,8 +1261,21 @@ void main() {
           );
           expect(await File('${task.directory}/video.m4s').exists(), isFalse);
           expect(await File('${task.directory}/audio.m4s').exists(), isFalse);
+          await db.customStatement('CREATE TABLE writes (id TEXT)');
+          await db.customStatement('''
+            CREATE TRIGGER audit_writes AFTER UPDATE ON download_tasks
+            BEGIN INSERT INTO writes VALUES (new.id); END
+          ''');
           await db.close();
           await openRepository();
+          final reopened = repository.current.tasks.single;
+          expect(
+            reopened.updatedAt.millisecondsSinceEpoch,
+            task.updatedAt.millisecondsSinceEpoch,
+          );
+          await repository.refresh();
+          expect(repository.current.tasks.single, same(reopened));
+          expect(await db.customSelect('SELECT * FROM writes').get(), isEmpty);
           expect(
             (await repository.offlineTask(task.id)).mergedMedia?.sha256,
             task.mergedMedia?.sha256,
@@ -937,6 +1286,13 @@ void main() {
           expect(
             (await repository.offlineTask(task.id)).status,
             DownloadStatus.completed,
+          );
+          await File('${task.directory}/${output.fileName}').delete();
+          await repository.refresh();
+          expect(repository.current.tasks.single.status, DownloadStatus.failed);
+          expect(
+            await db.customSelect('SELECT * FROM writes').get(),
+            hasLength(1),
           );
         },
       );

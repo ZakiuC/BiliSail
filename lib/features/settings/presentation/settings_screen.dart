@@ -1,11 +1,15 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/platform/system_media_volume.dart';
+import '../../../core/presentation/television_scope.dart';
 import '../../../shared/ui/page_tab_style.dart';
+import '../../../shared/ui/page_toolbar.dart';
+import '../../../shared/ui/television_step_slider.dart';
 import '../../../shared/ui/paging_tab_strip.dart';
 import '../../../shared/ui/smooth_scroll_behavior.dart';
 import '../../../shared/ui/state_view.dart';
@@ -27,6 +31,7 @@ import '../domain/app_settings.dart';
 import '../domain/settings_category.dart';
 import 'shortcut_settings_section.dart';
 import 'app_icon_settings.dart';
+import 'app_update_host.dart';
 import 'recommendation_settings_section.dart';
 import 'responsive_layout_settings_controls.dart';
 import 'cdn_settings_tile.dart';
@@ -90,11 +95,13 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         context: context,
         builder: (context) => AlertDialog(
           title: const Text('恢复默认设置'),
+          scrollable: true,
           content: const Text(
             '将所有应用设置（包括快捷键）恢复为当前平台的默认值，并立即保存。账号、观看记录和下载内容不受影响。',
           ),
           actions: [
             TextButton(
+              autofocus: TelevisionScope.active(context),
               onPressed: () => Navigator.of(context).pop(false),
               child: const Text('取消'),
             ),
@@ -115,33 +122,97 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
+  Widget _categoryStrip(BuildContext context, {required bool integrated}) =>
+      SizedBox(
+        height: integrated
+            ? PageTabStyle.integratedBarHeight
+            : PageTabStyle.barHeight,
+        child: ScrollConfiguration(
+          behavior: const SmoothScrollBehavior(horizontalMouseWheel: true),
+          child: SingleChildScrollView(
+            key: const ValueKey('settings-category-strip'),
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: PagingTabStrip<SettingsCategory>(
+              tabs: SettingsCategory.values,
+              value: _category,
+              progress: _progress,
+              itemKey: (category) =>
+                  ValueKey('settings-category-${category.name}'),
+              filledSelection: integrated,
+              spacing: integrated ? 1 : 3,
+              unselectedColor: integrated
+                  ? Theme.of(context).colorScheme.onSurfaceVariant
+                  : null,
+              buttonStyle: integrated
+                  ? PageTabStyle.integratedButtonStyle(context)
+                  : PageTabStyle.buttonStyle(context, fontSize: 14),
+              labelBuilder: (context, category) =>
+                  PageTabStyle.label(category.label),
+              onSelected: _selectCategory,
+            ),
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
+    final tv = TelevisionScope.active(context);
+    final integrated = !tv && PageToolbarLeading.integratedOf(context);
+    final content = RetainedTabView<SettingsCategory>(
+      tabs: SettingsCategory.values,
+      value: _category,
+      swipeEnabled: !tv,
+      animateSelection: tv ? (_, _) => false : null,
+      viewKey: const ValueKey('settings-category-swipe'),
+      progress: _progress,
+      onChanged: _selectCategory,
+      // Keep forms mounted when moving between categories.
+      pageConfiguration: SettingsCategory.values,
+      pageBuilder: (context, category, active) => _categoryPages.putIfAbsent(
+        category,
+        () => _SettingsCategoryPage(category: category),
+      ),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         LayoutBuilder(
           builder: (context, constraints) {
             final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
-            final compact = constraints.maxWidth < 600 * textScale;
+            // Leave room for the category strip when it shares this row.
+            final compact =
+                constraints.maxWidth < (integrated ? 900 : 600) * textScale;
             final resetEnabled =
                 !_resetting && ref.watch(settingsControllerProvider).hasValue;
             return Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+              padding: tv
+                  ? const EdgeInsets.symmetric(horizontal: 12)
+                  : integrated
+                  ? const EdgeInsets.only(right: 12)
+                  : const EdgeInsets.fromLTRB(20, 16, 20, 4),
               // Keep the button elements mounted when resizing during export.
               child: Row(
                 children: [
                   Expanded(
-                    child: Text(
-                      '设置',
-                      key: const ValueKey('settings-page-title'),
-                      style: Theme.of(context).textTheme.titleMedium
-                          ?.copyWith(height: 20 / 16),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                    child: integrated
+                        ? SizedBox(
+                            height: PageTabStyle.integratedBarHeight,
+                            child: CustomSingleChildLayout(
+                              delegate: ToolbarCenter(constraints.maxWidth / 2),
+                              child: _categoryStrip(context, integrated: true),
+                            ),
+                          )
+                        : Text(
+                            '设置',
+                            key: const ValueKey('settings-page-title'),
+                            style: Theme.of(context).textTheme.titleMedium
+                                ?.copyWith(height: 20 / 16),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                   ),
-                  const SizedBox(width: 24),
+                  SizedBox(width: integrated ? 8 : 24),
                   if (compact)
                     IconButton(
                       key: const ValueKey('reset-settings'),
@@ -167,48 +238,164 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             );
           },
         ),
-        SizedBox(
-          height: PageTabStyle.barHeight,
-          child: ScrollConfiguration(
-            behavior: const SmoothScrollBehavior(horizontalMouseWheel: true),
-            child: SingleChildScrollView(
-              key: const ValueKey('settings-category-strip'),
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              child: PagingTabStrip<SettingsCategory>(
-                tabs: SettingsCategory.values,
-                value: _category,
-                progress: _progress,
-                itemKey: (category) =>
-                    ValueKey('settings-category-${category.name}'),
-                buttonStyle: PageTabStyle.buttonStyle(context, fontSize: 14),
-                labelBuilder: (context, category) =>
-                    PageTabStyle.label(category.label),
-                onSelected: _selectCategory,
-              ),
-            ),
-          ),
-        ),
+        if (!tv && !integrated) _categoryStrip(context, integrated: false),
         const Divider(height: 1),
         Expanded(
-          child: RetainedTabView<SettingsCategory>(
-            tabs: SettingsCategory.values,
-            value: _category,
-            viewKey: const ValueKey('settings-category-swipe'),
-            progress: _progress,
-            onChanged: _selectCategory,
-            // Categories read settings through their own Consumer. Navigation
-            // changes the selection, not the retained form's configuration.
-            pageBuilder: (context, category, active) =>
-                _categoryPages.putIfAbsent(
-                  category,
-                  () => _SettingsCategoryPage(category: category),
-                ),
-          ),
+          child: tv
+              ? _TelevisionCategories(
+                  category: _category,
+                  onSelected: _selectCategory,
+                  child: content,
+                )
+              : content,
         ),
       ],
     );
   }
+}
+
+final class _TelevisionCategories extends StatefulWidget {
+  const _TelevisionCategories({
+    required this.category,
+    required this.onSelected,
+    required this.child,
+  });
+  final SettingsCategory category;
+  final ValueChanged<SettingsCategory> onSelected;
+  final Widget child;
+
+  @override
+  State<_TelevisionCategories> createState() => _TelevisionCategoriesState();
+}
+
+final class _TelevisionCategoriesState extends State<_TelevisionCategories> {
+  final _buttons = {
+    for (final category in SettingsCategory.values)
+      category: FocusNode(debugLabel: category.label),
+  };
+  final _content = FocusNode(debugLabel: 'Settings content');
+  final _last = <SettingsCategory, FocusNode>{};
+
+  @override
+  void dispose() {
+    _content.dispose();
+    for (final node in _buttons.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  void _move(FocusNode node) {
+    node.requestFocus();
+    final context = node.context;
+    if (context != null) Scrollable.ensureVisible(context, alignment: .4);
+  }
+
+  KeyEventResult _categoryKey(SettingsCategory category, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowRight) {
+      if (category != widget.category) widget.onSelected(category);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            category != widget.category ||
+            _buttons[category]?.hasFocus != true) {
+          return;
+        }
+        final nodes = _content.traversalDescendants;
+        final previous = _last[category];
+        final target = previous != null && nodes.contains(previous)
+            ? previous
+            : nodes.firstOrNull;
+        if (target != null) _move(target);
+      });
+      WidgetsBinding.instance.scheduleFrame();
+      return KeyEventResult.handled;
+    }
+    final delta = key == LogicalKeyboardKey.arrowDown
+        ? 1
+        : key == LogicalKeyboardKey.arrowUp
+        ? -1
+        : 0;
+    final index = category.index + delta;
+    if (delta == 0 || index < 0) return KeyEventResult.ignored;
+    if (index < SettingsCategory.values.length) {
+      final next = _buttons[SettingsCategory.values[index]];
+      if (next != null) _move(next);
+    }
+    return KeyEventResult.handled;
+  }
+
+  KeyEventResult _contentKey(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent ||
+        event.logicalKey != LogicalKeyboardKey.arrowLeft) {
+      return KeyEventResult.ignored;
+    }
+    final current = FocusManager.instance.primaryFocus;
+    if (current == null) return KeyEventResult.ignored;
+    // Horizontal groups such as theme chips must be traversed before leaving.
+    final bounds = current.rect;
+    for (final candidate in node.traversalDescendants) {
+      final rect = candidate.rect;
+      if (rect.right <= bounds.left + 1 &&
+          rect.top < bounds.center.dy &&
+          rect.bottom > bounds.center.dy) {
+        return KeyEventResult.ignored;
+      }
+    }
+    _last[widget.category] = current;
+    final button = _buttons[widget.category];
+    if (button != null) _move(button);
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      SizedBox(
+        width: (MediaQuery.sizeOf(context).width * .2)
+            .clamp(100, 164)
+            .toDouble(),
+        child: SingleChildScrollView(
+          key: const ValueKey('settings-category-strip'),
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final category in SettingsCategory.values)
+                Focus(
+                  canRequestFocus: false,
+                  onKeyEvent: (_, event) => _categoryKey(category, event),
+                  child: TextButton(
+                    key: ValueKey('settings-category-${category.name}'),
+                    focusNode: _buttons[category],
+                    autofocus: widget.category == category,
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      backgroundColor: widget.category == category
+                          ? Theme.of(context).colorScheme.secondaryContainer
+                          : null,
+                    ),
+                    onPressed: () => widget.onSelected(category),
+                    child: Text(category.label),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+      const VerticalDivider(width: 1),
+      Expanded(
+        child: Focus(
+          focusNode: _content,
+          canRequestFocus: false,
+          onKeyEvent: _contentKey,
+          child: widget.child,
+        ),
+      ),
+    ],
+  );
 }
 
 final class _SettingsCategoryPage extends ConsumerStatefulWidget {
@@ -347,14 +534,68 @@ final class _SettingsCategoryPageState
                       if (widget.category == SettingsCategory.appearance)
                         _section('外观', [
                           AppIconSettings(value: s.appIcon),
+                          if (TelevisionScope.maybeOf(context)
+                              case final scope?) ...[
+                            ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text('界面模式'),
+                              subtitle: Text(switch (s.androidInterfaceMode) {
+                                AndroidInterfaceMode.automatic =>
+                                  scope.enabled ? '自动识别 · 电视模式' : '自动识别 · 普通模式',
+                                AndroidInterfaceMode.standard => '普通模式',
+                                AndroidInterfaceMode.television => '电视模式',
+                              }),
+                              trailing: const Icon(Icons.chevron_right),
+                              onTap: scope.chooseMode,
+                            ),
+                            _slider(
+                              '电视安全区',
+                              s.tvSafeInsetPercent.toDouble(),
+                              0,
+                              10,
+                              (v) =>
+                                  controller.setTvSafeInsetPercent(v.round()),
+                              '%',
+                              false,
+                              true,
+                              10,
+                            ),
+                            _choices('电视资源模式', s.tvResourceMode, const {
+                              TvResourceMode.automatic: '自动',
+                              TvResourceMode.standard: '标准',
+                              TvResourceMode.economy: '节省',
+                            }, controller.setTvResourceMode),
+                            Text(
+                              scope.enabled
+                                  ? '当前生效：${scope.economy ? '节省' : '标准'}。自动模式根据设备低内存标记和运行时内存压力选择。'
+                                  : '切换到电视模式后，安全区和资源模式生效。',
+                            ),
+                            if (scope.enabled && scope.economy)
+                              const Text(
+                                '节省模式下弹幕同屏最多 30 条，新启动的下载并发上限为 1 项，正在下载的任务不会中断。',
+                              ),
+                            if (scope.enabled)
+                              const Text(
+                                '电视使用左侧导航和沉浸式播放。触摸手势、鼠标与滚轮选项仅在使用对应设备时生效。',
+                              ),
+                          ],
                           _choices('应用方向', s.orientation, const {
                             AppOrientationPreference.automatic: '自动',
                             AppOrientationPreference.portrait: '竖屏',
                             AppOrientationPreference.landscape: '横屏',
                           }, controller.setOrientation),
                           const Text(
-                            '自动：窄屏移动设备浏览时保持竖屏，其他设备按系统方向或窗口尺寸自适应；竖屏或横屏：固定普通页面方向。播放全屏始终按视频方向自动选择。',
+                            '建议大多数设备保持「自动」，仅部分特殊设备需要固定为横屏或竖屏布局。',
                             style: TextStyle(fontSize: 12),
+                          ),
+                          Text(
+                            TelevisionScope.maybeOf(context)
+                                            ?.televisionDisplay ==
+                                        true ||
+                                    TelevisionScope.active(context)
+                                ? '电视设备默认横屏。选择自动时跟随系统方向，播放全屏按视频方向自动选择。'
+                                : '自动：窄屏移动设备浏览时保持竖屏，其他设备按系统方向或窗口尺寸自适应；竖屏或横屏：固定普通页面方向。播放全屏始终按视频方向自动选择。',
+                            style: const TextStyle(fontSize: 12),
                           ),
                           _choices('页面导航模式', s.navigationMode, const {
                             WorkspaceNavigationMode.singlePage: '单标签页',
@@ -415,7 +656,7 @@ final class _SettingsCategoryPageState
                               ),
                             ),
                           const Text(
-                            'Android 和 iOS 默认单标签页，其他平台默认双标签页。单标签页按访问顺序返回，回到播放页时保留状态。双标签页在 Windows 和 macOS 使用独立播放窗口，在 Android 和 iOS 应用内切换浏览与播放。多标签页可保留多个页面。切换模式保留未关闭页面。macOS 切换到双标签页后需重启应用。',
+                            '各平台默认使用单标签页。单标签页按访问顺序返回，回到播放页时保留状态。双标签页在 Windows 和 macOS 使用独立播放窗口，在 Android 和 iOS 应用内切换浏览与播放。多标签页可保留多个页面。切换模式保留未关闭页面。macOS 切换到双标签页后需重启应用。',
                             style: TextStyle(fontSize: 12),
                           ),
                           _choices('导航栏模式', s.navigationBarMode, const {
@@ -441,6 +682,12 @@ final class _SettingsCategoryPageState
                           const Text(
                             '随窗口宽度模式按下方阈值展开。左上角可收放侧栏，移动端横屏时仅在侧栏已收起时显示展开按钮。',
                             style: TextStyle(fontSize: 12),
+                          ),
+                          _toggle(
+                            '显示全文提示',
+                            s.fullTextTooltips,
+                            controller.setFullTextTooltips,
+                            '悬停或长按视频标题、搜索词等文字时，显示完整内容。',
                           ),
                           for (final (group, label, description) in const [
                             (
@@ -684,7 +931,7 @@ final class _SettingsCategoryPageState
                             '缓存图片',
                             s.cacheImages,
                             controller.setCacheImages,
-                            '共享封面和头像缓存，减少切换页面时的重复加载。关闭后停止读取和写入图片缓存，当前已显示的图片保留。',
+                            '当前${s.cacheImages ? "已开启" : "已关闭"}。共享封面和头像缓存，减少切换页面时的重复加载。关闭后停止读取和写入图片缓存，当前已显示的图片保留。',
                           ),
                         ]),
                       if (widget.category == SettingsCategory.playback)
@@ -852,7 +1099,7 @@ final class _SettingsCategoryPageState
                             contentPadding: EdgeInsets.zero,
                             title: const Text('播放模式'),
                             subtitle: const Text(
-                              '列表循环按分 P、播放队列、合集或当前影视分组的原始顺序播放。精选页始终单集循环。',
+                              '列表循环遵循当前播放顺序，随机播放时每轮重新打乱视频，分 P 顺序不变。精选页始终单集循环。',
                             ),
                             trailing: DropdownButton<PlaybackMode>(
                               value: s.playbackMode,
@@ -888,6 +1135,26 @@ final class _SettingsCategoryPageState
                                 ? controller.setAllowConcurrentPlayback
                                 : null,
                             '仅在多标签页模式下生效；关闭后切换播放标签会暂停其他标签',
+                          ),
+                          _SettingSlider(
+                            title: '多标签页播放容量',
+                            value: s.playbackTabLimit.toDouble(),
+                            min: 0,
+                            max: AppSettings.maxPlaybackTabLimit.toDouble(),
+                            suffix: ' 个',
+                            zeroLabel: '无限制',
+                            fractionDigits: 0,
+                            enabled:
+                                s.navigationMode ==
+                                WorkspaceNavigationMode.multipleTabs,
+                            save: (value) => _save(
+                              () =>
+                                  controller.setPlaybackTabLimit(value.round()),
+                            ),
+                          ),
+                          const Text(
+                            '设为 0 时不限制播放标签页数量。后台打开的播放标签也计入容量，调低上限不会关闭已有标签。',
+                            style: TextStyle(fontSize: 12),
                           ),
                           _toggle(
                             '记住播放进度',
@@ -1097,6 +1364,18 @@ final class _SettingsCategoryPageState
                             '解码设置适用于视频、影视、直播、课程、离线播放和悬停预览，下次打开或重新加载播放源时生效。',
                             style: TextStyle(fontSize: 12),
                           ),
+                          if (defaultTargetPlatform ==
+                              TargetPlatform.windows) ...[
+                            _choices('自动切换系统 HDR', s.windowsHdrSwitch, const {
+                              WindowsHdrSwitch.off: '关闭',
+                              WindowsHdrSwitch.fullscreenOnly: '仅全屏',
+                              WindowsHdrSwitch.always: '始终自动',
+                            }, controller.setWindowsHdrSwitch),
+                            const Text(
+                              '播放 HDR 或杜比视界视频时，自动开启当前显示器的 HDR，退出对应播放模式后恢复。切换时整个屏幕可能短暂黑屏。关闭此项仍可使用已手动开启的 HDR。',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ],
                           _choices('优先视频编码', s.preferredVideoCodec, const {
                             VideoCodecPreference.h264: 'H.264 / AVC（默认）',
                             VideoCodecPreference.hevc: 'H.265 / HEVC',
@@ -1273,7 +1552,17 @@ final class _AboutSettingsContent extends ConsumerWidget {
         ),
         ListTile(
           contentPadding: EdgeInsets.zero,
-          title: const Text('GitHub'),
+          title: Row(
+            children: [
+              Icon(
+                Icons.star_border_rounded,
+                size: 20,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              const SizedBox(width: 6),
+              const Flexible(child: Text('在 GitHub 上点亮 Star')),
+            ],
+          ),
           subtitle: Text(AppUpdateLinks.repository.toString()),
           trailing: const Icon(Icons.open_in_new),
           onTap: () async {
@@ -1283,6 +1572,15 @@ final class _AboutSettingsContent extends ConsumerWidget {
             }
           },
         ),
+        if (TelevisionScope.maybeOf(context) case final scope?) ...[
+          TextButton.icon(
+            onPressed: () =>
+                copyUpdateUrl(context, AppUpdateLinks.repository, 'GitHub 地址'),
+            icon: const Icon(Icons.copy),
+            label: const Text('复制 GitHub 地址'),
+          ),
+          Text(_apkArchitectures(scope.abis)),
+        ],
         const SizedBox(height: 8),
         FilledButton.icon(
           onPressed: update.checking
@@ -1307,6 +1605,18 @@ final class _AboutSettingsContent extends ConsumerWidget {
   }
 }
 
+String _apkArchitectures(List<String> abis) {
+  if (abis.isEmpty) return '设备 APK 架构暂不可用';
+  final available = [
+    if (abis.contains('arm64-v8a')) 'arm64（arm64-v8a）',
+    if (abis.contains('armeabi-v7a')) 'armv7（armeabi-v7a）',
+  ];
+  final official = available.isEmpty
+      ? '无匹配的正式 APK'
+      : '可用 APK 架构：${available.join('、')}';
+  return abis.contains('x86_64') ? '$official。x86_64 仅支持本地开发测试' : official;
+}
+
 final class _SettingSlider extends StatefulWidget {
   const _SettingSlider({
     required this.title,
@@ -1319,8 +1629,10 @@ final class _SettingSlider extends StatefulWidget {
     this.enabled = true,
     this.divisions,
     this.fractionDigits,
+    this.zeroLabel,
   });
   final String title, suffix;
+  final String? zeroLabel;
   final double value, min, max;
   final Future<void> Function(double) save;
   final bool continuous;
@@ -1336,15 +1648,42 @@ final class _SettingSliderState extends State<_SettingSlider> {
   @override
   Widget build(BuildContext context) {
     final value = (_draft ?? widget.value).clamp(widget.min, widget.max);
-    final fractionDigits = widget.fractionDigits ?? (value < 4 ? 2 : 0);
+    String formatValue(double value) {
+      final zeroLabel = widget.zeroLabel;
+      if (value == 0 && zeroLabel != null) return zeroLabel;
+      final digits = widget.fractionDigits ?? (value < 4 ? 2 : 0);
+      return '${value.toStringAsFixed(digits)}${widget.suffix}';
+    }
+
+    if (TelevisionScope.active(context)) {
+      if (!widget.enabled) {
+        return Text('${widget.title} · ${formatValue(value)}（当前不可调）');
+      }
+      final range = widget.max - widget.min;
+      final divisions =
+          widget.divisions ?? (range * (widget.max <= 3 ? 20 : 1)).round();
+      return TelevisionStepSlider(
+        label: widget.title,
+        suffix: widget.suffix,
+        zeroLabel: widget.zeroLabel,
+        value: value,
+        min: widget.min,
+        max: widget.max,
+        divisions: divisions,
+        fractionDigits:
+            widget.fractionDigits ?? (range / divisions < 1 ? 2 : 0),
+        save: widget.save,
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          '${widget.title} · ${value.toStringAsFixed(fractionDigits)}${widget.suffix}',
-        ),
+        Text('${widget.title} · ${formatValue(value)}'),
         Slider(
           value: value,
+          semanticFormatterCallback: widget.zeroLabel == null
+              ? null
+              : formatValue,
           min: widget.min,
           max: widget.max,
           divisions: widget.continuous

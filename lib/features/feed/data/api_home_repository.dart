@@ -13,16 +13,19 @@ import '../../../domain/user.dart';
 import '../domain/dynamic_author.dart';
 import '../domain/home_repository.dart';
 import '../domain/home_channel.dart';
+import '../domain/pgc_filter.dart';
 import '../../video/domain/video_actions_repository.dart';
 
 final class ApiHomeRepository
     implements
         HomeRepository,
+        HomePgcRepository,
         HomeDynamicRepository,
         HomeSubscriptionRepository,
         HomeFavoriteRepository,
         HomeFavoriteContentRepository,
-        HomeWatchLaterRepository {
+        HomeWatchLaterRepository,
+        HomeWatchLaterCleanupRepository {
   ApiHomeRepository(
     this.client,
     this.requests, {
@@ -107,6 +110,7 @@ final class ApiHomeRepository
   @override
   Future<DynamicAuthorPage> loadDynamicAuthors({
     required String scope,
+    DynamicAuthorSource source = DynamicAuthorSource.recent,
     String? cursor,
     required RequestCancellation cancellation,
   }) => requests.run((context) async {
@@ -115,6 +119,34 @@ final class ApiHomeRepository
     }
     if (!scope.startsWith('user:')) {
       throw const AppFailure(AppFailureKind.authentication, '请先登录');
+    }
+    if (source == DynamicAuthorSource.following) {
+      final page = cursor == null ? 1 : int.tryParse(cursor);
+      if (page == null || page < 1) {
+        throw const AppFailure(AppFailureKind.protocol, '关注列表页码无效');
+      }
+      final result = await ProfileClient(client.api).loadRelations(
+        scope.substring(5),
+        followers: false,
+        page: page,
+        context: context,
+      );
+      if (scope != accountScope) {
+        throw const AppFailure(AppFailureKind.cancelled, '请求已取消');
+      }
+      return DynamicAuthorPage(
+        List.unmodifiable(
+          result.items.map(
+            (item) => DynamicAuthor(
+              id: UserId(item.id),
+              name: item.title,
+              avatarUrl: item.coverUrl,
+            ),
+          ),
+        ),
+        hasMore: result.hasMore,
+        nextCursor: result.nextCursor,
+      );
     }
     final result = await client.dynamicAuthors(
       cursor: cursor,
@@ -246,23 +278,42 @@ final class ApiHomeRepository
     HomeEntry entry, {
     required String scope,
     required RequestCancellation cancellation,
-  }) => requests.run((context) async {
+  }) => _writeWatchLater(scope, cancellation, (actions, context) {
+    if (entry.kind != HomeEntryKind.video) {
+      throw const AppFailure(AppFailureKind.protocol, '无法识别稍后再看视频');
+    }
+    final aid = entry.aid;
+    if (aid == null) {
+      throw const AppFailure(AppFailureKind.protocol, '稍后再看条目缺少视频标识，请刷新');
+    }
+    return actions.removeWatchLater(aid, context: context);
+  });
+
+  @override
+  Future<void> clearWatchLater(
+    WatchLaterClear mode, {
+    required String scope,
+    required RequestCancellation cancellation,
+  }) => _writeWatchLater(scope, cancellation, (actions, context) {
+    return actions.clearWatchLater(
+      watchedOnly: mode == WatchLaterClear.watched,
+      context: context,
+    );
+  });
+
+  Future<void> _writeWatchLater(
+    String scope,
+    RequestCancellation cancellation,
+    Future<void> Function(FeedCardActionsClient, ApiRequestContext) write,
+  ) => requests.run((context) async {
     if (scope != accountScope) {
       throw const AppFailure(AppFailureKind.cancelled, '请求已取消');
     }
     if (!scope.startsWith('user:')) {
       throw const AppFailure(AppFailureKind.authentication, '请先登录');
     }
-    if (entry.kind != HomeEntryKind.video) {
-      throw const AppFailure(AppFailureKind.protocol, '无法识别稍后再看视频');
-    }
     try {
-      final aid = entry.aid;
-      if (aid == null) {
-        throw const AppFailure(AppFailureKind.protocol, '稍后再看条目缺少视频标识，请刷新');
-      }
-      await FeedCardActionsClient(client.api)
-          .removeWatchLater(aid, context: context);
+      await write(FeedCardActionsClient(client.api), context);
     } on ApiFailure catch (failure) {
       if (context.cancellation?.isCancelled != true &&
           {
@@ -313,6 +364,61 @@ final class ApiHomeRepository
   }) => _load(query, page: page, cursor: cursor, cancellation: cancellation);
 
   @override
+  Future<List<PgcFilterGroup>> loadPgcFilters(
+    HomeQuery query, {
+    required RequestCancellation cancellation,
+  }) => requests.run((context) async {
+    if (query.scope != accountScope) {
+      throw const AppFailure(AppFailureKind.cancelled, '请求已取消');
+    }
+    final groups = await client.pgcFilters(
+      channel: query.channel.name,
+      section: query.section,
+      context: context,
+    );
+    if (query.scope != accountScope) {
+      throw const AppFailure(AppFailureKind.cancelled, '请求已取消');
+    }
+    return List<PgcFilterGroup>.unmodifiable(
+      groups.map(
+        (group) => PgcFilterGroup(
+          name: group.name,
+          field: group.field,
+          options: group.options,
+          reversibleOrders: group.reversibleOrders,
+        ),
+      ),
+    );
+  }, cancellation: cancellation);
+
+  @override
+  Future<HomePage> loadPgcIndex(
+    HomeQuery query,
+    Map<String, String> filters, {
+    required int page,
+    required RequestCancellation cancellation,
+  }) =>
+      _load(query, pgcFilters: filters, page: page, cancellation: cancellation);
+
+  @override
+  Future<HomePage> loadPgcFollows(
+    HomeQuery query,
+    PgcFollowStatus status, {
+    required int page,
+    required RequestCancellation cancellation,
+  }) => _load(
+    query,
+    followStatus: switch (status) {
+      PgcFollowStatus.all => null,
+      PgcFollowStatus.planned => 1,
+      PgcFollowStatus.watching => 2,
+      PgcFollowStatus.watched => 3,
+    },
+    page: page,
+    cancellation: cancellation,
+  );
+
+  @override
   Future<HomePage> loadFilteredFavorites(
     HomeQuery query,
     FavoriteContentFilter filter, {
@@ -332,6 +438,8 @@ final class ApiHomeRepository
     required int page,
     String? cursor,
     UserId? authorId,
+    Map<String, String> pgcFilters = const {},
+    int? followStatus,
     FavoriteContentFilter filter = defaultFavoriteContentFilter,
     required RequestCancellation cancellation,
   }) => requests.run((context) async {
@@ -342,6 +450,23 @@ final class ApiHomeRepository
       throw const AppFailure(AppFailureKind.authentication, '请先登录');
     }
     if (page < 1) throw ArgumentError.value(page, 'page');
+    if (query.channel.isPgc && query.section == '时间表') {
+      final days = await client.pgcTimeline(
+        channel: query.channel.name,
+        context: context,
+      );
+      if (query.scope != accountScope) {
+        throw const AppFailure(AppFailureKind.cancelled, '请求已取消');
+      }
+      return HomePage(
+        List.unmodifiable(days.expand((day) => day.episodes.map(_entry))),
+        hasMore: false,
+        timelineDays: List.unmodifiable([
+          for (final day in days)
+            (date: day.date, isToday: day.isToday, dayOfWeek: day.dayOfWeek),
+        ]),
+      );
+    }
     if (cursor != null && cursor.startsWith(_snapshotPrefix)) {
       return _snapshotPage(cursor, query, filter, page);
     }
@@ -353,6 +478,8 @@ final class ApiHomeRepository
       mid: query.scope.startsWith('user:') ? query.scope.substring(5) : null,
       folderId: query.folderId,
       authorId: authorId?.value,
+      pgcFilters: pgcFilters,
+      followStatus: followStatus,
       favoriteKeyword: filter.keyword,
       favoriteOrder: ApiFavoriteOrder.values.byName(filter.order.name),
       searchAllFavoriteFolders:
@@ -394,10 +521,13 @@ final class ApiHomeRepository
     coverUrl: item.coverUrl,
     cover43Url: item.cover43Url,
     subtitle: item.subtitle,
+    badges: item.badges,
+    progress: item.progress,
     description: item.description,
     bvid: item.bvid,
     aid: item.aid,
     previewCid: item.previewCid,
+    isPgc: item.isPgc,
     partCount: item.partCount,
     access: mapVideoAccess(item.access),
     url: item.url,
@@ -406,6 +536,7 @@ final class ApiHomeRepository
     authorMid: item.authorMid,
     duration: item.duration,
     publishedAt: item.publishedAt,
+    timelineDay: item.timelineDay,
     publishText: item.publishText,
     playCountText: item.playCountText,
     danmakuCountText: item.danmakuCountText,

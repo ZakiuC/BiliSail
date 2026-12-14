@@ -27,6 +27,55 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
 void main() {
+  testWidgets('hidden detail keeps its width throughout sidebar motion', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1440, 900);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final route = ValueNotifier('/user/1');
+    addTearDown(route.dispose);
+    final widths = <String, Set<double>>{};
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: ValueListenableBuilder(
+            valueListenable: route,
+            builder: (_, path, _) => BiliAppShell(
+              location: path,
+              navigationMode: WorkspaceNavigationMode.multipleTabs,
+              pageBuilder: (_, tab) => LayoutBuilder(
+                builder: (_, size) {
+                  widths
+                      .putIfAbsent(tab.location.path, () => {})
+                      .add(size.maxWidth);
+                  return const SizedBox.expand();
+                },
+              ),
+              child: const SizedBox.shrink(),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    route.value = '/user/2';
+    await tester.pumpAndSettle();
+    final original = widths['/user/1']!.last;
+    widths.clear();
+    await tester.tap(find.byKey(const ValueKey('workspace-sidebar-toggle')));
+    await tester.pumpAndSettle(const Duration(milliseconds: 16));
+    expect(widths['/user/1'] ?? <double>{}, everyElement(original));
+    expect(widths['/user/2']!.length, greaterThan(1));
+    final latest = widths['/user/2']!.last;
+    expect(latest, greaterThan(original));
+    route.value = '/user/1';
+    await tester.pumpAndSettle();
+    expect(widths['/user/1']!.last, latest);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
   for (final method in ['middle', 'right', 'double']) {
     for (final enabled in [false, true]) {
       _workspaceTestWidgets('tab mouse close $method enabled=$enabled', (
@@ -356,7 +405,14 @@ void main() {
               isNotNull,
             );
             expect(findMaterialTooltip('回到播放页'), findsOneWidget);
-            expect(tester.getTopLeft(returnToPlayback).dy, lessThan(44));
+            expect(
+              tester.getCenter(returnToPlayback).dy,
+              tester
+                  .getCenter(
+                    find.byKey(const ValueKey('workspace-integrated-header')),
+                  )
+                  .dy,
+            );
             expect(find.byType(FloatingActionButton), findsNothing);
             await tester.tap(returnToPlayback);
             await tester.pumpAndSettle();
@@ -505,7 +561,7 @@ void main() {
           mode == WorkspaceNavigationMode.multipleTabs ? '/' : '/search',
         );
         if (mode == WorkspaceNavigationMode.singlePage) {
-          expect(disposed, containsAll(['tab-2', 'tab-3']));
+          expect(disposed, ['tab-2']);
           expect(find.text('player Home', skipOffstage: false), findsNothing);
           expect(find.text('count 1'), findsOneWidget);
         } else {
@@ -745,6 +801,186 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
 
+  _workspaceTestWidgets(
+    'workspace tabs stay left while page navigation and playback titles stay centered',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1280, 820);
+      tester.view.display.size = const Size(1280, 820);
+      addTearDown(tester.view.reset);
+      addTearDown(tester.view.display.resetSize);
+      final router = _router(
+        (_, tab) => SizedBox.expand(key: ValueKey('body-${tab.id}')),
+        navigationMode: WorkspaceNavigationMode.multipleTabs,
+        customCaption: true,
+      );
+      addTearDown(router.dispose);
+      await tester.pumpWidget(InputTestApp.router(routerConfig: router));
+      await tester.pumpAndSettle();
+      Finder key(String value) => find.byKey(ValueKey(value));
+      final toggle = key('workspace-sidebar-toggle');
+      final header = key('workspace-integrated-header');
+      final tabs = key('workspace-tab-strip');
+      final toolbar = key('workspace-tabs-toolbar');
+      void expectLeftAlignedTabs() {
+        expect(tester.getRect(tabs).left, tester.getRect(toolbar).left);
+        expect(
+          tester.getRect(key('new-workspace-tab')).left,
+          tester.getRect(tabs).right,
+        );
+      }
+
+      final toggleRect = tester.getRect(toggle);
+      final headerRect = tester.getRect(header);
+      final top = tester.getTopLeft(key('body-home')).dy;
+      expectLeftAlignedTabs();
+      expect(tester.getCenter(key('home-channel-strip')).dx, 640);
+      router.go('/video/BV1234567890');
+      await tester.pumpAndSettle();
+      final video = key('body-tab-1');
+      final page = tester.element(video);
+      expect(tester.getRect(toggle), toggleRect);
+      expect(tester.getRect(header), headerRect);
+      expect(tester.getTopLeft(video).dy, top);
+      expectLeftAlignedTabs();
+      expect(tester.getCenter(key('workspace-page-heading')).dx, 640);
+      expect(key('workspace-back'), findsNothing);
+      expect(key('workspace-playback-home'), findsNothing);
+      expect(key('workspace-sidebar-toolbar'), findsNothing);
+      expect(tester.getBottomLeft(toolbar).dy, headerRect.top);
+      expect(
+        tester.widget<ClipRRect>(key('workspace-content-clip')).borderRadius,
+        BorderRadius.circular(18),
+      );
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(tester.element(video), same(page));
+      expect(tester.getRect(toggle), toggleRect);
+      await tester.tap(key('workspace-tab-home'));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(toggle), toggleRect);
+      await tester.tap(key('workspace-tab-tab-1'));
+      await tester.pumpAndSettle();
+      expect(tester.element(video), same(page));
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.linux,
+      TargetPlatform.macOS,
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
+
+  _workspaceTestWidgets(
+    'wide single-page roots and video share one rounded frame and draggable title',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(600, 820);
+      addTearDown(tester.view.reset);
+      var drags = 0;
+      final router = _router(
+        (_, tab) =>
+            SizedBox.expand(key: ValueKey('content-${tab.location.path}')),
+        customCaption: true,
+        onWindowDrag: () => drags++,
+        navigationMode: WorkspaceNavigationMode.singlePage,
+      );
+      addTearDown(router.dispose);
+      await tester.pumpWidget(InputTestApp.router(routerConfig: router));
+      await tester.pumpAndSettle();
+      final mobile =
+          defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS;
+      final header = find.byKey(const ValueKey('workspace-integrated-header'));
+      final title = find.byKey(const ValueKey('workspace-media-title'));
+      final top = mobile ? 52.0 : 44.0;
+      for (final location in ['/', '/me', '/featured', '/video/BV1234567890']) {
+        router.go(location);
+        await tester.pumpAndSettle();
+        expect(header, findsOneWidget);
+        expect(tester.getBottomLeft(header).dy, top);
+        expect(
+          tester.getTopLeft(find.byKey(ValueKey('content-$location'))).dy,
+          top,
+        );
+        expect(find.byKey(const ValueKey('dual-window-caption')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('workspace-playback-header')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('workspace-sidebar-toolbar')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('caption-controls')),
+          mobile ? findsNothing : findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<ClipRRect>(
+                find.byKey(const ValueKey('workspace-content-clip')),
+              )
+              .borderRadius,
+          BorderRadius.circular(18),
+        );
+        if (location == '/featured') {
+          expect(tester.widget<Text>(title).data, '精选');
+          expect(
+            find.byKey(const ValueKey('workspace-search')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('home-channel-strip')),
+            findsNothing,
+          );
+        }
+      }
+      final video = tester.element(
+        find.byKey(const ValueKey('content-/video/BV1234567890')),
+      );
+      final longTitle = '很长的视频标题' * 20;
+      WorkspacePageNavigation.maybeOf(video)?.updateTitle?.call(longTitle);
+      // Metadata normally arrives during the route's build.
+      tester.binding.scheduleFrame();
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(title).data, longTitle);
+      expect(tester.widget<Text>(title).overflow, TextOverflow.ellipsis);
+      expect(
+        tester
+            .getCenter(find.byKey(const ValueKey('workspace-page-heading')))
+            .dx,
+        closeTo(tester.getCenter(header).dx, .1),
+      );
+      expect(
+        find.byKey(const ValueKey('workspace-return-to-playback')),
+        findsNothing,
+      );
+      if (!mobile) {
+        await tester.dragFrom(tester.getCenter(title), const Offset(80, 10));
+        expect(drags, 1);
+      }
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        expect(find.byKey(const ValueKey('workspace-back')), findsNothing);
+        PlaybackNavigation.maybeOf(video)?.onHome();
+      } else {
+        await tester.tap(find.byKey(const ValueKey('workspace-playback-home')));
+      }
+      await tester.pumpAndSettle();
+      expect(router.routeInformationProvider.value.uri.path, '/featured');
+      expect(tester.widget<Text>(title).data, '精选');
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.linux,
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
+
   for (final platform in [
     TargetPlatform.android,
     TargetPlatform.iOS,
@@ -809,11 +1045,17 @@ void main() {
                   ? findsOneWidget
                   : findsNothing,
             );
+            final integrated = width >= 600;
+            expect(
+              find.byKey(const ValueKey('workspace-integrated-header')),
+              integrated ? findsOneWidget : findsNothing,
+            );
+            final separateCaption = (dual || single) && !mobile && !integrated;
             expect(
               find.byKey(const ValueKey('dual-window-caption')),
-              (dual || single) && !mobile ? findsOneWidget : findsNothing,
+              separateCaption ? findsOneWidget : findsNothing,
             );
-            if ((dual || single) && !mobile) {
+            if (separateCaption) {
               expect(
                 tester
                     .getSize(find.byKey(const ValueKey('dual-window-caption')))
@@ -822,18 +1064,18 @@ void main() {
               );
             }
             final hasBack =
+                (profile && integrated) ||
                 (dual || single) &&
-                !const ['/', '/settings'].contains(location) &&
-                (!mobile ||
-                    (!profile &&
-                        (!playback || platform == TargetPlatform.iOS)));
+                    !const ['/', '/settings'].contains(location) &&
+                    (!mobile ||
+                        (!profile &&
+                            (!playback || platform == TargetPlatform.iOS)));
             expect(
               find.byKey(const ValueKey('workspace-back')),
               hasBack ? findsOneWidget : findsNothing,
               reason: '$location width=$width',
             );
-            // The real profile owns its Back button inside the image header;
-            // the shell must not reserve a second row above this page probe.
+            // The profile never needs a separate row above its image header.
             expect(
               find.byKey(const ValueKey('workspace-profile-back-header')),
               findsNothing,
@@ -867,6 +1109,26 @@ void main() {
               returnToPlayback,
               !playback && width >= 600 ? findsOneWidget : findsNothing,
             );
+            if (!playback && width >= 600) {
+              final button = tester.widget<IconButton>(returnToPlayback);
+              expect(tester.getSize(returnToPlayback), const Size(46, 44));
+              expect(button.onPressed, isNotNull);
+              if (integrated) {
+                final toggle = find.byKey(
+                  const ValueKey('workspace-sidebar-toggle'),
+                );
+                expect(tester.getSize(toggle), const Size(46, 44));
+                expect(tester.widget<IconButton>(toggle).style, button.style);
+                expect(
+                  tester.getRect(returnToPlayback).right,
+                  lessThan(
+                    tester
+                        .getRect(find.byKey(const ValueKey('workspace-search')))
+                        .left,
+                  ),
+                );
+              }
+            }
             expect(
               find.byKey(const ValueKey('caption-controls')),
               mobile ? findsNothing : findsOneWidget,
@@ -879,21 +1141,25 @@ void main() {
               final sidebarToolbarHeight = sidebarToolbar.evaluate().isEmpty
                   ? 0
                   : tester.getSize(sidebarToolbar).height;
+              final captionHeight = switch (mode) {
+                WorkspaceNavigationMode.multipleTabs =>
+                  mobile && (width < 600 || integrated) ? 42 : 44,
+                _
+                    when !mobile ||
+                        (playback && platform == TargetPlatform.iOS) =>
+                  44,
+                _ => 0,
+              };
               expect(
                 tester.getTopLeft(find.byKey(ValueKey('body-$location'))).dy,
-                ((dual || single)
-                        ? mobile
-                              ? (playback
-                                    ? (platform == TargetPlatform.android
-                                          ? 0
-                                          : 44)
-                                    : 0)
-                              : 44
-                        : !mobile
-                        ? 44
-                        : 42) +
-                    sidebarToolbarHeight +
-                    (width >= 600 ? 12 : 0),
+                integrated
+                    ? (mobile ? 52 : 44) +
+                          (mode == WorkspaceNavigationMode.multipleTabs
+                              ? captionHeight
+                              : 0)
+                    : captionHeight +
+                          sidebarToolbarHeight +
+                          (width >= 600 ? 12 : 0),
               );
             }
             expect(tester.takeException(), isNull);
@@ -1048,14 +1314,18 @@ void main() {
                 .dx,
             width,
           );
-          await tester.drag(
-            find.byKey(const ValueKey('caption-drag-region')),
+          // Keep a drag target beside the window controls even when tabs overflow.
+          await tester.dragFrom(
+            tester
+                    .getRect(find.byKey(const ValueKey('caption-controls')))
+                    .centerLeft -
+                const Offset(12, 0),
             const Offset(40, 0),
           );
           await tester.pumpAndSettle();
           expect(
             find.byKey(const ValueKey('workspace-common-tools')),
-            findsNothing,
+            width >= 600 ? findsOneWidget : findsNothing,
           );
           await _back(tester);
           await tester.pumpAndSettle();
@@ -1447,8 +1717,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('workspace-tab-strip')), findsOneWidget);
       expect(
-        tester.getTopLeft(find.byKey(const ValueKey('workspace-search'))).dy,
-        64,
+        tester.getCenter(find.byKey(const ValueKey('workspace-search'))).dy,
+        tester
+                .getBottomLeft(
+                  find.byKey(const ValueKey('workspace-tabs-toolbar')),
+                )
+                .dy +
+            22,
       );
       expect(find.byKey(const ValueKey('new-workspace-tab')), findsOneWidget);
       await tester.tap(find.text('count 0'));
@@ -1658,7 +1933,7 @@ void main() {
     },
   );
 
-  for (final width in [420.0, 1000.0]) {
+  for (final width in [420.0, 700.0]) {
     _workspaceTestWidgets(
       'home channel strip scrolls to its final tab using a mouse wheel at width $width',
       (tester) async {
@@ -2044,7 +2319,7 @@ void main() {
 
   for (final mode in WorkspaceNavigationMode.values) {
     _workspaceTestWidgets(
-      'settings keep their category without tools or an extra tab in $mode',
+      'settings keep their category under the wide toolbar without an extra tab in $mode',
       (tester) async {
         final router = _router(
           (context, tab) => Text(
@@ -2061,9 +2336,9 @@ void main() {
         expect(find.byKey(const ValueKey('channel-recommended')), findsNothing);
         expect(
           find.byKey(const ValueKey('workspace-common-tools')),
-          findsNothing,
+          findsOneWidget,
         );
-        expect(find.byIcon(Icons.account_circle), findsNothing);
+        expect(find.byIcon(Icons.account_circle), findsOneWidget);
         expect(
           find.byKey(const ValueKey('settings-category-strip')),
           findsNothing,
@@ -2083,7 +2358,7 @@ void main() {
         expect(find.text('page home shortcuts'), findsOneWidget);
         expect(
           find.byKey(const ValueKey('workspace-common-tools')),
-          findsNothing,
+          findsOneWidget,
         );
         expect(find.byKey(const ValueKey('workspace-tab-tab-1')), findsNothing);
         router.go('/search?q=category-memory');
@@ -2093,7 +2368,7 @@ void main() {
         expect(find.text('page home shortcuts'), findsOneWidget);
         expect(
           find.byKey(const ValueKey('workspace-common-tools')),
-          findsNothing,
+          findsOneWidget,
         );
         expect(find.byKey(const ValueKey('workspace-tab-tab-2')), findsNothing);
         expect(tester.takeException(), isNull);
@@ -2149,11 +2424,10 @@ void main() {
               [entry == selected],
             );
           }
-          expect(
-            find.byKey(const ValueKey('workspace-common-tools')),
-            findsNothing,
-          );
-          expect(find.byIcon(Icons.account_circle), findsNothing);
+          final tools = selected == 'mine' ? findsNothing : findsOneWidget;
+          expect(find.byKey(const ValueKey('workspace-common-tools')), tools);
+          expect(find.byIcon(Icons.account_circle), tools);
+          expect(find.byKey(const ValueKey('workspace-page-title')), tools);
           expect(
             find.byKey(const ValueKey('workspace-tab-tab-1')),
             findsNothing,

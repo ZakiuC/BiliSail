@@ -7,7 +7,11 @@ import 'dart:typed_data';
 
 import 'clients/recommendation_report_client.dart';
 import 'cookies.dart';
+import 'grpc/client.dart';
+import 'grpc/identity.dart';
+import 'grpc/proto.dart';
 import 'decoding/pgc_season_decoder.dart';
+import 'decoding/web_channel_directory.dart';
 import 'models.dart';
 import 'models/popular_models.dart';
 import 'models/dynamic_composer_models.dart';
@@ -43,6 +47,9 @@ abstract interface class ApiSessionProvider {
 final class BiliApiClient {
   BiliApiClient({
     ApiTransport? transport,
+    ApiGrpcTransport? grpcTransport,
+    ApiGrpcIdentity? Function()? grpcIdentity,
+    void Function(String accessToken)? onGrpcAuthenticationFailure,
     ApiSessionProvider? sessionProvider,
     ApiCookieJar? cookieJar,
     this.onCookiesChanged,
@@ -59,8 +66,16 @@ final class BiliApiClient {
        _sessionProvider = sessionProvider,
        cookieJar = cookieJar ?? ApiCookieJar(),
        _clock = clock ?? DateTime.now,
-       _danmakuDecoder = danmakuDecoder ?? _decodeInIsolate,
-       _pgcSeasonDecoder = pgcSeasonDecoder ?? _decodePgcInIsolate;
+       _danmakuDecoder = danmakuDecoder,
+       _pgcSeasonDecoder = pgcSeasonDecoder ?? _decodePgcInIsolate {
+    _grpc = GrpcClient(
+      grpcIdentity,
+      grpcTransport,
+      _clock,
+      _riskControl,
+      onAuthenticationFailure: onGrpcAuthenticationFailure,
+    );
+  }
 
   final ApiTransport _transport;
   late final recommendationReports = RecommendationReportClient(
@@ -76,6 +91,37 @@ final class BiliApiClient {
   final Future<Map<String, String>?> Function()? loadWebDevice;
   final Future<void> Function(Map<String, String>)? saveWebDevice;
   final _riskControl = ApiRiskControl();
+  late final GrpcClient _grpc;
+  bool get hasGrpcIdentity => _grpc.available;
+  String get messageDeviceId => _messageDeviceId;
+
+  Future<ProtoMessage?> requestGrpc(
+    String path,
+    String endpoint,
+    ProtoWriter request, {
+    ApiRequestContext? context,
+    String? expectedMid,
+  }) {
+    final active = boundedReadContext(context);
+    final epoch = _sessionProvider?.sessionEpoch;
+    return _grpc.request(
+      path,
+      endpoint,
+      request,
+      context: active,
+      expectedMid: expectedMid,
+      device: () => appDeviceInfo(context: active),
+      checkContext: () => _checkDecodeContext(
+        active,
+        epoch,
+        active.deadline!,
+        endpoint: endpoint,
+      ),
+      sessionId: _appSessionId,
+      traceId: '${_appRandomHex(16)}:${_appRandomHex(8)}:0:0',
+    );
+  }
+
   late final _webDevice = WebDeviceContext(
     transport: _transport,
     cookies: cookieJar,
@@ -125,7 +171,7 @@ final class BiliApiClient {
   }
 
   final DateTime Function() _clock;
-  final Future<List<ApiDanmakuItem>> Function(Uint8List) _danmakuDecoder;
+  final Future<List<ApiDanmakuItem>> Function(Uint8List)? _danmakuDecoder;
   final Future<ApiPgcSeason> Function(Uint8List) _pgcSeasonDecoder;
   _WbiKeyFlight? _wbiInFlight;
   WbiSigner? _wbi;
@@ -303,6 +349,7 @@ final class BiliApiClient {
   }
 
   void close() {
+    _grpc.close();
     if (prepareWebRequests) _webDevice.close();
     _wbiInFlight?.cancellation.cancel();
     if (_ownsTransport && _transport is DioApiTransport) {
@@ -375,10 +422,18 @@ final class BiliApiClient {
     };
     final passport = passportPaths.contains(path);
     final playback = path == '/x/player/playurl';
+    final sessionRead =
+        path == '/x/passport-login/oauth2/info' ||
+        path == '/x/passport-login/timestamp';
+    final sessionWrite =
+        path == '/x/passport-login/oauth2/refresh_token' ||
+        path == '/x/passport-login/confirm/refresh';
+    final session = sessionRead || sessionWrite;
     final coin = path == '/x/v2/view/coin/add';
     final heartbeat = path == '/x/report/heartbeat/mobile';
     final history = path == '/x/v2/history/report';
     if (!passport &&
+        !session &&
         !coin &&
         !heartbeat &&
         !history &&
@@ -436,7 +491,7 @@ final class BiliApiClient {
         ),
     };
     final uri = Uri.https(
-      passport
+      passport || session
           ? 'passport.bilibili.com'
           : playback || heartbeat || history
           ? 'api.bilibili.com'
@@ -445,7 +500,7 @@ final class BiliApiClient {
     );
     _riskControl.check(uri, endpoint, epoch, _clock());
     ApiHttpResponse response;
-    if (passport || coin || heartbeat || history) {
+    if (passport || sessionWrite || coin || heartbeat || history) {
       final transport = _transport;
       if (transport is! ApiFormTransport) {
         throw ApiFailure(ApiFailureCategory.unavailable, endpoint);
@@ -471,7 +526,11 @@ final class BiliApiClient {
         headers,
         active,
         epoch,
-        maxAttempts: feedback ? 1 : 3,
+        maxAttempts: feedback
+            ? 1
+            : sessionRead
+            ? 2
+            : 3,
         readOnly: !feedback,
         maxBytes: 2 * 1024 * 1024,
       );
@@ -772,8 +831,10 @@ final class BiliApiClient {
       '/x/v3/fav/folder/edit',
       '/x/v2/history/toview/add',
       '/x/v2/history/toview/del',
+      '/x/v2/history/toview/clear',
       '/x/v2/history/delete',
       '/x/v2/history/clear',
+      '/x/v2/history/report',
       '/x/web-interface/feedback/dislike',
       '/x/web-interface/feedback/dislike/cancel',
       '/x/click-interface/web/heartbeat',
@@ -2377,8 +2438,6 @@ final class BiliApiClient {
         'fresh_type': freshIndex == 0 ? '0' : (loadMore ? '4' : '3'),
         'x_num': '3',
         'y_num': '4',
-        'pc_wx_install': '0',
-        'pc_wx_gm_install': '0',
       },
       'recommended',
       context,
@@ -2393,7 +2452,7 @@ final class BiliApiClient {
   }) async {
     if (batch < 1) throw ArgumentError.value(batch, 'batch');
     final data = await _wbiJson(
-      '/x/web-interface/index/top/feed/rcmd',
+      '/x/web-interface/wbi/index/top/feed/rcmd',
       {
         'plat': '1',
         'ps': '10',
@@ -2421,6 +2480,12 @@ final class BiliApiClient {
     String? bvid,
     String? cid,
     String? trackId,
+    int from = 6,
+    String fromSpmid = '',
+    String spmid = 'main.ugc-video-detail-vertical.0.0',
+    int requestFrom = 0,
+    String goto = '',
+    String storyParam = '',
     ApiRequestContext? context,
   }) async {
     if (batch < 1) throw ArgumentError.value(batch, 'batch');
@@ -2430,6 +2495,17 @@ final class BiliApiClient {
       '/x/v2/feed/index/story',
       {
         'display_id': '$batch',
+        'pull': batch == 1 ? '1' : '0',
+        'request_from': '$requestFrom',
+        // The current feed never requests a refresh pinned to the playing card.
+        'contain': 'false',
+        'story_param': storyParam,
+        'goto': batch == 1 ? goto : '',
+        if (batch == 1) ...{
+          'from': '$from',
+          'from_spmid': fromSpmid,
+          'spmid': spmid,
+        },
         'build': AndroidPhoneProfile.build,
         'mobi_app': AndroidPhoneProfile.mobiApp,
         'platform': 'android',
@@ -2512,6 +2588,18 @@ final class BiliApiClient {
     );
   }
 
+  Future<List<({String id, String name})>> getVideoRegions({
+    ApiRequestContext? context,
+  }) async {
+    const endpoint = 'video_regions';
+    final data = await _json(WebChannelDirectory.uri, endpoint, context);
+    return WebChannelDirectory.decode(
+      data,
+      orderKey: 'channel_list.sort',
+      endpoint: endpoint,
+    );
+  }
+
   Future<ApiPage<ApiVideoSummary>> getRegionalVideos({
     required String categoryId,
     int page = 1,
@@ -2520,24 +2608,30 @@ final class BiliApiClient {
     if ((int.tryParse(categoryId) ?? 0) < 1 || page < 1) {
       throw ArgumentError('Invalid region input');
     }
-    final data = await _json(
-      _api.replace(
-        path: '/x/web-interface/newlist',
-        queryParameters: {'rid': categoryId, 'pn': '$page', 'ps': '20'},
-      ),
-      'regional_videos',
-      context,
-    );
-    final items = _list(data['archives'], 'regional_videos')
-        .map(
-          (entry) =>
-              _videoSummary(_map(entry, 'regional_videos'), 'regional_videos'),
-        )
-        .toList();
-    final total = _int(_optionalMap(data['page'])?['count']);
-    final hasMore =
-        items.isNotEmpty &&
-        (total == null ? items.length >= 20 : page * 20 < total);
+    const endpoint = 'regional_videos';
+    final Map<String, Object?> data;
+    try {
+      data = await _wbiJson(
+        '/x/web-interface/region/feed/rcmd',
+        {
+          'from_region': categoryId,
+          'display_id': '$page',
+          'request_cnt': '15',
+          'device': 'web',
+          'plat': '30',
+        },
+        endpoint,
+        context,
+      );
+    } on ApiFailure catch (failure) {
+      if (failure.businessCode != 62013) rethrow;
+      return const ApiPage([], hasMore: false);
+    }
+    final items = [
+      for (final entry in _list(data['archives'], endpoint))
+        _videoSummary(_map(entry, endpoint), endpoint),
+    ];
+    final hasMore = items.isNotEmpty;
     return ApiPage(
       items,
       hasMore: hasMore,
@@ -2816,6 +2910,12 @@ final class BiliApiClient {
           ApiVideoCollectionEntry(
             bvid: bvid,
             title: _requiredString(episode['title'] ?? arc?['title'], endpoint),
+            aid: _userMid(episode['aid'] ?? arc?['aid']),
+            coverUrl: _uri(arc?['pic']),
+            ownerName: _string(
+              _optionalMap(arc?['author'] ?? arc?['owner'])?['name'],
+            ),
+            description: _string(arc?['desc']),
             pages: List.unmodifiable(pages),
             duration: switch (_int(arc?['duration'] ?? episode['duration'])) {
               final int seconds when seconds >= 0 => Duration(seconds: seconds),
@@ -3242,6 +3342,16 @@ final class BiliApiClient {
     String cid,
     int segmentIndex, {
     ApiRequestContext? context,
+  }) =>
+      mapDanmakuSegment(cid, segmentIndex, _keepDanmakuItems, context: context);
+
+  /// Maps a decoded segment within the existing bounded decode job. Pass a
+  /// pure top-level or static function and return an isolate-sendable result.
+  Future<T> mapDanmakuSegment<T>(
+    String cid,
+    int segmentIndex,
+    T Function(List<ApiDanmakuItem>) transform, {
+    ApiRequestContext? context,
   }) async {
     if (int.tryParse(cid) == null || segmentIndex < 1) {
       throw ArgumentError('Invalid segment');
@@ -3272,14 +3382,22 @@ final class BiliApiClient {
       throw const ApiFailure(ApiFailureCategory.protocol, 'danmaku_segment');
     }
     if (response.body.length <= 32 * 1024) {
-      final items = decodeDanmakuSegment(response.body);
+      final items = transform(decodeDanmakuSegment(response.body));
       _checkDecodeContext(activeContext, epoch, deadline);
       return items;
     }
     await _decodeGate.enter(activeContext.cancellation, deadline, _clock);
     try {
       _checkDecodeContext(activeContext, epoch, deadline);
-      final items = await _danmakuDecoder(response.body);
+      final decoder = _danmakuDecoder;
+      final T items;
+      if (decoder == null) {
+        items = await _decodeInIsolate(response.body, transform);
+      } else {
+        final decoded = await decoder(response.body);
+        _checkDecodeContext(activeContext, epoch, deadline);
+        items = transform(decoded);
+      }
       _checkDecodeContext(activeContext, epoch, deadline);
       return items;
     } finally {
@@ -3522,19 +3640,25 @@ final class BiliApiClient {
     ApiRequestContext? context, {
     _ReadAttemptBudget? attemptBudget,
   }) async {
+    Map<String, Object?>? envelope;
     final response = await _request(
       uri,
       endpoint,
       context,
       attemptBudget: attemptBudget,
+      onEnvelope: (root) => envelope = root,
     );
-    return _decodeJson(response, endpoint);
+    return _decodeJson(response, endpoint, envelope: envelope);
   }
 
-  Object? _decodeJson(ApiHttpResponse response, String endpoint) {
+  Object? _decodeJson(
+    ApiHttpResponse response,
+    String endpoint, {
+    Map<String, Object?>? envelope,
+  }) {
     Object? decoded;
     try {
-      decoded = jsonDecode(utf8.decode(response.body));
+      decoded = envelope ?? jsonDecode(utf8.decode(response.body));
     } on FormatException {
       throw ApiFailure(ApiFailureCategory.protocol, endpoint);
     }
@@ -3564,6 +3688,11 @@ final class BiliApiClient {
       };
       throw ApiFailure(category, endpoint, businessCode: code);
     }
+    // An explicit null ends the system notification list. A missing data
+    // field still indicates a malformed response.
+    if (endpoint == 'message_system' && root.containsKey('data')) {
+      return root['data'] ?? const <Object?>[];
+    }
     return root['data'] ?? root['result'];
   }
 
@@ -3576,6 +3705,7 @@ final class BiliApiClient {
     _ReadAttemptBudget? attemptBudget,
     bool readOnly = true,
     bool includeWebIdentity = true,
+    void Function(Map<String, Object?> root)? onEnvelope,
     String referer = 'https://www.bilibili.com/',
   }) async {
     if (context?.cancellation?.isCancelled ?? false) {
@@ -3632,6 +3762,7 @@ final class BiliApiClient {
       // than replaying a failed videoshot request inside the same interaction.
       maxAttempts: maxAttempts ?? (endpoint == 'video_storyboard' ? 1 : 3),
       maxBytes: maxBytes,
+      onEnvelope: onEnvelope,
       attemptBudget: attemptBudget,
       readOnly: readOnly,
     );
@@ -3802,6 +3933,7 @@ final class BiliApiClient {
     _ReadAttemptBudget? attemptBudget,
     bool readOnly = true,
     int? maxBytes,
+    void Function(Map<String, Object?> root)? onEnvelope,
   }) async {
     final deadline = context?.deadline ?? _clock().add(timeout);
     bool canRetry(int attempt) =>
@@ -3841,7 +3973,18 @@ final class BiliApiClient {
             (epoch != null && _sessionProvider?.sessionEpoch != epoch)) {
           throw ApiFailure(ApiFailureCategory.cancelled, endpoint);
         }
-        _riskControl.inspect(uri, endpoint, response, epoch, _clock());
+        // Share the small successful envelope only with this request's decoder.
+        // A retry must never reuse a body parsed from a failed attempt.
+        _riskControl.inspect(
+          uri,
+          endpoint,
+          response,
+          epoch,
+          _clock(),
+          onEnvelope: response.statusCode >= 200 && response.statusCode < 300
+              ? onEnvelope
+              : null,
+        );
         if (canRetry(attempt) &&
             const [500, 502, 503, 504].contains(response.statusCode)) {
           await _retryDelay(retryIndex, deadline, context?.cancellation);
@@ -3957,12 +4100,16 @@ final class BiliApiClient {
     return ApiVideoSummary(
       access: parseVideoAccess(data),
       bvid: _requiredString(data['bvid'], endpoint),
+      aid: _userMid(data['aid']),
+      partCount: endpoint == 'video_related' ? _int(data['videos']) : null,
       previewCid: _userMid(data['cid']),
       title: _requiredString(
         data['title'],
         endpoint,
       ).replaceAll(RegExp(r'<[^>]*>'), ''),
-      coverUrl: _uri(data['pic']),
+      coverUrl:
+          _uri(data['pic']) ??
+          (endpoint == 'regional_videos' ? _uri(data['cover']) : null),
       cover43Url:
           _cover43Uri(data['cover43']) ??
           (endpoint == 'recommended' ? _cover43Uri(data['pic_4_3']) : null),
@@ -3980,7 +4127,11 @@ final class BiliApiClient {
       },
       danmakuCount: _count(stat?['danmaku'] ?? data['video_review']),
       publishedAt: _publishedAt(data['pubdate']),
-      recommendationReason: _recommendationReason(data['rcmd_reason']),
+      recommendationReason: _recommendationReason(
+        endpoint == 'regional_videos'
+            ? data['rec_reason']
+            : data['rcmd_reason'],
+      ),
       featuredTrackId: switch (data['track_id']) {
         final String id
             when (endpoint == 'desktop_featured' ||
@@ -4134,10 +4285,15 @@ final class BiliApiClient {
 
 final _decodeGate = _DecodeGate();
 
-Future<List<ApiDanmakuItem>> _decodeInIsolate(Uint8List bytes) {
+List<ApiDanmakuItem> _keepDanmakuItems(List<ApiDanmakuItem> items) => items;
+
+Future<T> _decodeInIsolate<T>(
+  Uint8List bytes,
+  T Function(List<ApiDanmakuItem>) transform,
+) {
   final payload = TransferableTypedData.fromList([bytes]);
   return Isolate.run(
-    () => decodeDanmakuSegment(payload.materialize().asUint8List()),
+    () => transform(decodeDanmakuSegment(payload.materialize().asUint8List())),
   );
 }
 
@@ -4225,39 +4381,68 @@ final class _DecodeWaiter {
 }
 
 // Dense signed-in pools can exceed 3 MiB even with ordinary-sized elements.
-// Keep the reply byte budget separate from item and per-field limits.
+// The wire budget also applies before decoding, including streamed responses.
 const _maxDanmakuSegmentBytes = 8 * 1024 * 1024;
+
+// Tiny protobuf messages can expand into many objects. Budget retained data
+// separately from the wire size. The per-item estimate allows for the model,
+// Duration, string headers and indexing, plus up to two bytes per code unit.
+const _maxDecodedDanmakuBytes = 8 * 1024 * 1024;
+
+int _danmakuItemBytes(ApiDanmakuItem item) =>
+    256 + 2 * (item.id.length + item.content.length);
+
+final class _DanmakuSegmentBuffer {
+  final _items = <ApiDanmakuItem>[];
+  int _bytes = 0;
+  int _stride = 1;
+  int _seen = 0;
+  ApiDanmakuItem? _last;
+
+  void add(ApiDanmakuItem item) {
+    _last = item;
+    if (_seen++ % _stride != 0) return;
+    _items.add(item);
+    _bytes += _danmakuItemBytes(item);
+    if (_bytes <= _maxDecodedDanmakuBytes) return;
+
+    // Only under memory pressure, thin both past and future entries evenly.
+    // Compact in place so that the rest of the reply can still be validated
+    // and represented without holding a second full list.
+    _stride *= 2;
+    _bytes = 0;
+    var write = 0;
+    for (var read = 0; read < _items.length; read += 2) {
+      final retained = _items[read];
+      _items[write++] = retained;
+      _bytes += _danmakuItemBytes(retained);
+    }
+    _items.length = write;
+  }
+
+  List<ApiDanmakuItem> finish() {
+    final last = _last;
+    if (last != null && !identical(_items.last, last)) {
+      _bytes += _danmakuItemBytes(last);
+      while (_bytes > _maxDecodedDanmakuBytes) {
+        _bytes -= _danmakuItemBytes(_items.removeLast());
+      }
+      _items.add(last);
+    }
+    return List.unmodifiable(_items);
+  }
+}
 
 /// Small bounded decoder for only the fields used by ordinary video comments.
 List<ApiDanmakuItem> decodeDanmakuSegment(Uint8List bytes) {
   if (bytes.length > _maxDanmakuSegmentBytes) {
     throw const ApiFailure(ApiFailureCategory.protocol, 'danmaku_segment');
   }
-  const maxItems = 6000;
-  // Signed-in pools can contain more than 6000 valid elements. Count framing
-  // first, then sample across the entire reply while still validating every
-  // element. The byte budget bounds both passes; retained objects stay bounded.
-  final framing = _ProtoReader(bytes);
-  var elementCount = 0;
-  while (!framing.done) {
-    final tag = framing.varint();
-    if (tag >> 3 == 1 && tag & 7 == 2) elementCount++;
-    framing.skip(tag & 7);
-  }
   final reader = _ProtoReader(bytes);
-  final items = <ApiDanmakuItem>[];
-  var elementIndex = 0, previousBucket = -1;
+  final items = _DanmakuSegmentBuffer();
   while (!reader.done) {
     final tag = reader.varint();
     if (tag >> 3 == 1 && tag & 7 == 2) {
-      // Include the reply's first and last elements as well as evenly spaced
-      // entries between them, so dense pools retain coverage across the reply.
-      final bucket = elementCount > maxItems
-          ? elementIndex * (maxItems - 1) ~/ (elementCount - 1)
-          : elementIndex;
-      elementIndex++;
-      final retain = bucket != previousBucket;
-      previousBucket = bucket;
       final element = _ProtoReader(reader.bytes(4096));
       String id = '';
       var progress = 0, mode = 1, fontSize = 25, color = 0xffffff;
@@ -4301,9 +4486,7 @@ List<ApiDanmakuItem> decodeDanmakuSegment(Uint8List bytes) {
           element.skip(wire);
         }
       }
-      if (retain &&
-          content.isNotEmpty &&
-          (mode == 1 || mode == 4 || mode == 5)) {
+      if (content.isNotEmpty && (mode == 1 || mode == 4 || mode == 5)) {
         items.add(
           ApiDanmakuItem(
             id: id,
@@ -4321,7 +4504,7 @@ List<ApiDanmakuItem> decodeDanmakuSegment(Uint8List bytes) {
       reader.skip(tag & 7);
     }
   }
-  return List.unmodifiable(items);
+  return items.finish();
 }
 
 final class _ProtoReader {

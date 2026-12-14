@@ -12,18 +12,21 @@ import '../domain/settings_repository.dart';
 
 class SqliteSettingsRepository implements SettingsRepository {
   static const _snapshotKey = 'preferences.v1';
-  static const _snapshotVersion = 74;
+  static const _snapshotVersion = 78;
   static const _firstDouyinSnapshotVersion = 62;
 
   SqliteSettingsRepository(
     this.database, {
-    this.defaultNavigationMode = WorkspaceNavigationMode.dualTabs,
+    this.defaultNavigationMode = AppSettings.defaultNavigationMode,
+    this.defaultOrientation = AppOrientationPreference.automatic,
     this.defaultRecommendationSource = RecommendationSource.web,
     this.defaultHighEnergyProgressEnabled = false,
     this.defaultDanmakuArea = 0.75,
     this.defaultDanmakuFontScale = 1.0,
+    this.androidDanmakuDefaults,
     this.defaultPlayerControlsMode = PlayerControlsMode.click,
     this.defaultVideoCardHoverPlayback = true,
+    this.defaultFullTextTooltips = true,
     this.defaultShortcuts = const ShortcutSettings.defaults(),
     CardCoverRatio defaultHomeCardCoverRatio = CardCoverRatio.widescreen,
   }) : _defaultResponsiveLayout = ResponsiveLayoutSettings(
@@ -31,12 +34,15 @@ class SqliteSettingsRepository implements SettingsRepository {
        );
   final AppDatabase database;
   final WorkspaceNavigationMode defaultNavigationMode;
+  final AppOrientationPreference defaultOrientation;
   final RecommendationSource defaultRecommendationSource;
   final bool defaultHighEnergyProgressEnabled;
   final double defaultDanmakuArea;
   final double defaultDanmakuFontScale;
+  final AndroidDanmakuDefaults? androidDanmakuDefaults;
   final PlayerControlsMode defaultPlayerControlsMode;
   final bool defaultVideoCardHoverPlayback;
+  final bool defaultFullTextTooltips;
   final ShortcutSettings defaultShortcuts;
   final ResponsiveLayoutSettings _defaultResponsiveLayout;
 
@@ -46,12 +52,15 @@ class SqliteSettingsRepository implements SettingsRepository {
       source: defaultRecommendationSource,
     ),
     navigationMode: defaultNavigationMode,
+    orientation: defaultOrientation,
     responsiveLayout: _defaultResponsiveLayout,
     highEnergyProgressEnabled: defaultHighEnergyProgressEnabled,
     danmakuArea: defaultDanmakuArea,
     danmakuFontScale: defaultDanmakuFontScale,
+    androidDanmakuDefaults: androidDanmakuDefaults,
     playerControlsMode: defaultPlayerControlsMode,
     videoCardHoverPlayback: defaultVideoCardHoverPlayback,
+    fullTextTooltips: defaultFullTextTooltips,
   );
 
   @override
@@ -90,10 +99,14 @@ class SqliteSettingsRepository implements SettingsRepository {
     }
 
     final danmakuArea = number('danmakuArea', defaultDanmakuArea);
-    final danmakuFontScale = number(
-      'danmakuFontScale',
-      defaultDanmakuFontScale,
-    );
+    final danmakuFontScale = switch (decoded['danmakuFontScale']) {
+      final num scale
+          when scale.isFinite &&
+              (androidDanmakuDefaults == null ||
+                  (scale >= .2 && scale <= 1.5)) =>
+        scale.toDouble(),
+      _ => null,
+    };
     return AppSettings(
       recommendations: RecommendationSettings.fromJson(
         decoded['recommendations'],
@@ -104,6 +117,20 @@ class SqliteSettingsRepository implements SettingsRepository {
               .where((item) => item.name == decoded['navigationMode'])
               .firstOrNull ??
           defaultNavigationMode,
+      androidInterfaceMode:
+          AndroidInterfaceMode.values
+              .where((item) => item.name == decoded['androidInterfaceMode'])
+              .firstOrNull ??
+          AndroidInterfaceMode.automatic,
+      tvResourceMode:
+          TvResourceMode.values
+              .where((item) => item.name == decoded['tvResourceMode'])
+              .firstOrNull ??
+          TvResourceMode.automatic,
+      tvSafeInsetPercent: integer(
+        'tvSafeInsetPercent',
+        AppSettings.defaultTvSafeInsetPercent,
+      ),
       shortcuts: ShortcutSettings.fromJson(
         decoded['shortcuts'],
         useAppleDefaults: defaultShortcuts.useAppleDefaults,
@@ -120,6 +147,7 @@ class SqliteSettingsRepository implements SettingsRepository {
               .firstOrNull ??
           NavigationBarMode.automatic,
       showFeaturedNavigation: boolean('showFeaturedNavigation', true),
+      fullTextTooltips: boolean('fullTextTooltips', defaultFullTextTooltips),
       sidebarCollapsed: boolean('sidebarCollapsed', false),
       predictiveBackEnabled: boolean('predictiveBackEnabled', true),
       responsiveLayout: _responsiveLayout(decoded['responsiveLayout']),
@@ -129,6 +157,10 @@ class SqliteSettingsRepository implements SettingsRepository {
               .firstOrNull ??
           DynamicPageTab.dynamic,
       allowConcurrentPlayback: boolean('allowConcurrentPlayback', false),
+      playbackTabLimit: integer(
+        'playbackTabLimit',
+        AppSettings.defaultPlaybackTabLimit,
+      ),
       closeTabOnMiddleClick: boolean('closeTabOnMiddleClick', false),
       closeTabOnRightClick: boolean('closeTabOnRightClick', false),
       closeTabOnDoubleClick: boolean('closeTabOnDoubleClick', false),
@@ -174,7 +206,7 @@ class SqliteSettingsRepository implements SettingsRepository {
           AppOrientationPreference.values
               .where((item) => item.name == decoded['orientation'])
               .firstOrNull ??
-          AppOrientationPreference.automatic,
+          defaultOrientation,
       appIcon:
           AppIconPreference.values
               .where((item) => item.name == decoded['appIcon'])
@@ -194,9 +226,10 @@ class SqliteSettingsRepository implements SettingsRepository {
           _ => 0xffffff,
         },
       ),
-      danmakuFontScale: danmakuFontScale.isFinite
-          ? danmakuFontScale
-          : defaultDanmakuFontScale,
+      danmakuFontScale: danmakuFontScale ?? defaultDanmakuFontScale,
+      androidDanmakuDefaults: danmakuFontScale == null
+          ? androidDanmakuDefaults
+          : null,
       autoPlay: boolean('autoPlay', true),
       featuredAutoPlay: boolean('featuredAutoPlay', true),
       backgroundPlayback: boolean('backgroundPlayback', true),
@@ -279,6 +312,11 @@ class SqliteSettingsRepository implements SettingsRepository {
               .where((item) => item.name == decoded['videoDecoding'])
               .firstOrNull ??
           VideoDecodingPreference.automatic,
+      windowsHdrSwitch:
+          WindowsHdrSwitch.values
+              .where((item) => item.name == decoded['windowsHdrSwitch'])
+              .firstOrNull ??
+          WindowsHdrSwitch.off,
       // Unknown or retired backends fall back without resetting the snapshot.
       playbackBackend:
           PlaybackBackendPreference.values
@@ -410,6 +448,7 @@ class SqliteSettingsRepository implements SettingsRepository {
         'recommendations': value.recommendations.toJson(),
         'navigationBarMode': value.navigationBarMode.name,
         'showFeaturedNavigation': value.showFeaturedNavigation,
+        'fullTextTooltips': value.fullTextTooltips,
         'sidebarStyle': value.sidebarStyle.name,
         'sidebarCollapsed': value.sidebarCollapsed,
         'responsiveLayout': {
@@ -440,11 +479,15 @@ class SqliteSettingsRepository implements SettingsRepository {
         'playerFullscreenGesture': value.playerFullscreenGesture,
         'playerShrinkVideo': value.playerShrinkVideo,
         'navigationMode': value.navigationMode.name,
+        'androidInterfaceMode': value.androidInterfaceMode.name,
+        'tvResourceMode': value.tvResourceMode.name,
+        'tvSafeInsetPercent': value.tvSafeInsetPercent,
         'predictiveBackEnabled': value.predictiveBackEnabled,
         'closeTabOnMiddleClick': value.closeTabOnMiddleClick,
         'closeTabOnRightClick': value.closeTabOnRightClick,
         'closeTabOnDoubleClick': value.closeTabOnDoubleClick,
         'allowConcurrentPlayback': value.allowConcurrentPlayback,
+        'playbackTabLimit': value.playbackTabLimit,
         'cacheImages': value.cacheImages,
         'recordSearchHistory': value.recordSearchHistory,
         'checkPrereleaseUpdates': value.checkPrereleaseUpdates,
@@ -466,7 +509,8 @@ class SqliteSettingsRepository implements SettingsRepository {
         'danmakuSendColor': value.danmakuSendStyle.color,
         'danmakuSendColorful': value.danmakuSendStyle.colorful,
         'danmakuShowVip': value.danmakuShowVip,
-        'danmakuFontScale': value.danmakuFontScale,
+        if (value.androidDanmakuDefaults == null)
+          'danmakuFontScale': value.danmakuFontScale,
         'autoPlay': value.autoPlay,
         'featuredAutoPlay': value.featuredAutoPlay,
         'backgroundPlayback': value.backgroundPlayback,
@@ -499,6 +543,7 @@ class SqliteSettingsRepository implements SettingsRepository {
         'pgcResolverDefaultRegion': value.pgcResolverDefaultRegion,
         'mediaCdn': value.mediaCdn.name,
         'videoDecoding': value.videoDecoding.name,
+        'windowsHdrSwitch': value.windowsHdrSwitch.name,
         'androidAudioDriver': value.androidAudioOutput.driver.name,
         'androidAudioPerformanceMode': value.androidAudioOutput.mode.name,
         'androidVideoOutput': value.androidVideoOutput.name,

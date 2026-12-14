@@ -2,6 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../../support/television_test_host.dart';
+
+import 'package:flutter/services.dart';
+
 import 'package:bilisail/core/platform/external_links.dart';
 import 'package:bilisail/core/storage/app_database.dart';
 import 'package:bilisail/domain/app_failure.dart';
@@ -113,6 +117,32 @@ Widget _app(
 }
 
 void main() {
+  testWidgets(
+    'TV long release notes scroll from the remote without opening a link',
+    (tester) async {
+      final repo = _UpdateRepository()
+        ..release = _release('0.2.0', notes: '更新说明\n\n' * 80);
+      final opened = <Uri>[];
+      await tester.pumpWidget(
+        withTelevisionScope(_app(repo, _CheckStore(), opened), enabled: true),
+      );
+      await tester.pumpAndSettle();
+      final url = find.text(repo.release!.url.toString());
+      final scroll = Scrollable.of(tester.element(url)).position;
+      expect(scroll.pixels, 0);
+      await pressRemote(tester, LogicalKeyboardKey.arrowLeft);
+      await pressRemote(tester, LogicalKeyboardKey.arrowLeft);
+      await pressRemote(tester);
+      expect(scroll.pixels, greaterThan(0));
+      await pressRemote(tester, LogicalKeyboardKey.arrowLeft);
+      await pressRemote(tester);
+      expect(scroll.pixels, 0);
+      await remoteBack(tester);
+      expect(opened, isEmpty);
+      expect(find.byType(AlertDialog), findsNothing);
+    },
+  );
+
   for (final failSave in [false, true]) {
     testWidgets(
       'prerelease switch controls the next check and rolls back failed saves: $failSave',
@@ -1015,7 +1045,8 @@ ${'long-code-line-' * 20}
       expect(find.text('https://github.com/ZakiuC/BiliSail'), findsOneWidget);
       expect(find.textContaining('Huawei'), findsNothing);
       expect(find.textContaining('阿里巴巴'), findsNothing);
-      await tester.tap(find.text('GitHub'));
+      expect(opened, isEmpty);
+      await tester.tap(find.text('在 GitHub 上点亮 Star'));
       await tester.pumpAndSettle();
       expect(opened, [AppUpdateLinks.repository]);
       await tester.tap(find.text('检查更新'));
@@ -1040,6 +1071,31 @@ ${'long-code-line-' * 20}
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets('Star link keeps the project address visible on launch failure', (
+    tester,
+  ) async {
+    final opened = <Uri>[];
+    await tester.pumpWidget(
+      _app(
+        _UpdateRepository(),
+        _CheckStore()..day = '2026-10-06',
+        opened,
+        openSucceeds: false,
+        brightness: Brightness.dark,
+        home: const Scaffold(
+          body: SettingsScreen(category: SettingsCategory.about),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final star = find.text('在 GitHub 上点亮 Star');
+    await tester.ensureVisible(star);
+    await tester.tap(star);
+    await tester.pumpAndSettle();
+    expect(opened, [AppUpdateLinks.repository]);
+    expect(find.text('无法打开浏览器，请复制 GitHub 地址访问'), findsOneWidget);
+    expect(find.text(AppUpdateLinks.repository.toString()), findsOneWidget);
+  });
   testWidgets(
     'automatic failure is quiet and browser failure shows useful notice',
     (tester) async {

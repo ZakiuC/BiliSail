@@ -11,6 +11,7 @@ import 'package:go_router/go_router.dart';
 
 import '../shared/ui/app_dialog.dart';
 import '../shared/ui/app_notice.dart';
+import '../shared/ui/page_toolbar.dart';
 import '../domain/article_address.dart';
 import '../domain/video.dart';
 import '../features/downloads/domain/download_models.dart';
@@ -127,9 +128,7 @@ GoRouter createBiliRouter({
         builder: (context, ref, _) {
           final settings =
               ref.watch(settingsControllerProvider).value ??
-              AppSettings.defaults(
-                navigationMode: defaultWorkspaceNavigationMode,
-              );
+              const AppSettings.defaults();
           return BiliAppShell(
             playbackManager: ref.watch(playbackManagerProvider),
             accountIdentity: accountBuilder == null
@@ -144,6 +143,7 @@ GoRouter createBiliRouter({
                     ),
                   ),
             navigationMode: settings.navigationMode,
+            playbackTabLimit: settings.playbackTabLimit,
             closeTabOnMiddleClick: settings.closeTabOnMiddleClick,
             closeTabOnRightClick: settings.closeTabOnRightClick,
             closeTabOnDoubleClick: settings.closeTabOnDoubleClick,
@@ -553,7 +553,15 @@ final class _WorkspacePage extends ConsumerWidget {
 
       RecommendationPlaybackContext? recommendation;
       FeaturedSeed? seed;
-      if (location.pathSegments.first == 'story') {
+      final origin = Uri.tryParse(query['returnTo'] ?? '');
+      final isStory = location.pathSegments.first == 'story';
+      final returnsToVideo =
+          isStory &&
+          origin != null &&
+          !origin.hasScheme &&
+          !origin.hasAuthority &&
+          origin.path == '/video/${location.pathSegments.last}';
+      if (isStory) {
         final id = VideoId(location.pathSegments.last);
         if (!id.isValid) return const StateView.empty(message: '视频地址无效');
         recommendation = ref
@@ -568,15 +576,9 @@ final class _WorkspacePage extends ConsumerWidget {
           cid: numeric('cid'),
           aid: numeric('aid'),
           trackId: recommendation?.trackId,
+          storyCard: returnsToVideo ? null : recommendation?.storyCard,
         );
       }
-      final origin = Uri.tryParse(query['returnTo'] ?? '');
-      final returnsToVideo =
-          seed != null &&
-          origin != null &&
-          !origin.hasScheme &&
-          !origin.hasAuthority &&
-          origin.path == '/video/${seed.video.value}';
       void restoreVideo() {
         if (!returnsToVideo) return;
         final page = WorkspacePageNavigation.maybeOf(context);
@@ -676,7 +678,8 @@ final class _WorkspacePage extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (canReturn) BackButton(onPressed: back),
+          if (canReturn && !PageToolbarLeading.integratedOf(context))
+            BackButton(onPressed: back),
           Expanded(
             child: SettingsScreen(
               key: PageStorageKey('settings-${tab.id}'),
@@ -1071,6 +1074,10 @@ final class _WorkspacePage extends ConsumerWidget {
                 if (tab.isLive) {
                   return LiveScreen(
                     key: PageStorageKey(('live', tab.id, account)),
+                    onLogin: () => showAppDialog<void>(
+                      context: context,
+                      builder: (_) => const AccountDialog(),
+                    ),
                     roomId: uri.pathSegments.last,
                     onTitleAvailable: WorkspacePageNavigation.maybeOf(context)
                         ?.updateTitle,

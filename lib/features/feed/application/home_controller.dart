@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../domain/app_failure.dart';
@@ -9,6 +10,7 @@ import '../domain/dynamic_author.dart';
 import '../../../core/network/api_requests.dart';
 import '../domain/home_channel.dart';
 import '../domain/home_repository.dart';
+import '../domain/pgc_filter.dart';
 import 'watch_later_removal_controller.dart';
 import 'home_repository_provider.dart';
 export 'home_repository_provider.dart';
@@ -28,44 +30,162 @@ final dynamicAuthorFeedProvider = NotifierProvider.autoDispose
       dependencies: [homeControllerProvider],
     );
 
+// A status selection must not replace the unfiltered recent follows shown
+// above recommendations. Only the selected status needs a separate feed.
+final pgcFollowStatusProvider = NotifierProvider.autoDispose
+    .family<PgcFollowSelection, PgcFollowStatus, HomeQuery>(
+      (_) => PgcFollowSelection(),
+      dependencies: [homeControllerProvider],
+    );
+
+final class PgcFollowSelection extends Notifier<PgcFollowStatus> {
+  @override
+  PgcFollowStatus build() => PgcFollowStatus.all;
+
+  void select(PgcFollowStatus status) => state = status;
+}
+
+final filteredFollowsProvider = NotifierProvider.autoDispose
+    .family<
+      HomeController,
+      HomeState,
+      ({HomeQuery query, PgcFollowStatus status})
+    >(
+      (request) => HomeController(request.query, followStatus: request.status),
+      dependencies: [homeControllerProvider],
+    );
+
+final pgcFiltersProvider = FutureProvider.autoDispose
+    .family<List<PgcFilterGroup>, HomeQuery>(
+      (ref, query) {
+        final repository = ref.watch(homeRepositoryProvider);
+        if (repository is! HomePgcRepository) return const [];
+        final cancellation = RequestCancellation();
+        ref.onDispose(cancellation.cancel);
+        return (repository as HomePgcRepository).loadPgcFilters(
+          query,
+          cancellation: cancellation,
+        );
+      },
+      retry: (_, _) => null,
+      dependencies: [homeControllerProvider],
+    );
+
+extension PgcHomeQuery on HomeQuery {
+  bool get isPgcIndex =>
+      channel.isPgc &&
+      section != '时间表' &&
+      section != '我的追番' &&
+      section != '我的追剧';
+
+  List<HomeQuery> pgcShelves({required bool signedIn}) {
+    if (!channel.isPgc || section != '推荐') return const [];
+    HomeQuery shelf(String name) =>
+        (channel: channel, section: name, scope: scope, folderId: null);
+    return [
+      if (signedIn) shelf(channel == HomeChannel.cinema ? '我的追剧' : '我的追番'),
+      if (channel != HomeChannel.cinema) shelf('时间表'),
+    ];
+  }
+}
+
 final class HomeState {
   const HomeState({
     this.items = const AsyncLoading(),
     this.hasMore = false,
     this.loadingMore = false,
+    this.refreshing = false,
     this.limitReached = false,
     this.pageError,
+    this.timelineDays = const [],
+    this.timelineDay = '',
     this.unsubscribing = const {},
   });
   final AsyncValue<List<HomeEntry>> items;
   final bool hasMore;
   final bool loadingMore;
+  final bool refreshing;
   final bool limitReached;
   final Object? pageError;
+  final List<PgcTimelineDay> timelineDays;
+  final String timelineDay;
   // Pending subscription, video and folder removals share the same card state.
   final Set<(HomeEntryKind, String)> unsubscribing;
 
-  HomeState withUnsubscribing(Set<(HomeEntryKind, String)> pending) =>
-      HomeState(
-        items: items,
-        hasMore: hasMore,
-        loadingMore: loadingMore,
-        limitReached: limitReached,
-        pageError: pageError,
-        unsubscribing: pending,
-      );
+  HomeState withActivity({
+    Set<(HomeEntryKind, String)>? unsubscribing,
+    bool? refreshing,
+  }) => HomeState(
+    items: items,
+    hasMore: hasMore,
+    loadingMore: refreshing == true ? false : loadingMore,
+    refreshing: refreshing ?? this.refreshing,
+    limitReached: limitReached,
+    pageError: pageError,
+    timelineDays: timelineDays,
+    timelineDay: timelineDay,
+    unsubscribing: unsubscribing ?? this.unsubscribing,
+  );
 }
 
 final class HomeController extends Notifier<HomeState> {
-  HomeController(this.query, {this.authorId});
+  HomeController(this.query, {this.authorId, this.followStatus});
   static const maxFavoriteEntries = 500;
   // The image/text tab filters an all-types feed. Advancing empty pages are
   // valid, but a bounded scan avoids an endless layout-driven request loop.
   static const _maxPagesWithoutNewItems = 3;
   final HomeQuery query;
   final UserId? authorId;
+  final PgcFollowStatus? followStatus;
   FavoriteContentFilter _favoriteFilter = defaultFavoriteContentFilter;
   FavoriteContentFilter get favoriteFilter => _favoriteFilter;
+  Map<String, String> _pgcFilters = const {};
+  Map<String, String> get pgcFilters => _pgcFilters;
+  String? _selectedDay;
+
+  Future<void> filterPgc(Map<String, String> filters) async {
+    if (!query.isPgcIndex ||
+        mapEquals(_pgcFilters, filters) ||
+        ref.read(homeRepositoryProvider) is! HomePgcRepository) {
+      return;
+    }
+    _pgcFilters = Map.unmodifiable(filters);
+    await refresh();
+  }
+
+  void selectTimelineDay(String day) {
+    if (query.section != '时间表' ||
+        state.timelineDay == day ||
+        day.isNotEmpty && !state.timelineDays.any((item) => item.date == day)) {
+      return;
+    }
+    _selectedDay = day;
+    state = HomeState(
+      items: state.items,
+      timelineDays: state.timelineDays,
+      timelineDay: day,
+    );
+  }
+
+  HomeState _timeline(HomePage page, List<HomeEntry> items) {
+    final days = page.timelineDays.isNotEmpty
+        ? page.timelineDays
+        : List<PgcTimelineDay>.unmodifiable([
+            for (final date in {for (final item in items) ?item.timelineDay})
+              (date: date, isToday: false, dayOfWeek: null),
+          ]);
+    if (_selectedDay != '' && !days.any((day) => day.date == _selectedDay)) {
+      _selectedDay = null;
+    }
+    return HomeState(
+      items: AsyncData(items),
+      timelineDays: days,
+      timelineDay:
+          _selectedDay ??
+          days.where((day) => day.isToday).firstOrNull?.date ??
+          '',
+    );
+  }
 
   Future<void> filterFavorites(FavoriteContentFilter filter) async {
     if (filter == _favoriteFilter ||
@@ -86,6 +206,25 @@ final class HomeController extends Notifier<HomeState> {
     required RequestCancellation cancellation,
   }) {
     final author = authorId;
+    if (followStatus case final status?) {
+      if (repository is! HomePgcRepository) {
+        throw const AppFailure(AppFailureKind.protocol, '当前无法筛选追看状态');
+      }
+      return (repository as HomePgcRepository).loadPgcFollows(
+        query,
+        status,
+        page: page,
+        cancellation: cancellation,
+      );
+    }
+    if (query.isPgcIndex && repository is HomePgcRepository) {
+      return (repository as HomePgcRepository).loadPgcIndex(
+        query,
+        _pgcFilters,
+        page: page,
+        cancellation: cancellation,
+      );
+    }
     if (author != null) {
       if (repository is! HomeDynamicRepository) {
         throw const AppFailure(AppFailureKind.protocol, '当前无法按 UP 主筛选动态');
@@ -134,6 +273,7 @@ final class HomeController extends Notifier<HomeState> {
 
   RequestCancellation? _cancellation;
   int _generation = 0;
+  int _epoch = 0;
   int _page = 0;
   String? _cursor;
   String? _defaultFolderId;
@@ -146,7 +286,14 @@ final class HomeController extends Notifier<HomeState> {
   @override
   HomeState build() {
     if (query.channel == HomeChannel.watchLater) {
-      ref.listen(watchLaterRemovalProvider(query.scope), (_, next) {
+      ref.listen(watchLaterRemovalProvider(query.scope), (previous, next) {
+        if (previous != null && next.clearRevision > previous.clearRevision) {
+          // The server decides which entries have been watched. Supersede any
+          // pre-cleanup read in each retained tab, including other workspaces.
+          ref.invalidateSelf();
+          return;
+        }
+        if (previous?.removed.length == next.removed.length) return;
         final items = state.items.asData?.value;
         state = HomeState(
           items: items == null
@@ -158,6 +305,7 @@ final class HomeController extends Notifier<HomeState> {
                 ),
           hasMore: state.hasMore,
           loadingMore: state.loadingMore,
+          refreshing: state.refreshing,
           limitReached: state.limitReached,
           pageError: state.pageError,
           unsubscribing: state.unsubscribing,
@@ -175,12 +323,7 @@ final class HomeController extends Notifier<HomeState> {
     return const HomeState();
   }
 
-  Future<void> refresh() async {
-    if (!ref.mounted) return;
-    final generation = ++_generation;
-    _cancellation?.cancel();
-    final cancellation = RequestCancellation();
-    _cancellation = cancellation;
+  void _resetPaging() {
     _page = 0;
     _queuePages.clear();
     _cursor = null;
@@ -189,7 +332,37 @@ final class HomeController extends Notifier<HomeState> {
     _pagesWithoutNewItems = 0;
     _reconcileUntilPage = 0;
     _removedEntries.clear();
-    state = HomeState(unsubscribing: _pending);
+  }
+
+  Future<void> refresh() => _reload();
+
+  Future<void> refreshOnReturn() async {
+    if (!ref.mounted ||
+        state.items.isLoading ||
+        state.refreshing ||
+        _removals.isNotEmpty ||
+        query.channel == HomeChannel.watchLater &&
+            ref.read(watchLaterRemovalProvider(query.scope)).busy) {
+      return;
+    }
+    await _reload(retainItems: state.items.hasValue);
+  }
+
+  Future<void> _reload({bool retainItems = false}) async {
+    if (!ref.mounted) return;
+    final generation = ++_generation;
+    _cancellation?.cancel();
+    final cancellation = RequestCancellation();
+    _cancellation = cancellation;
+    final epoch = ref.read(sessionEpochProvider)();
+    final retain = retainItems && _epoch == epoch;
+    _epoch = epoch;
+    if (retain) {
+      state = state.withActivity(refreshing: true);
+    } else {
+      _resetPaging();
+      state = HomeState(unsubscribing: _pending);
+    }
     final repository = ref.read(homeRepositoryProvider);
     try {
       if (!_isCurrent(generation, cancellation, repository)) return;
@@ -199,7 +372,13 @@ final class HomeController extends Notifier<HomeState> {
         cancellation: cancellation,
       );
       if (!_isCurrent(generation, cancellation, repository)) return;
+      // Keep the old list, playback origins and cursor together until success.
+      if (retain) _resetPaging();
       final items = _mergeItems(const [], result.items);
+      if (query.section == '时间表' && !result.hasMore) {
+        state = _timeline(result, items);
+        return;
+      }
       _trackQueuePage(result.items, 1, result.nextCursor);
       final limitReached = _reachedFavoriteLimit(items.length);
       if (_isDynamic && result.hasMore && !_cursorAdvances(result.nextCursor)) {
@@ -219,10 +398,12 @@ final class HomeController extends Notifier<HomeState> {
         unsubscribing: _pending,
       );
     } catch (error, stack) {
-      if (!_isCurrent(generation, cancellation, repository) ||
-          error is AppFailure && error.kind == AppFailureKind.cancelled) {
+      if (!_isCurrent(generation, cancellation, repository)) return;
+      if (retain) {
+        state = state.withActivity(refreshing: false);
         return;
       }
+      if (error is AppFailure && error.kind == AppFailureKind.cancelled) return;
       state = HomeState(
         items: AsyncError(error, stack),
         unsubscribing: _pending,
@@ -237,6 +418,7 @@ final class HomeController extends Notifier<HomeState> {
         cancellation == null ||
         cancellation.isCancelled ||
         !state.hasMore ||
+        state.refreshing ||
         state.loadingMore) {
       return;
     }
@@ -384,7 +566,7 @@ final class HomeController extends Notifier<HomeState> {
     final filter = _favoriteFilter;
     final cancellation = RequestCancellation();
     _removals[key] = cancellation;
-    state = state.withUnsubscribing(_pending);
+    state = state.withActivity(unsubscribing: _pending);
     bool current() =>
         ref.mounted &&
         !cancellation.isCancelled &&
@@ -441,7 +623,7 @@ final class HomeController extends Notifier<HomeState> {
       rethrow;
     } finally {
       _removals.remove(key);
-      if (ref.mounted) state = state.withUnsubscribing(_pending);
+      if (ref.mounted) state = state.withActivity(unsubscribing: _pending);
     }
   }
 
@@ -453,7 +635,8 @@ final class HomeController extends Notifier<HomeState> {
     if (!ref.mounted || generation != _generation || cancellation.isCancelled) {
       return false;
     }
-    if (query.scope != repository.accountScope) {
+    if (query.scope != repository.accountScope ||
+        _epoch != ref.read(sessionEpochProvider)()) {
       cancellation.cancel();
       return false;
     }
@@ -464,6 +647,10 @@ final class HomeController extends Notifier<HomeState> {
       cursor != null && cursor.isNotEmpty && !_seenCursors.contains(cursor);
 
   (HomeEntryKind, String) _mergeKey(HomeEntry entry) {
+    if (query.section == '时间表') {
+      // Upcoming releases can lack an episode ID and share a season.
+      return (entry.kind, '${entry.id}:${entry.timelineDay}:${entry.subtitle}');
+    }
     final videoOnly =
         query.channel == HomeChannel.videoDynamic ||
         query.channel == HomeChannel.dynamic && query.section == '视频';

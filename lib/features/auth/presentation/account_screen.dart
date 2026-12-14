@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/presentation/television_scope.dart';
 import '../../../core/presentation/workspace_activity.dart';
 import '../../../domain/app_failure.dart';
 import '../../../domain/user.dart';
@@ -33,6 +34,38 @@ typedef AccountContentBuilder = Widget Function(
   AccountContentTab tab,
 );
 
+/// The wide workspace hosts the account tabs above the profile. Its pager
+/// stays in this page and must not share the retained home feed's progress.
+final class AccountHeaderController extends ValueNotifier<AccountContentTab> {
+  AccountHeaderController() : super(AccountContentTab.history);
+
+  final progress = TabPagingProgress(0);
+
+  @override
+  void dispose() {
+    progress.dispose();
+    super.dispose();
+  }
+}
+
+class AccountHeaderScope extends InheritedWidget {
+  const AccountHeaderScope({
+    super.key,
+    required this.controller,
+    required super.child,
+  });
+
+  final AccountHeaderController? controller;
+
+  static AccountHeaderController? maybeOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<AccountHeaderScope>()
+      ?.controller;
+
+  @override
+  bool updateShouldNotify(AccountHeaderScope oldWidget) =>
+      controller != oldWidget.controller;
+}
+
 class AccountScreen extends ConsumerStatefulWidget {
   const AccountScreen({
     super.key,
@@ -59,6 +92,7 @@ class _AccountScreenState extends ConsumerState<AccountScreen> {
   late AccountContentTab _selected =
       widget.initialTab ?? AccountContentTab.history;
   late final _progress = TabPagingProgress(_selected.index.toDouble());
+  AccountHeaderController? _header;
   (AuthState, AsyncValue<AccountOverview?>, bool)? _profileConfiguration;
   Widget? _profile;
 
@@ -86,16 +120,43 @@ class _AccountScreenState extends ConsumerState<AccountScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final header = AccountHeaderScope.maybeOf(context);
+    if (identical(header, _header)) return;
+    _header?.removeListener(_headerSelected);
+    _header = header;
+    header?.addListener(_headerSelected);
+    _syncHeader();
+  }
+
+  void _headerSelected() {
+    if (_header case final header?) _select(header.value);
+  }
+
+  // Resizing or opening a deep link can change the page during layout.
+  // Publish after the frame without turning that update into a route change.
+  void _syncHeader() {
+    final header = _header;
+    if (header == null || header.value == _selected) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && identical(_header, header)) header.value = _selected;
+    });
+  }
+
+  @override
   void didUpdateWidget(AccountScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.initialTab case final tab? when tab != oldWidget.initialTab) {
       _selected = tab;
+      _syncHeader();
     }
   }
 
   void _select(AccountContentTab tab) {
     if (_selected == tab) return;
     setState(() => _selected = tab);
+    _header?.value = tab;
     widget.onTabChanged?.call(tab);
   }
 
@@ -104,9 +165,11 @@ class _AccountScreenState extends ConsumerState<AccountScreen> {
     final auth = ref.watch(authControllerProvider);
     final overview = ref.watch(accountOverviewProvider);
     final theme = Theme.of(context);
+    final tv = TelevisionScope.active(context);
     return SafeArea(
       child: ScrollHeaderLayout(
-        enabled: ScrollHeaderRegion.isEnabled(context),
+        enabled: !tv && ScrollHeaderRegion.isEnabled(context),
+        remoteTab: tv ? _selected : null,
         header: Material(
           key: const ValueKey('account-collapsing-profile'),
           color: theme.colorScheme.surface,
@@ -126,53 +189,63 @@ class _AccountScreenState extends ConsumerState<AccountScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Material(
-              color: theme.colorScheme.surface,
-              child: ScrollConfiguration(
-                behavior: const SmoothScrollBehavior(
-                  horizontalMouseWheel: true,
-                ),
-                child: SingleChildScrollView(
-                  key: const ValueKey('account-tab-strip'),
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: PagingTabStrip<AccountContentTab>(
-                    tabs: AccountContentTab.values,
-                    value: _selected,
-                    onSelected: _select,
-                    progress: _progress,
-                    itemKey: (tab) => ValueKey('account-tab-${tab.name}'),
-                    labelBuilder: (context, tab) => Text(tab.label),
-                    spacing: 0,
-                    fullWidthIndicator: true,
-                    unselectedColor: theme.colorScheme.onSurfaceVariant,
-                    buttonStyle: TextButton.styleFrom(
-                      minimumSize: const Size(0, 44),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 12,
-                      ),
-                      textStyle: theme.textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w500,
+            if (_header == null) ...[
+              Material(
+                color: theme.colorScheme.surface,
+                child: ScrollConfiguration(
+                  behavior: const SmoothScrollBehavior(
+                    horizontalMouseWheel: true,
+                  ),
+                  child: SingleChildScrollView(
+                    key: const ValueKey('account-tab-strip'),
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: PagingTabStrip<AccountContentTab>(
+                      tabs: AccountContentTab.values,
+                      focusNodeFor: tv ? ScrollHeaderLayout.tabFocus : null,
+                      value: _selected,
+                      onSelected: _select,
+                      progress: _progress,
+                      itemKey: (tab) => ValueKey('account-tab-${tab.name}'),
+                      labelBuilder: (context, tab) => Text(tab.label),
+                      spacing: 0,
+                      fullWidthIndicator: true,
+                      unselectedColor: theme.colorScheme.onSurfaceVariant,
+                      buttonStyle: TextButton.styleFrom(
+                        minimumSize: Size(0, tv ? 48 : 44),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 12,
+                        ),
+                        textStyle: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
-            const Divider(),
+              const Divider(),
+            ],
             Expanded(
               child: RetainedTabView<AccountContentTab>(
                 tabs: AccountContentTab.values,
                 value: _selected,
                 onChanged: _select,
-                progress: _progress,
+                progress: _header?.progress ?? _progress,
                 viewKey: const ValueKey('account-content-pages'),
-                pageBuilder: (context, tab, active) => _AccountTabContent(
-                  key: ValueKey('account-content-${tab.name}'),
-                  tab: tab,
-                  active: active,
-                  builder: widget.contentBuilder,
+                // Reset private list state and focus together, while keeping
+                // the local download view across login and logout.
+                pageBuilder: (context, tab, active) => KeyedSubtree(
+                  key: tab == AccountContentTab.downloads
+                      ? null
+                      : ValueKey((auth.isSignedIn, auth.mid)),
+                  child: _AccountTabContent(
+                    key: ValueKey('account-content-${tab.name}'),
+                    tab: tab,
+                    active: active,
+                    builder: widget.contentBuilder,
+                  ),
                 ),
               ),
             ),
@@ -184,6 +257,7 @@ class _AccountScreenState extends ConsumerState<AccountScreen> {
 
   @override
   void dispose() {
+    _header?.removeListener(_headerSelected);
     _progress.dispose();
     super.dispose();
   }
@@ -345,6 +419,8 @@ class _AccountProfileBar extends StatelessWidget {
                   ],
                 ],
               ),
+              if (auth.message case final message? when signedIn)
+                Text(message, style: theme.textTheme.bodySmall),
               if (signedIn && !wide) ...[
                 const SizedBox(height: 4),
                 Wrap(

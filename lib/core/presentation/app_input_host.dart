@@ -7,7 +7,9 @@ import 'package:flutter/services.dart';
 
 import '../input/input_stroke.dart';
 import '../input/shortcut_dispatcher.dart';
+import '../logging/core_diagnostic_log.dart';
 import 'input_scope.dart';
+import 'television_scope.dart';
 import 'window_input_focus.dart';
 
 final class InputNormalizer {
@@ -268,6 +270,8 @@ class AppInputHost<C> extends StatefulWidget {
 class _AppInputHostState<C> extends State<AppInputHost<C>>
     with WidgetsBindingObserver {
   final _normalizer = InputNormalizer();
+  TelevisionScope? _television;
+  bool _movementPending = false;
   final _mousePointers = <int, int>{};
   final _nativeMousePointers = <int>{};
   bool _lifecycleActive = true;
@@ -293,7 +297,10 @@ class _AppInputHostState<C> extends State<AppInputHost<C>>
   }
 
   void _focusChanged() {
-    _cancel();
+    // Traversal moves the primary focus on every step. A held direction
+    // continues in this layer, while activation stays with the original item.
+    widget.dispatcher.cancel(keepWorkspace: true, keepDirections: true);
+    if (_television?.enabled == true) _traceFocusDecision('tv-cancel-focus');
     _scheduleEditingSync();
   }
 
@@ -346,10 +353,13 @@ class _AppInputHostState<C> extends State<AppInputHost<C>>
   }
 
   void _cancel() => widget.dispatcher.cancel(keepWorkspace: true);
-  void _routesChanged() =>
-      widget.dispatcher.cancel(keepWorkspace: !widget.routes.modal);
+  void _routesChanged() {
+    widget.dispatcher.cancel(keepWorkspace: !widget.routes.modal);
+    if (_television?.enabled == true) _traceFocusDecision('tv-cancel-route');
+  }
 
   void _resetInput({bool preserveNativePointers = false}) {
+    _movementPending = false;
     _cancelMouseGestures(preserveNativePointers: preserveNativePointers);
     widget.dispatcher.cancel();
     _normalizer.resetKeyboard();
@@ -398,6 +408,12 @@ class _AppInputHostState<C> extends State<AppInputHost<C>>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final previous = _television;
+    _television = TelevisionScope.maybeOf(context);
+    if (previous != null && previous.enabled != _television?.enabled) {
+      _traceFocusDecision('tv-cancel-layout');
+      _resetInput();
+    }
     final viewId = View.maybeOf(context)?.viewId;
     if (_viewId == viewId) return;
     _viewId = viewId;
@@ -448,6 +464,7 @@ class _AppInputHostState<C> extends State<AppInputHost<C>>
 
   void _windowActivityChanged() {
     if (!_active) {
+      if (_television?.enabled == true) _traceFocusDecision('tv-cancel-window');
       // A native editor can take focus from its Flutter view during Down.
       // That also makes the Flutter lifecycle inactive. Let the native control
       // handle focus loss; hiding the app still cancels all retained pointers.
@@ -459,15 +476,46 @@ class _AppInputHostState<C> extends State<AppInputHost<C>>
     _scheduleEditingSync();
   }
 
-  ShortcutContext _context() {
+  bool _reserveMovement() {
+    if (_movementPending) return false;
+    _movementPending = true;
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _movementPending = false,
+    );
+    WidgetsBinding.instance.ensureVisualUpdate();
+    return true;
+  }
+
+  ShortcutContext _context({TelevisionKey? remote, bool moving = false}) {
     final focus = FocusManager.instance.primaryFocus?.context;
     final editor = focus?.widget is EditableText
         ? focus?.widget as EditableText
         : focus?.findAncestorWidgetOfExactType<EditableText>();
     final scope = focus == null ? null : InputProtection.maybeOf(focus);
+    final television = _television?.enabled == true;
+    final editing =
+        scope?.editing == true ||
+        (editor != null && !editor.readOnly) ||
+        (television &&
+            focus?.findAncestorWidgetOfExactType<NativeInputRegion>() != null);
+    final blocked =
+        television &&
+        (((widget.routes.modal || widget.routes.presenting) &&
+                (focus == null ||
+                    !identical(ModalRoute.of(focus), widget.routes.top))) ||
+            (widget.dispatcher.barriers != 0 &&
+                focus?.findAncestorWidgetOfExactType<InputBarrier<C>>() ==
+                    null));
     return ShortcutContext(
       activeWindow: _active,
-      editing: scope?.editing == true || (editor != null && !editor.readOnly),
+      editing: editing,
+      televisionKey: remote,
+      layerHasFocus: !blocked,
+      movementAvailable:
+          !moving ||
+          editing ||
+          widget.dispatcher.recording != null ||
+          _reserveMovement(),
       reserveActivation:
           scope?.reserveActivation == true ||
           (focus != null &&
@@ -500,23 +548,98 @@ class _AppInputHostState<C> extends State<AppInputHost<C>>
     debugPrint('BILISAIL_FOCUS_INPUT $trace');
   }
 
+  static TelevisionKey? _remoteKey(LogicalKeyboardKey key) => switch (key) {
+    LogicalKeyboardKey.arrowLeft ||
+    LogicalKeyboardKey.arrowRight ||
+    LogicalKeyboardKey.arrowUp ||
+    LogicalKeyboardKey.arrowDown => TelevisionKey.direction,
+    LogicalKeyboardKey.enter ||
+    LogicalKeyboardKey.numpadEnter ||
+    LogicalKeyboardKey.select ||
+    LogicalKeyboardKey.gameButtonA => TelevisionKey.activation,
+    _ => null,
+  };
+
   KeyEventResult _key(KeyEvent event) {
-    if (!_active) {
-      _traceFocusDecision('inactive');
-      return KeyEventResult.ignored;
-    }
     final focusedContext = FocusManager.instance.primaryFocus?.context;
     if (focusedContext != null &&
         View.maybeOf(focusedContext)?.viewId != View.maybeOf(context)?.viewId) {
       _traceFocusDecision('primary-view');
       return KeyEventResult.ignored;
     }
+    final television = _television?.enabled == true;
+    final key = _remoteKey(event.logicalKey);
+    if (!_active) {
+      _traceFocusDecision('inactive');
+      return television && key != null && focusedContext != null
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
+    }
+    if (television &&
+        const [
+          LogicalKeyboardKey.home,
+          LogicalKeyboardKey.goBack,
+          LogicalKeyboardKey.browserBack,
+          LogicalKeyboardKey.audioVolumeUp,
+          LogicalKeyboardKey.audioVolumeDown,
+          LogicalKeyboardKey.audioVolumeMute,
+          LogicalKeyboardKey.mediaPlayPause,
+          LogicalKeyboardKey.mediaPlay,
+          LogicalKeyboardKey.mediaPause,
+          LogicalKeyboardKey.mediaStop,
+          LogicalKeyboardKey.mediaTrackNext,
+          LogicalKeyboardKey.mediaTrackPrevious,
+          LogicalKeyboardKey.mediaFastForward,
+          LogicalKeyboardKey.mediaRewind,
+        ].contains(event.logicalKey)) {
+      return KeyEventResult.ignored;
+    }
+    final plain = _normalizer.modifiers == 0;
+    if (event is KeyDownEvent &&
+        !event.synthesized &&
+        plain &&
+        widget.dispatcher.recording == null &&
+        widget.dispatcher.barriers == 0 &&
+        !widget.routes.modal &&
+        !widget.routes.presenting &&
+        (focusedContext == null ||
+            FocusManager.instance.primaryFocus is FocusScopeNode) &&
+        key == TelevisionKey.direction &&
+        _television?.offerMode?.call() == true) {
+      return KeyEventResult.handled;
+    }
+    final remote = television && plain ? key : null;
+    final input = _context(
+      remote: remote,
+      moving:
+          remote == TelevisionKey.direction &&
+          !event.synthesized &&
+          event is! KeyUpEvent,
+    );
     final result = widget.dispatcher.dispatch(
       _normalizer.key(event, viewId: View.maybeOf(context)?.viewId),
-      _context(),
+      input,
     );
     _traceFocusDecision('dispatch-${result.reason.name}');
-    return result.claimed ? KeyEventResult.handled : KeyEventResult.ignored;
+    if (remote != null && event is KeyDownEvent && !event.synthesized) {
+      final region = input.editing
+          ? InputRegion.editor
+          : input.modal
+          ? InputRegion.modal
+          : input.presentation || result.scope == CommandScope.playback
+          ? InputRegion.playback
+          : input.reserveActivation
+          ? InputRegion.control
+          : InputRegion.workspace;
+      _television?.diagnostics?.televisionInput(
+        region,
+        result.reason,
+        result.claimed || !input.layerHasFocus,
+      );
+    }
+    return result.claimed || !input.layerHasFocus
+        ? KeyEventResult.handled
+        : KeyEventResult.ignored;
   }
 
   void _pointer(PointerEvent event) {

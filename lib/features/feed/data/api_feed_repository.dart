@@ -214,6 +214,7 @@ class ApiFeedRepository
       throw const ApiFailure(ApiFailureCategory.unavailable, 'story_featured');
     }
     final identity = await store.requestIdentity();
+    final card = seed?.storyCard;
     try {
       final page = await api.getStoryFeatured(
         batch: batch,
@@ -225,6 +226,16 @@ class ApiFeedRepository
         aid: seed?.aid,
         cid: seed?.cid,
         trackId: seed?.trackId,
+        from: card?.from ?? 6,
+        fromSpmid:
+            card?.fromSpmid ??
+            (seed == null ? '' : 'main.ugc-video-detail.0.0'),
+        spmid: seed == null
+            ? 'main.switch-mode.story.0'
+            : 'main.ugc-video-detail-vertical.0.0',
+        requestFrom: card?.requestFrom ?? 0,
+        goto: card?.goto ?? '',
+        storyParam: card?.storyParam ?? '',
       );
       if (identity.revision != store.revision) {
         throw const ApiFailure(ApiFailureCategory.cancelled, 'story_featured');
@@ -234,7 +245,9 @@ class ApiFeedRepository
       if (failure.category == ApiFailureCategory.authentication &&
           identity.accessToken != null &&
           identity.revision == store.revision) {
-        await store.invalidateAuthorization();
+        await store.invalidateAuthorization(
+          rejectedToken: identity.accessToken,
+        );
       }
       rethrow;
     }
@@ -279,7 +292,9 @@ class ApiFeedRepository
       if (failure.category == ApiFailureCategory.authentication &&
           identity.accessToken != null &&
           identity.revision == store.revision) {
-        await store.invalidateAuthorization();
+        await store.invalidateAuthorization(
+          rejectedToken: identity.accessToken,
+        );
       }
       rethrow;
     }
@@ -295,19 +310,21 @@ class ApiFeedRepository
           final trackId = item.trackId;
           final isVideo = video.bvid.isNotEmpty;
           final uri = item.navigationUri;
-          final storyId =
-              uri?.scheme == 'bilibili' &&
-                  uri?.host == 'story' &&
-                  uri!.userInfo.isEmpty &&
-                  uri.pathSegments.length == 1
-              ? uri.pathSegments.single
-              : null;
           final id = isVideo
               ? video.bvid
               : VideoIdentifiers.bvidFromAid(item.param);
+          final matchesVideo =
+              uri != null &&
+              uri.scheme == 'bilibili' &&
+              uri.userInfo.isEmpty &&
+              !uri.hasPort &&
+              (uri.host == 'story' || uri.host == 'video') &&
+              uri.pathSegments.length == 1 &&
+              (uri.pathSegments.single == item.aid ||
+                  uri.pathSegments.single == id);
           final story =
               id != null &&
-              ((storyId != null && (storyId == item.aid || storyId == id)) ||
+              ((matchesVideo && uri.host == 'story') ||
                   item.cardGoto == 'vertical_av');
           final target = story
               ? RecommendationTarget(
@@ -349,12 +366,15 @@ class ApiFeedRepository
             ),
             recommendationTarget: target,
             recommendationPlayback:
-                (trackId != null || identity.accountMid != null) &&
+                (story || trackId != null || identity.accountMid != null) &&
                     (targetVideo != null || episodeId != null)
                 ? RecommendationPlaybackContext(
                     videoId: targetVideo ?? '',
                     episodeId: episodeId,
                     trackId: trackId,
+                    storyCard: story
+                        ? _storyCardContext(item, matchesVideo ? uri : null)
+                        : null,
                     sessionEpoch: epoch,
                     appIdentityRevision: identity.accountMid == null
                         ? null
@@ -410,6 +430,40 @@ class ApiFeedRepository
         (await api.getVideoDetail(id.value, context: context)).publishedAt,
     cancellation: cancellation,
   );
+
+  static StoryCardContext _storyCardContext(
+    ApiAppRecommendation item,
+    Uri? uri,
+  ) {
+    final query = uri?.queryParametersAll;
+    String? field(String key, {int maxLength = 64}) {
+      final values = query?[key];
+      if (values == null || values.length != 1) return null;
+      final value = values.single;
+      if (value.isEmpty ||
+          value.length > maxLength ||
+          RegExp(r'[\x00-\x1f\x7f]').hasMatch(value)) {
+        return null;
+      }
+      return value;
+    }
+
+    int? code(String key) {
+      final text = field(key, maxLength: 10);
+      if (text == null || !RegExp(r'^\d+$').hasMatch(text)) return null;
+      final value = int.tryParse(text);
+      return value != null && value <= 0x7fffffff ? value : null;
+    }
+
+    // Pegasus fills in missing jumpFrom and from_spmid for home card clicks.
+    return (
+      from: code('jumpFrom') ?? 7,
+      fromSpmid: field('from_spmid') ?? 'tm.recommend.0.0',
+      requestFrom: code('request_from') ?? 0,
+      goto: field('goto') ?? field('card_goto') ?? item.goto ?? item.cardGoto,
+      storyParam: field('story_param', maxLength: 2048) ?? '',
+    );
+  }
 
   static RecommendationTarget _appRecommendationTarget(
     ApiAppRecommendation item,
@@ -503,20 +557,13 @@ class ApiFeedRepository
   @override
   Future<List<VideoCategory>> loadCategories({
     required RequestCancellation cancellation,
-  }) async => const [
-    VideoCategory(id: '1', name: '动画'),
-    VideoCategory(id: '3', name: '音乐'),
-    VideoCategory(id: '4', name: '游戏'),
-    VideoCategory(id: '5', name: '娱乐'),
-    VideoCategory(id: '36', name: '知识'),
-    VideoCategory(id: '188', name: '科技'),
-    VideoCategory(id: '160', name: '生活'),
-    VideoCategory(id: '211', name: '美食'),
-    VideoCategory(id: '217', name: '动物圈'),
-    VideoCategory(id: '119', name: '鬼畜'),
-    VideoCategory(id: '155', name: '时尚'),
-    VideoCategory(id: '181', name: '影视'),
-  ];
+  }) => requests.run((context) async {
+    final regions = await api.getVideoRegions(context: context);
+    return List.unmodifiable([
+      for (final region in regions)
+        VideoCategory(id: region.id, name: region.name),
+    ]);
+  }, cancellation: cancellation);
 
   @override
   Future<List<VideoCategory>> loadRankingCategories({

@@ -16,11 +16,15 @@ void main() {
 
   for (final dark in [false, true]) {
     testWidgets(
-      'main and playback captions match at desktop widths, dark=$dark',
+      'window controls fill the caption while navigation stays centered, dark=$dark',
       (tester) async {
+        var closes = 0;
         tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
           channel,
-          (call) async => false,
+          (call) async {
+            if (call.method == 'close') closes++;
+            return false;
+          },
         );
         addTearDown(
           () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -68,16 +72,31 @@ void main() {
               ),
             );
             await tester.pumpAndSettle();
-            final main = find.byKey(const ValueKey('dual-window-caption'));
+            final main = find.byKey(
+              ValueKey(
+                width >= 600
+                    ? 'workspace-integrated-header'
+                    : 'dual-window-caption',
+              ),
+            );
             final playback = find.byKey(
               const ValueKey('playback-window-caption'),
             );
-            expect(tester.getSize(main).height, 44);
+            expect(tester.getRect(main), Rect.fromLTWH(0, 0, width, 44));
             expect(tester.getSize(main), tester.getSize(playback));
-            expect(
-              tester.widget<Text>(find.text('哔帆')).style,
-              tester.widget<Text>(find.text('哔帆 · 播放')).style,
-            );
+            expect(tester.getSize(playback).height, 44);
+            if (width < 600) {
+              expect(
+                tester.widget<Text>(find.text('哔帆')).style,
+                tester.widget<Text>(find.text('哔帆 · 播放')).style,
+              );
+            } else {
+              expect(find.text('哔帆'), findsNothing);
+              expect(
+                find.byKey(const ValueKey('workspace-search')).hitTestable(),
+                findsOneWidget,
+              );
+            }
             for (final (mainTooltip, playbackTooltip) in [
               ('返回上一页', '返回上一视频'),
               ('最小化', '最小化'),
@@ -93,10 +112,8 @@ void main() {
                 matching: findMaterialTooltip(playbackTooltip),
               );
               expect(tester.getSize(mainButton), const Size(46, 44));
-              expect(
-                tester.getSize(mainButton),
-                tester.getSize(playbackButton),
-              );
+              expect(tester.getTopLeft(mainButton).dy, 0);
+              expect(tester.getSize(playbackButton), const Size(46, 44));
               expect(
                 tester
                     .widget<Icon>(
@@ -109,6 +126,10 @@ void main() {
                 18,
               );
             }
+            final before = closes;
+            await tester.tapAt(Offset(width - 1, 1));
+            await tester.pumpAndSettle();
+            expect(closes, before + 1);
             if (width >= 600) {
               for (final key in [
                 'workspace-sidebar-toggle',
@@ -127,7 +148,10 @@ void main() {
           }
         }
       },
-      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+      variant: TargetPlatformVariant({
+        TargetPlatform.windows,
+        TargetPlatform.linux,
+      }),
     );
   }
 

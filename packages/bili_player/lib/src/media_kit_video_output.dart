@@ -21,11 +21,51 @@ import 'native_player_properties.dart';
 import 'playback_backend.dart';
 import 'video_composition.dart';
 import 'video_decoder_configuration.dart';
+import 'video_output.dart';
+
+/// A supported transfer is a request. Only a verified surface confirms it.
+/// Retry once on the existing display poll, never during repeated startup calls.
+final class HdrDisplaySelection {
+  ({int view, String? transfer})? _requested;
+  bool get initialized => _requested != null;
+  bool _retried = false;
+  bool _reattached = false;
+  int _checks = 0;
+
+  void reattach() => _reattached = true;
+
+  bool shouldSelect({
+    required int view,
+    required String? transfer,
+    required String? activeTransfer,
+    required bool visiblePoll,
+  }) {
+    final display = (view: view, transfer: transfer);
+    if (_requested != display) {
+      _requested = display;
+      _retried = _reattached = false;
+      _checks = 0;
+      return true;
+    }
+    if (!visiblePoll ||
+        _retried ||
+        (transfer != 'pq' && transfer != 'hlg') ||
+        activeTransfer == transfer) {
+      return false;
+    }
+    // Do not tear down a working Apple SDR layer during uninterrupted playback.
+    // A texture fallback gets two stable observations before another VO switch.
+    if (activeTransfer == 'srgb' ? !_reattached : ++_checks < 2) return false;
+    _retried = true;
+    return true;
+  }
+}
 
 /// Owns the current media-kit output without issuing playback commands.
 final class MediaKitVideoOutput
     implements
         FlutterVideoOutput,
+        SystemHdrOutput,
         VideoFrameReadiness,
         NativeVideoFrameCapture {
   MediaKitVideoOutput({bool? limitAndroidOutputToViewport})
@@ -207,7 +247,11 @@ final class MediaKitVideoOutput
   VideoDecodingMode _decoding = VideoDecodingMode.automatic;
   String _hdrProfile = '';
   bool _hdrSource = false;
-  ({int view, String? transfer})? _hdrDisplay;
+  var _hdrDisplay = HdrDisplaySelection();
+  WindowsHdrSession? _windowsHdr;
+  bool _autoSwitchSystemHdr = false;
+  bool _presenting = false;
+  bool _preview = false;
   int? _viewId;
 
   bool get hasNativeSurface => _hdr.value?.verified == true;
@@ -270,7 +314,7 @@ final class MediaKitVideoOutput
       transfer: player.getProperty('video-params/gamma'),
       hdrHint: hinted,
     );
-    _selectingHdr = _hdrSource && _hdrDisplay == null;
+    _selectingHdr = _hdrSource && !_hdrDisplay.initialized;
     _hdrDolby = profile == '5' || profile == '8' || matrix == 'dolbyvision';
     if (Platform.isAndroid &&
         _hdrSource &&
@@ -284,8 +328,16 @@ final class MediaKitVideoOutput
     }
   }
 
-  Future<void> presentHdrIfSupported() async {
+  Future<void> presentHdrIfSupported({bool foreground = false}) async {
     if (!_hdrSource || _hdrRetired) return;
+    // Paused preloads do not request a mode change until presentation.
+    if (foreground) _presenting = true;
+    if (Platform.isWindows &&
+        _autoSwitchSystemHdr &&
+        _presenting &&
+        !_preview) {
+      _windowsHdr ??= WindowsHdrSession();
+    }
     _watchHdrDisplay();
     try {
       await _refreshHdrDisplay();
@@ -301,44 +353,72 @@ final class MediaKitVideoOutput
     // HDR while paused, need not generate a Flutter layout/metrics change.
     _hdrDisplayTimer ??= Timer.periodic(const Duration(seconds: 2), (_) {
       unawaited(
-        _refreshHdrDisplay().catchError((Object e) {
+        _refreshHdrDisplay(poll: true).catchError((Object e) {
           debugPrint('Could not refresh HDR display: ${e.runtimeType}');
         }),
       );
     });
   }
 
-  Future<void> _refreshHdrDisplay() {
+  Future<void> _refreshHdrDisplay({bool poll = false}) {
     final running = _hdrAttempt;
     if (running != null) return running;
-    return _hdrAttempt = _selectHdrDisplay().whenComplete(
-      () => _hdrAttempt = null,
-    );
+    return _hdrAttempt = _selectHdrDisplay(poll: poll)
+        .whenComplete(() => _hdrAttempt = null);
   }
 
-  Future<void> _selectHdrDisplay() async {
+  Future<void> _selectHdrDisplay({required bool poll}) async {
     final player = _player;
+    final owner = _viewportOwner;
+    final generation = _sourceGeneration;
+    final windowsHdr = _windowsHdr;
     final views = WidgetsBinding.instance.platformDispatcher.views;
     final view = _viewId ?? (views.length == 1 ? views.first.viewId : null);
-    if (player == null || view == null || _hdrRetired || _disposed) return;
-    final transfer = await NativeHdrOutput.supportedTransfer(
-      view,
-      sourceTransfer: Platform.isLinux && !_hdrDolby
-          ? player.getProperty('video-params/gamma')
-          : null,
-    );
-    if (_hdrRetired || _disposed || !identical(player, _player)) return;
-    final display = (view: view, transfer: transfer);
+    bool current() =>
+        !_hdrRetired &&
+        !_disposed &&
+        _hdrSource &&
+        _sourceGeneration == generation &&
+        identical(player, _player) &&
+        identical(windowsHdr, _windowsHdr) &&
+        (windowsHdr == null || identical(owner, _viewportOwner)) &&
+        (_viewId == null || _viewId == view) &&
+        (!poll ||
+            (owner != null &&
+                identical(owner, _viewportOwner) &&
+                switch (WidgetsBinding.instance.lifecycleState) {
+                  AppLifecycleState.resumed ||
+                  AppLifecycleState.inactive => true,
+                  _ => false,
+                }));
+    if (player == null || view == null || !current()) return;
+    final transfer = windowsHdr != null
+        ? await windowsHdr.request(view, current)
+        : await NativeHdrOutput.supportedTransfer(
+            view,
+            sourceTransfer: Platform.isLinux && !_hdrDolby
+                ? player.getProperty('video-params/gamma')
+                : null,
+          );
+    if (!current()) return;
     final old = _hdr.value;
-    if (display == _hdrDisplay) {
+    if (!_hdrDisplay.shouldSelect(
+      view: view,
+      transfer: transfer,
+      activeTransfer: old?.transfer,
+      visiblePoll: poll,
+    )) {
       if (!Platform.isLinux || old == null || await old.stillPresented()) {
         return;
       }
-      if (_hdrRetired || _disposed || !identical(player, _player)) return;
+      if (!current()) return;
     }
     final size = nativeVideoSurfaceDimensions(player.getProperty) ?? dimensions;
-    if (size == null || size.width < 2 || size.height < 2) return;
-    _hdrDisplay = display;
+    if (size == null || size.width < 2 || size.height < 2) {
+      _hdrDisplay = HdrDisplaySelection();
+      windowsHdr?.release();
+      return;
+    }
     if (usesPresentationFeedback && (old != null || transfer != null)) {
       _frameReady.value = false;
     }
@@ -349,7 +429,7 @@ final class MediaKitVideoOutput
         _hdr.value = null;
       }
     }
-    if (transfer != null && !_hdrRetired) {
+    if (transfer != null && current()) {
       Future<NativeHdrOutput?> open(String targetTransfer) =>
           NativeHdrOutput.tryOpen(
             player,
@@ -359,6 +439,7 @@ final class MediaKitVideoOutput
             dolby: _hdrDolby,
             decoding: _decoding,
             profile: _hdrProfile,
+            isCurrent: current,
             mountNativeLayer: (target) {
               _appleLayerVisible.value = false;
               _hdr.value = target;
@@ -366,10 +447,13 @@ final class MediaKitVideoOutput
             showNegotiatedLayer: () => _appleLayerVisible.value = true,
           );
       _hdr.value = await open(transfer);
+      if (windowsHdr != null && _hdr.value == null && current()) {
+        windowsHdr.fail();
+      }
       if (usesAppleMetalOutput &&
           transfer == 'pq' &&
           _hdr.value == null &&
-          !_hdrRetired) {
+          current()) {
         _hdr.value = await open('srgb');
       }
     }
@@ -398,6 +482,7 @@ final class MediaKitVideoOutput
 
   Future<void> retireHdr() async {
     _hdrRetired = true;
+    _windowsHdr?.release();
     _hdrDisplayTimer?.cancel();
     try {
       await _hdrAttempt;
@@ -730,12 +815,16 @@ final class MediaKitVideoOutput
     if (usesPresentationFeedback && hasNativeSurface) _refreshReadiness?.call();
   }
 
-  void resetSource() {
+  void resetSource({bool preview = false}) {
+    _windowsHdr?.release();
+    _windowsHdr = null;
+    _presenting = false;
+    _preview = preview;
     _appleTextureMapped = false;
     _hdrDolby = false;
     _hdrSource = false;
     _selectingHdr = false;
-    _hdrDisplay = null;
+    _hdrDisplay = HdrDisplaySelection();
     _sourceFrame = Completer<void>();
     _videoDimensions = null;
     _frameReady.value = false;
@@ -766,6 +855,7 @@ final class MediaKitVideoOutput
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _windowsHdr?.release();
     _hdrDisplayTimer?.cancel();
     cancelPendingViewport();
     clearPlayer();
@@ -860,6 +950,7 @@ final class MediaKitVideoOutput
         _disposed) {
       return;
     }
+    if (!identical(_viewportOwner, owner)) _hdrDisplay.reattach();
     _viewportOwner = owner;
     _watchHdrDisplay();
     _viewportLayout = null;
@@ -870,6 +961,34 @@ final class MediaKitVideoOutput
     if (Platform.isWindows) {
       _requestViewport((width: null, height: null), force: true);
     }
+  }
+
+  @override
+  void setAutoSwitchSystemHdr(Object owner, bool enabled) {
+    if (!Platform.isWindows ||
+        !identical(_viewportOwner, owner) ||
+        _disposed ||
+        _hdrRetired ||
+        _autoSwitchSystemHdr == enabled) {
+      return;
+    }
+    _autoSwitchSystemHdr = enabled;
+    if (!enabled) {
+      _windowsHdr?.release();
+      _windowsHdr = null;
+      return;
+    }
+    if (!_presenting || _preview) return;
+    // Wait for the destination view ID and any superseded plane negotiation.
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _hdrAttempt;
+      if (identical(_viewportOwner, owner) &&
+          !_disposed &&
+          !_hdrRetired &&
+          _autoSwitchSystemHdr) {
+        await presentHdrIfSupported();
+      }
+    });
   }
 
   @override
@@ -902,6 +1021,9 @@ final class MediaKitVideoOutput
   void detach(Object owner) {
     if (!identical(_viewportOwner, owner)) return;
     _viewportOwner = null;
+    _autoSwitchSystemHdr = false;
+    _windowsHdr?.release();
+    _windowsHdr = null;
     _hdrDisplayTimer?.cancel();
     _hdrDisplayTimer = null;
     _viewportLayout = null;

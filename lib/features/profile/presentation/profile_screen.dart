@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/platform/external_links.dart';
+import '../../../core/presentation/television_scope.dart';
 import '../../../core/presentation/workspace_activity.dart';
 import '../../../core/presentation/page_back_scope.dart';
 import '../../../domain/request_cancellation.dart';
@@ -15,6 +16,7 @@ import '../../../domain/user.dart';
 import '../../../domain/video.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../../../shared/ui/app_dialog.dart';
+import '../../../shared/ui/page_toolbar.dart';
 import '../../../shared/ui/playback_navigation.dart';
 import '../../../shared/ui/image_viewer.dart';
 import '../../live/domain/live_room.dart';
@@ -144,9 +146,16 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       context: context,
       builder: (context) => AlertDialog(
         title: Text(blocked ? '加入黑名单' : '移出黑名单'),
-        content: Text(blocked ? '确定将该用户加入黑名单？' : '确定将该用户移出黑名单？'),
+        content: Text(
+          TelevisionScope.active(context)
+              ? '确定将 UID ${id.value} ${blocked ? '加入' : '移出'}黑名单？'
+              : blocked
+              ? '确定将该用户加入黑名单？'
+              : '确定将该用户移出黑名单？',
+        ),
         actions: [
           TextButton(
+            autofocus: TelevisionScope.active(context),
             onPressed: () => Navigator.pop(context, false),
             child: const Text('取消'),
           ),
@@ -206,7 +215,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final navigation = PlaybackNavigation.maybeOf(context);
+    final navigation = PageToolbarLeading.hasHeaderBackOf(context)
+        ? null
+        : PlaybackNavigation.maybeOf(context);
     final actionsProvider = profileActionsControllerProvider(widget.id);
     final (
       generation,
@@ -292,6 +303,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           child: ScrollHeaderLayout(
             key: ValueKey(session),
             enabled: true,
+            remoteTab: TelevisionScope.active(context) ? section : null,
             header: KeyedSubtree(
               key: const ValueKey('profile-collapsing-header'),
               child: Padding(
@@ -441,6 +453,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               value: section,
               onChanged: controller.select,
               viewKey: const ValueKey('profile-section-swipe'),
+              pageConfiguration: (
+                widget.id,
+                widget.onOpenVideo,
+                widget.onOpenUser,
+                widget.onOpenPlaylist,
+                widget.onOpenSeason,
+              ),
               pageBuilder: (context, section, active) => _ProfileSectionPage(
                 id: widget.id,
                 section: section,
