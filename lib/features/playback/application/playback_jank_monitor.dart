@@ -4,8 +4,6 @@ import 'package:flutter/scheduler.dart';
 
 import 'package:bili_player/bili_player.dart';
 
-import 'playback_session.dart';
-
 /// One aggregation window of Flutter frame timings.
 final class FrameWindow {
   const FrameWindow({
@@ -108,13 +106,25 @@ final class FrameTimingAccumulator {
 /// failures while reading native properties are swallowed.
 final class PlaybackJankMonitor {
   PlaybackJankMonitor({
-    required this.session,
+    required this.readSnapshot,
+    required this.sourceMatchesAccount,
+    required this.hasMedia,
+    this.inspectInformation,
     this.record,
     this.window = const Duration(seconds: 10),
     FrameTimingAccumulator? accumulator,
   }) : accumulator = accumulator ?? FrameTimingAccumulator();
 
-  final PlaybackSession session;
+  /// Reads the session's current confirmed snapshot. Callbacks keep this
+  /// monitor independent from the session implementation.
+  final PlaybackSnapshot Function() readSnapshot;
+  final bool Function() sourceMatchesAccount;
+  final bool Function() hasMedia;
+
+  /// Native measurements for this source generation, or null when the engine
+  /// does not implement the optional information source.
+  final Future<PlayerPlaybackInformation?> Function()? inspectInformation;
+
   final void Function(Map<String, Object?> report)? record;
   final Duration window;
   final FrameTimingAccumulator accumulator;
@@ -141,7 +151,7 @@ final class PlaybackJankMonitor {
 
   Future<void> _sample() async {
     if (_reading || !_attached) return;
-    final snapshot = session.snapshots.value;
+    final snapshot = readSnapshot();
     if (snapshot.generation != _lastGeneration) {
       // A rebuilt source restarts the native counters.
       _lastGeneration = snapshot.generation;
@@ -150,8 +160,8 @@ final class PlaybackJankMonitor {
     }
     final playing =
         snapshot.phase == PlaybackPhase.playing &&
-        session.sourceMatchesAccount &&
-        session.media != null;
+        sourceMatchesAccount() &&
+        hasMedia();
     if (!playing) {
       accumulator.takeWindow();
       return;
@@ -159,16 +169,23 @@ final class PlaybackJankMonitor {
     _reading = true;
     try {
       PlayerPlaybackInformation? native;
-      if (session.engine case PlayerInformationSource source) {
+      final inspect = inspectInformation;
+      if (inspect != null) {
         try {
-          native = await source.inspectPlaybackInformation().timeout(
-            const Duration(seconds: 2),
-          );
+          native = await inspect().timeout(const Duration(seconds: 2));
         } on Object {
           native = null;
         }
       }
       if (!_attached) return;
+      // A source switch during the read invalidates both the window and the
+      // native counters; do not attribute old data to the new generation.
+      final current = readSnapshot();
+      if (current.generation != snapshot.generation ||
+          (native != null && native.generation != snapshot.generation)) {
+        accumulator.takeWindow();
+        return;
+      }
       final frames = accumulator.takeWindow();
       final drops = native?.frameDrops;
       final decoderDrops = native?.decoderDrops;
@@ -178,8 +195,8 @@ final class PlaybackJankMonitor {
       _lastDecoderDrops = decoderDrops ?? _lastDecoderDrops;
       _lastGeneration = snapshot.generation;
       if (frames.frames == 0 &&
-          addedDrops == 0 &&
-          addedDecoderDrops == 0 &&
+          (addedDrops ?? 0) == 0 &&
+          (addedDecoderDrops ?? 0) == 0 &&
           native == null) {
         return;
       }

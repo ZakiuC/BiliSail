@@ -48,28 +48,44 @@ final class SponsorMarkerRange {
 /// drawn (bad bounds, zero width, a duration mismatch) instead of clamping a
 /// wrong segment across the whole bar.
 ///
-/// Segments may overlap; ranges are returned sorted by start so the painter
-/// draws them left to right and later categories win where they overlap.
+/// A segment whose reported video duration differs from the player's by more
+/// than two seconds belongs to another cut and is skipped. A valid segment
+/// whose end runs past the player's duration is clipped to the bar.
+///
+/// Segments may overlap; ranges are returned sorted by start (then end, then
+/// input order) so the painter draws them left to right and the ordering is
+/// deterministic for equal bounds.
 List<SponsorMarkerRange> sponsorMarkerRanges(
   List<SponsorSegment> segments,
   Duration duration,
 ) {
   final total = duration.inMicroseconds;
   if (total <= 0) return const [];
-  final ranges = <SponsorMarkerRange>[];
+  final entries = <(SponsorMarkerRange, int)>[];
   for (final segment in segments) {
+    if (segment.videoDuration > Duration.zero &&
+        (segment.videoDuration - duration).abs() > const Duration(seconds: 2)) {
+      continue;
+    }
     final start = segment.start.inMicroseconds;
     final end = segment.end.inMicroseconds;
     if (start < 0 || end <= start || start >= total) continue;
     final clampedEnd = end > total ? total : end;
-    ranges.add(
+    entries.add((
       SponsorMarkerRange(
         start: start / total,
         end: clampedEnd / total,
         color: sponsorCategoryColor(segment.category),
       ),
-    );
+      entries.length,
+    ));
   }
-  ranges.sort((a, b) => a.start.compareTo(b.start));
-  return List.unmodifiable(ranges);
+  entries.sort((a, b) {
+    final byStart = a.$1.start.compareTo(b.$1.start);
+    if (byStart != 0) return byStart;
+    final byEnd = a.$1.end.compareTo(b.$1.end);
+    if (byEnd != 0) return byEnd;
+    return a.$2.compareTo(b.$2);
+  });
+  return List.unmodifiable([for (final entry in entries) entry.$1]);
 }

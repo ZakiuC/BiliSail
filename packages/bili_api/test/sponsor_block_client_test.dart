@@ -117,6 +117,19 @@ void main() {
       SponsorBlockClient.defaultServers.map((node) => node.host).toList(),
     );
   });
+  test('an exhausted total budget tries no further nodes', () async {
+    final transport = _NodeTransport({});
+    await expectLater(
+      SponsorBlockClient(transport).segments(
+        'BV123',
+        '42',
+        categories: ['sponsor'],
+        totalTimeout: Duration.zero,
+      ),
+      throwsA(isA<ApiFailure>()),
+    );
+    expect(transport.hosts, isEmpty);
+  });
   test('an explicit server is never replaced by the default nodes', () async {
     final transport = _NodeTransport({
       'resolver.example.com': () => throw const ApiFailure(

@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:bili_player/bili_player.dart';
 import 'package:bilisail/features/playback/application/playback_jank_monitor.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -75,5 +78,146 @@ void main() {
     // Every frame still counts even though percentiles sample the first eight.
     expect(window.frames, 200);
     expect(window.uiP95, greaterThan(Duration.zero));
+  });
+
+  testWidgets('monitor reports windows with native drop deltas', (
+    tester,
+  ) async {
+    var snapshot = const PlaybackSnapshot(
+      phase: PlaybackPhase.playing,
+      generation: 1,
+    );
+    var info = const PlayerPlaybackInformation(
+      generation: 1,
+      backend: 'media_kit',
+      frameDrops: 4,
+      decoderDrops: 2,
+      avSyncSeconds: 0.012,
+      cacheSeconds: 3.5,
+    );
+    final reports = <Map<String, Object?>>[];
+    final monitor = PlaybackJankMonitor(
+      readSnapshot: () => snapshot,
+      sourceMatchesAccount: () => true,
+      hasMedia: () => true,
+      inspectInformation: () async => info,
+      record: reports.add,
+      window: const Duration(milliseconds: 100),
+    );
+    monitor.start();
+    for (var i = 0; i < 10; i++) {
+      monitor.accumulator.addFrame(
+        total: const Duration(milliseconds: 40),
+        build: const Duration(milliseconds: 1),
+        raster: const Duration(milliseconds: 2),
+      );
+    }
+    await tester.pump(const Duration(milliseconds: 110));
+    await tester.pump();
+    expect(reports, hasLength(1));
+    final first = reports.single;
+    expect(first['event'], 'frameWindow');
+    expect(first['generation'], 1);
+    expect(first['frames'], 10);
+    expect(first['slowFrames'], 10);
+    expect(first['dropped'], isNull, reason: 'first window has no baseline');
+    expect(first['totalDropped'], 4);
+    expect(first['decoderDropped'], isNull);
+    expect(first['totalDecoderDropped'], 2);
+    expect(first['avSyncMs'], 12.0);
+
+    info = const PlayerPlaybackInformation(
+      generation: 1,
+      backend: 'media_kit',
+      frameDrops: 5,
+      decoderDrops: 2,
+    );
+    monitor.accumulator.addFrame(
+      total: const Duration(milliseconds: 5),
+      build: const Duration(milliseconds: 1),
+      raster: const Duration(milliseconds: 1),
+    );
+    await tester.pump(const Duration(milliseconds: 110));
+    await tester.pump();
+    expect(reports, hasLength(2));
+    expect(reports.last['frames'], 1);
+    expect(reports.last['slowFrames'], 0);
+    expect(reports.last['dropped'], 1);
+    expect(reports.last['decoderDropped'], 0);
+    expect(reports.last['totalDropped'], 5);
+    await monitor.stop();
+  });
+
+  testWidgets('a source switch during the read discards the window', (
+    tester,
+  ) async {
+    var snapshot = const PlaybackSnapshot(
+      phase: PlaybackPhase.playing,
+      generation: 1,
+    );
+    final pending = Completer<PlayerPlaybackInformation?>();
+    final reports = <Map<String, Object?>>[];
+    final monitor = PlaybackJankMonitor(
+      readSnapshot: () => snapshot,
+      sourceMatchesAccount: () => true,
+      hasMedia: () => true,
+      inspectInformation: () => pending.future,
+      record: reports.add,
+      window: const Duration(milliseconds: 50),
+    );
+    monitor.start();
+    monitor.accumulator.addFrame(
+      total: const Duration(milliseconds: 40),
+      build: const Duration(milliseconds: 1),
+      raster: const Duration(milliseconds: 1),
+    );
+    await tester.pump(const Duration(milliseconds: 60));
+    snapshot = const PlaybackSnapshot(
+      phase: PlaybackPhase.playing,
+      generation: 2,
+    );
+    pending.complete(
+      const PlayerPlaybackInformation(generation: 1, backend: 'media_kit'),
+    );
+    await tester.pump();
+    expect(reports, isEmpty);
+    await monitor.stop();
+  });
+
+  testWidgets('monitor ignores paused windows and empty playing windows', (
+    tester,
+  ) async {
+    var snapshot = const PlaybackSnapshot(
+      phase: PlaybackPhase.paused,
+      generation: 1,
+    );
+    var reports = 0;
+    final monitor = PlaybackJankMonitor(
+      readSnapshot: () => snapshot,
+      sourceMatchesAccount: () => true,
+      hasMedia: () => true,
+      inspectInformation: () async => null,
+      record: (_) => reports++,
+      window: const Duration(milliseconds: 50),
+    );
+    monitor.start();
+    monitor.accumulator.addFrame(
+      total: const Duration(milliseconds: 20),
+      build: const Duration(milliseconds: 1),
+      raster: const Duration(milliseconds: 1),
+    );
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.pump();
+    expect(reports, 0);
+    expect(monitor.accumulator.takeWindow().frames, 0);
+    snapshot = const PlaybackSnapshot(
+      phase: PlaybackPhase.playing,
+      generation: 1,
+    );
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.pump();
+    expect(reports, 0, reason: 'no frames and no native info to report');
+    await monitor.stop();
+    expect(monitor.accumulator.frames, 0);
   });
 }

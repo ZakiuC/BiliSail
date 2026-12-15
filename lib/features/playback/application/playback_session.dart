@@ -11,7 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../domain/app_failure.dart';
 import '../../../core/logging/playback_diagnostic_log.dart'
-    show LiveRecoveryOutcome, OpenedPlaybackRoute, PlaybackDiagnosticLog;
+    show LiveRecoveryOutcome, OpenedPlaybackRoute;
 import '../../../core/platform/playback_audio_focus.dart';
 import '../../../domain/request_cancellation.dart';
 import '../../../domain/video.dart';
@@ -43,13 +43,6 @@ enum SponsorLoadState { idle, disabled, loading, loaded, failed }
 
 final playbackSessionProvider = Provider<PlaybackSession>(
   (ref) => throw UnimplementedError('PlaybackSession'),
-  dependencies: const [],
-);
-
-/// Playback diagnostics sink. The composition root supplies the writer; tests
-/// and headless bindings leave it null so nothing is recorded.
-final playbackDiagnosticLogProvider = Provider<PlaybackDiagnosticLog?>(
-  (ref) => null,
   dependencies: const [],
 );
 
@@ -128,7 +121,18 @@ class PlaybackSession extends ChangeNotifier {
     );
     final recorder = frameReportRecorder;
     if (recorder != null) {
-      _jankMonitor = PlaybackJankMonitor(session: this, record: recorder);
+      _jankMonitor = PlaybackJankMonitor(
+        readSnapshot: () => snapshots.value,
+        sourceMatchesAccount: () => sourceMatchesAccount,
+        hasMedia: () => media != null,
+        inspectInformation: () async {
+          if (engine case PlayerInformationSource source) {
+            return source.inspectPlaybackInformation();
+          }
+          return null;
+        },
+        record: recorder,
+      );
     }
     _listenToEngine(engine);
   }
@@ -968,6 +972,7 @@ class PlaybackSession extends ChangeNotifier {
       }
       final wasVisible = _ownerVisible;
       _ownerVisible = visible;
+      _syncJankMonitor(snapshots.value);
       if (!wasVisible && visible) _resumeCommentPresentation();
       if (wasVisible && !visible) _suspendCommentPresentation();
       if (!visible) _cancelHighEnergy();
@@ -1024,6 +1029,7 @@ class PlaybackSession extends ChangeNotifier {
     // Retained pages can advance to another part/episode while hidden. Updating
     // their source must not imply that a surface is being presented again.
     _ownerVisible = visible;
+    _syncJankMonitor(snapshots.value);
     if (!visible) _suspendCommentPresentation();
     _subtitlePreference = restored?.subtitleLabel;
     final nextIntent = _nextSourceIntent;
@@ -1092,6 +1098,7 @@ class PlaybackSession extends ChangeNotifier {
     // active source running while browsing an ordinary workspace tab.
     _captureOwner();
     _ownerVisible = false;
+    _syncJankMonitor(snapshots.value);
     _cancelHighEnergy();
     _suspendCommentPresentation();
     final generation = _generation;
@@ -1122,6 +1129,7 @@ class PlaybackSession extends ChangeNotifier {
     if (!identical(_activeOwner, owner) && _activeOwner != null) return;
     _activeOwner = null;
     _ownerVisible = false;
+    _syncJankMonitor(snapshots.value);
     scheduleMicrotask(() {
       if (!_disposed && !_closing && _activeOwner == null) {
         _stopDetachedOwner();
@@ -2812,9 +2820,9 @@ class PlaybackSession extends ChangeNotifier {
         : partDuration > Duration.zero
         ? partDuration
         : snapshotDuration;
-    if (_segmentRequests.length > 1) {
-      // Copy only when a stale segment can actually be released; this runs on
-      // every position update.
+    // Copy only when a stale segment can actually be released; this runs on
+    // every position update, so check the keys first without allocating.
+    if (_segmentRequests.keys.any((key) => (key - current).abs() > 1)) {
       for (final entry in _segmentRequests.entries.toList(growable: false)) {
         if ((entry.key - current).abs() > 1) {
           entry.value.cancel();

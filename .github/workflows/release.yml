@@ -272,7 +272,6 @@ jobs:
           if (!$versionBody) {
             Write-Host "CHANGELOG.md has no section for $env:RELEASE_VERSION; release notes omit it."
           }
-          $notes = $header
           if ($versionBody) { $notes = $notes + "`n`n## 版本说明`n`n" + $versionBody }
           $notes = $notes + "`n`n" + $signature
           $notes | Set-Content release-notes.md -Encoding utf8

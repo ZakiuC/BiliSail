@@ -16,6 +16,7 @@ import 'package:bilisail/features/playback/data/api_playback_repository.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
 import 'package:bilisail/domain/video.dart';
 import 'package:bilisail/features/playback/presentation/playback_timeline_bar.dart';
+import 'package:bilisail/features/playback/presentation/sponsor_markers.dart';
 import 'package:bilisail/features/playback/domain/sponsor_repository.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart';
@@ -164,25 +165,39 @@ void main() {
     ];
     await tester.pumpWidget(harness.build());
     await tester.pump();
-    final bar = tester.widget<PlaybackTimelineBar>(
-      find.byType(PlaybackTimelineBar),
-    );
-    expect(bar.sponsorSegments, hasLength(1));
+    final initial = _trackShape(tester).sponsorMarkers;
+    expect(initial, hasLength(1));
+    expect(initial.single.start, closeTo(6 / 60, 1e-9));
+    expect(initial.single.color, sponsorCategoryColor('sponsor'));
 
     // Two seconds of position updates must not rebuild the paint ranges.
-    final ranges = tester
-        .state<State<PlaybackTimelineBar>>(find.byType(PlaybackTimelineBar))
-        .mounted;
-    expect(ranges, isTrue);
     for (var i = 0; i < 120; i++) {
       harness.position = Duration(milliseconds: 16 * i);
-      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pumpWidget(harness.build());
     }
-    final after = tester.widget<PlaybackTimelineBar>(
-      find.byType(PlaybackTimelineBar),
+    final after = _trackShape(tester).sponsorMarkers;
+    expect(
+      identical(after, initial),
+      isTrue,
+      reason: 'position updates must reuse the derived marker list',
     );
-    // Same segment list instance: the bar keeps the derived ranges cached.
-    expect(identical(after.sponsorSegments, harness.sponsorSegments), isTrue);
+
+    // A new segment list identity must rebuild the derived ranges.
+    harness.sponsorSegments = const [
+      SponsorSegment(
+        id: 'b',
+        category: 'intro',
+        start: Duration(seconds: 30),
+        end: Duration(seconds: 45),
+        videoDuration: Duration(seconds: 60),
+      ),
+    ];
+    await tester.pumpWidget(harness.build());
+    await tester.pump();
+    final changed = _trackShape(tester).sponsorMarkers;
+    expect(identical(changed, initial), isFalse);
+    expect(changed.single.start, closeTo(30 / 60, 1e-9));
+    expect(changed.single.color, sponsorCategoryColor('intro'));
   });
 
   testWidgets('no markers keeps the plain track', (tester) async {
@@ -899,4 +914,17 @@ class _Harness {
       ),
     ),
   );
+}
+
+ChapterSliderTrackShape _trackShape(WidgetTester tester) {
+  final shapes = tester
+      .widgetList<SliderTheme>(
+        find.descendant(
+          of: find.byType(PlaybackTimelineBar),
+          matching: find.byType(SliderTheme),
+        ),
+      )
+      .map((theme) => theme.data.trackShape)
+      .whereType<ChapterSliderTrackShape>();
+  return shapes.single;
 }

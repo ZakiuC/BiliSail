@@ -21,12 +21,20 @@ final class SponsorBlockClient {
     Uri.parse('https://bsb.nkbe.top'),
   ]);
 
+  /// Per-node request budget.
+  static const requestTimeout = Duration(seconds: 8);
+
+  /// Overall budget across the fallback chain, so three hanging nodes cannot
+  /// delay an optional skip lookup for the full 24 seconds.
+  static const defaultTotalTimeout = Duration(seconds: 15);
+
   Future<List<ApiSponsorSegment>> segments(
     String bvid,
     String cid, {
     required List<String> categories,
     Uri? serverUrl,
     ApiCancellation? cancellation,
+    Duration totalTimeout = defaultTotalTimeout,
   }) async {
     if (cancellation?.isCancelled ?? false) {
       throw const ApiFailure(ApiFailureCategory.cancelled, 'sponsor.segments');
@@ -34,6 +42,7 @@ final class SponsorBlockClient {
     if (categories.isEmpty) return const [];
     final servers = serverUrl != null ? <Uri>[serverUrl] : defaultServers;
     ApiFailure? lastFailure;
+    final watch = Stopwatch()..start();
     for (final server in servers) {
       if (cancellation?.isCancelled ?? false) {
         throw const ApiFailure(
@@ -41,9 +50,12 @@ final class SponsorBlockClient {
           'sponsor.segments',
         );
       }
+      final remaining = totalTimeout - watch.elapsed;
+      if (remaining <= Duration.zero) break;
+      final timeout = remaining < requestTimeout ? remaining : requestTimeout;
       try {
         final request = _request(server, bvid, cid, categories);
-        final body = await _fetchBody(request, cancellation);
+        final body = await _fetchBody(request, cancellation, timeout: timeout);
         if (body == null) return const [];
         return _parse(body, cid, categories);
       } on ApiFailure catch (error) {
@@ -75,12 +87,13 @@ final class SponsorBlockClient {
   /// Returns the decoded body, or null when the node has no data (404).
   Future<Uint8List?> _fetchBody(
     Uri request,
-    ApiCancellation? cancellation,
-  ) async {
+    ApiCancellation? cancellation, {
+    required Duration timeout,
+  }) async {
     final response = await transport.get(
       request,
       headers: const {'origin': 'bilisail', 'x-ext-version': '0.1.0'},
-      timeout: const Duration(seconds: 8),
+      timeout: timeout,
       cancellation: cancellation,
     );
     if (cancellation?.isCancelled ?? false) {
