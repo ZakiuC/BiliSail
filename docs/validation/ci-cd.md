@@ -8,7 +8,7 @@
 
 - [CI](../../.github/workflows/ci.yml)：替换原来的 `windows.yml`；分支 push、PR、手动运行时执行检查及构建，也供 Release 复用。
 - [Release preview](../../.github/workflows/release.yml)：在 Actions 页面手动运行；可选择五个平台，并可按目标复用同提交、同版本且已通过检查与构建的 CI 产物，只补建缺少的目标。全部所选构建通过后，将完整产物汇总上传为单个 Actions ZIP artifact，再创建 **draft + prerelease** 并上传安装包、签名公钥证书、汇总 ZIP 与第三方说明。不会自动公开发布。
-- [Runner 失败重试](../../.github/workflows/retry-release-preview.yml)：每 10 分钟检查最新一次 Release preview；仅当失败完全来自未分配到 GitHub-hosted runner 而被取消的任务（无 steps）时，自动重跑失败任务并持续到成功，真实构建失败不会自动重放。Release preview 由 `GITHUB_TOKEN` 派发，其完成事件不会触发 `workflow_run`，因此以定时巡检为主。判定逻辑见 [`tool/retry-release-preview.cjs`](../../tool/retry-release-preview.cjs)。
+- [Runner 失败重试](../../.github/workflows/retry-release-preview.yml)：由 push 触发，等待本次提交的 Release preview 运行结束；仅当失败完全来自未分配到 GitHub-hosted runner 而被取消的任务（无 steps）时，调用 `rerun-failed-jobs` 并继续等待，直到成功或后继 Release preview 取代它。Release preview 由 `GITHUB_TOKEN` 派发，其完成事件不触发 `workflow_run`，fork 也默认停用 schedule，因此使用 push 触发的观察任务。判定逻辑见 [`tool/retry-release-preview.cjs`](../../tool/retry-release-preview.cjs)。
 - [检查脚本](../../tool/check.ps1)：本地默认检查根应用和四个独立包；CI 在 Ubuntu 使用 PowerShell 7，分别执行 `Lint`、四份 `RootTests` 分片和 `PackageTests`。格式检查覆盖根应用与各包，根分析统一扫描子包，故分析前仍安装所有包的开发依赖。`-EnforceLockfile` 要求 pub 使用提交的锁文件及内容哈希。
 - [构建打包脚本](../../tool/build-release.ps1)：各平台使用对应主机生成预览包，缺文件、原生命令失败、签名失败立即停止。已有同目标输出目录时拒绝覆盖，重新本地构建前先将其移走。
 
