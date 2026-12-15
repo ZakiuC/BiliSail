@@ -1,0 +1,56 @@
+name: Retry release preview on runner failure
+
+# GitHub-hosted macOS arm64 runners are capacity constrained. When a Release
+# preview build job cannot acquire a runner it is cancelled after the queue
+# timeout with no steps and no runner_name; every other job usually succeeds.
+# Retry only that signature, with a bounded number of attempts, so real build
+# failures still surface without automatic replay.
+on:
+  workflow_run:
+    workflows: ['Release preview']
+    types: [completed]
+
+permissions:
+  actions: write
+
+concurrency:
+  group: retry-release-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: ${{ github.event.workflow_run.conclusion == 'failure' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Re-run only runner-acquisition cancellations
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { planReleaseRetry } = require('./tool/retry-release-preview.cjs');
+            const run = context.payload.workflow_run;
+            const attempt = run.run_attempt ?? 1;
+            if (attempt >= 4) {
+              core.warning(`Release preview ${run.id} already used ${attempt} attempts; leaving it for manual investigation.`);
+              return;
+            }
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: run.id,
+              per_page: 100,
+            });
+            const plan = planReleaseRetry(jobs);
+            if (!plan.retry) {
+              core.info(`Not retrying Release preview ${run.id}: ${plan.reason}`);
+              return;
+            }
+            await github.request('POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs', {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: run.id,
+            });
+            core.notice(`Retried Release preview ${run.id} (attempt ${attempt + 1}): ${plan.reason}`);
