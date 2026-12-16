@@ -3,6 +3,13 @@
 应用版本号只维护在根 `pubspec.yaml`（`x.y.z+N`），每个可构建的变更都会递增。
 更早版本见 [GitHub Releases](https://github.com/ZakiuC/BiliSail/releases)。
 
+## 1.8.0+2
+
+### 构建与发布
+
+- 自动 Release preview 默认加入 Linux x64 构建，与 Android、Windows、macOS 一起从 push 自动
+  产出安装包；Linux 目标输出 Flatpak、AppImage 和 DEB。iOS 仍由手动触发时选择。
+
 ## 1.8.0+1
 
 ### 审查修复

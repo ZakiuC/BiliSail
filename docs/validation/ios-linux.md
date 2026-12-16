@@ -9,7 +9,7 @@
 | `ios-arm64` | `xcode-27` / Apple Silicon / Xcode 27.1 / CocoaPods | iOS 15，iPhoneOS arm64 | `BiliSail-<version>-ios-arm64-unsigned.ipa` |
 | `linux-x64` | `ubuntu-24.04` / GTK 3 / libsecret / libmpv / dpkg-dev | AppImage 和 DEB 基线为 Ubuntu 24.04，Flatpak Freedesktop 25.08，原生 Wayland 优先，兼容 X11 | `BiliSail-<version>-linux-x64.AppImage`、`.flatpak`、`.deb` |
 
-两个平台均复用 [CI](../../.github/workflows/ci.yml) 的并行检查、原生 mux 回归及 [build-release.ps1](../../tool/build-release.ps1)。push／PR 默认构建全部五个平台，手动 CI 和 [Release preview](../../.github/workflows/release.yml) 通过 `enable_ios`、`enable_linux` 分别选择。构建在检查成功后启动，所选目标全部成功才创建 Release 草稿；继续使用 `github.token`，无需增加 GitHub secret。原有 Android、Windows 和 macOS 签名方式沿用现有配置。
+两个平台均复用 [CI](../../.github/workflows/ci.yml) 的并行检查、原生 mux 回归及 [build-release.ps1](../../tool/build-release.ps1)。自动 Release preview（push）默认构建 Android、Windows、macOS 和 Linux x64，iOS 需在手动触发 CI／Release preview 时通过 `enable_ios` 选择；手动 CI 和 [Release preview](../../.github/workflows/release.yml) 也可通过 `enable_linux` 单独开关 Linux。构建在检查成功后启动，所选目标全部成功才创建 Release 草稿；继续使用 `github.token`，无需增加 GitHub secret。原有 Android、Windows 和 macOS 签名方式沿用现有配置。
 
 每个目标保留 `.build-info.json`、SHA-256 文件和 `.mux-source.zip`；Actions artifact 保留 14 天。Release 不自动公开，旧 Release 不会自动补上新增包。
 
