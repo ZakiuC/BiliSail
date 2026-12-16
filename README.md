@@ -70,15 +70,15 @@ BiliSail（哔帆）支持视频、影视、直播和课程播放，提供原生
 [最新正式版](https://github.com/ZakiuC/BiliSail/releases/latest) · [全部版本（含预发布）](https://github.com/ZakiuC/BiliSail/releases)
 
 <!-- release-downloads:start -->
-下载版本：[v1.8.0+0](https://github.com/ZakiuC/BiliSail/releases/tag/v1.8.0%2B0)。
+下载版本：[v1.8.0+1](https://github.com/ZakiuC/BiliSail/releases/tag/v1.8.0%2B1)。
 
 | 平台 | 最新正式版下载 |
 | --- | --- |
-| Windows x64 | [EXE](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B0/BiliSail-1.8.0%2B0-windows-x64.exe) / [MSI](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B0/BiliSail-1.8.0%2B0-windows-x64.msi) / [MSIX](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B0/BiliSail-1.8.0%2B0-windows-x64.msix) / [证书 CER](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B0/BiliSail-1.8.0%2B0-windows-x64.cer) |
-| Windows ARM64 | [EXE](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B0/BiliSail-1.8.0%2B0-windows-arm64.exe) / [MSI](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B0/BiliSail-1.8.0%2B0-windows-arm64.msi) / [MSIX](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B0/BiliSail-1.8.0%2B0-windows-arm64.msix) / [证书 CER](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B0/BiliSail-1.8.0%2B0-windows-arm64.cer) |
-| Android arm64 | [APK](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B0/BiliSail-1.8.0%2B0-android-arm64.apk) |
-| Android ARMv7 | [APK](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B0/BiliSail-1.8.0%2B0-android-armv7.apk) |
-| macOS arm64 / Intel x64 | [Apple Silicon DMG](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B0/BiliSail-1.8.0%2B0-macos-arm64.dmg) / [Intel x64 DMG](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B0/BiliSail-1.8.0%2B0-macos-x64.dmg) |
+| Windows x64 | [EXE](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B1/BiliSail-1.8.0%2B1-windows-x64.exe) / [MSI](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B1/BiliSail-1.8.0%2B1-windows-x64.msi) / [MSIX](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B1/BiliSail-1.8.0%2B1-windows-x64.msix) / [证书 CER](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B1/BiliSail-1.8.0%2B1-windows-x64.cer) |
+| Windows ARM64 | [EXE](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B1/BiliSail-1.8.0%2B1-windows-arm64.exe) / [MSI](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B1/BiliSail-1.8.0%2B1-windows-arm64.msi) / [MSIX](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B1/BiliSail-1.8.0%2B1-windows-arm64.msix) / [证书 CER](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B1/BiliSail-1.8.0%2B1-windows-arm64.cer) |
+| Android arm64 | [APK](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B1/BiliSail-1.8.0%2B1-android-arm64.apk) |
+| Android ARMv7 | [APK](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B1/BiliSail-1.8.0%2B1-android-armv7.apk) |
+| macOS arm64 / Intel x64 | [Apple Silicon DMG](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B1/BiliSail-1.8.0%2B1-macos-arm64.dmg) / [Intel x64 DMG](https://github.com/ZakiuC/BiliSail/releases/download/v1.8.0%2B1/BiliSail-1.8.0%2B1-macos-x64.dmg) |
 | iOS arm64 | 未签名 IPA：暂未提供 |
 | Linux x64 | Flatpak：暂未提供 / AppImage：暂未提供 / DEB：暂未提供 |
 <!-- release-downloads:end -->
