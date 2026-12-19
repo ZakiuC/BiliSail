@@ -398,4 +398,43 @@ void main() {
       );
     }
   });
+
+  test(
+    'open failure detail keeps the type and drops URLs, paths and secrets',
+    () {
+      final detail = describeDiagnosticFailure(
+        StateError(
+          'open https://cdn.example/private?token=SECRET failed at '
+          'C:\\Users\\me\\libmpv-2.dll with cookie=SESSDATA',
+        ),
+      );
+      expect(detail, startsWith('StateError:'));
+      expect(detail, isNot(contains('SECRET')));
+      expect(detail, isNot(contains('SESSDATA')));
+      expect(detail, isNot(contains('cdn.example')));
+      expect(detail, isNot(contains('Users')));
+      final event = PlayerDiagnosticEvent(
+        kind: PlayerDiagnosticKind.failed,
+        snapshot: const PlaybackSnapshot(
+          phase: PlaybackPhase.failed,
+          generation: 1,
+        ),
+        failureKind: PlayerFailureKind.nativePlayback,
+        failureDetail: detail,
+      );
+      expect(event.toJson()['failureDetail'], detail);
+      expect(
+        PlayerDiagnosticEvent(
+          kind: PlayerDiagnosticKind.failed,
+          snapshot: const PlaybackSnapshot(
+            phase: PlaybackPhase.failed,
+            generation: 1,
+          ),
+          failureKind: PlayerFailureKind.nativePlayback,
+          failureDetail: detail,
+        ).withContext(playerId: 3).toJson()['failureDetail'],
+        detail,
+      );
+    },
+  );
 }

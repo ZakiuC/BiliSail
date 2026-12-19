@@ -3,6 +3,16 @@
 应用版本号只维护在根 `pubspec.yaml`（`x.y.z+N`），每个可构建的变更都会递增。
 更早版本见 [GitHub Releases](https://github.com/ZakiuC/BiliSail/releases)。
 
+## 1.8.0+3
+
+### 播放启动诊断与输出降级
+
+- 播放日志的 `failed` 事件新增 `failureDetail`（仅异常类型与脱敏后的简短信息），并把
+  `readinessStage` 细分为 `preparingPlayer`／`attachingNativeEvents`／`configuringOutput`／
+  `openingMedia`，用于定位 `nativePlayback` 在原生打开前的失败位置。
+- Windows 桌面在原生视频输出创建失败时自动改用软件渲染输出重试一次；解码器缺失、
+  libmpv 绑定失败或插件缺失不重试，仍按原错误上报。
+
 ## 1.8.0+2
 
 ### 构建与发布

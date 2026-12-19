@@ -6,6 +6,7 @@ import 'package:bili_player/src/playback_backend.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:media_kit_video/media_kit_video.dart' as mkv;
@@ -111,6 +112,15 @@ final class _Controller extends Fake implements mkv.VideoController {
     notifier.dispose();
     output.dispose();
   }
+}
+
+final class _FailingController extends Fake implements mkv.VideoController {
+  _FailingController(Object error) {
+    platform = Completer<mkv.PlatformVideoController>()..completeError(error);
+  }
+
+  @override
+  late final Completer<mkv.PlatformVideoController> platform;
 }
 
 final class _Harness {
@@ -581,4 +591,73 @@ void main() {
     expect(identical(tester.state(find.byType(mkv.Video)), state), isTrue);
     expect(tester.widget<Texture>(find.byType(Texture)).textureId, 33);
   });
+
+  testWidgets(
+    'desktop output falls back to software rendering after a failed controller',
+    (tester) async {
+      final player = _Player();
+      final attempts = <bool>[];
+      _Controller? fallbackController;
+      final output = MediaKitVideoOutput(
+        createController: (sdkPlayer, configuration) {
+          attempts.add(configuration.enableHardwareAcceleration);
+          if (configuration.enableHardwareAcceleration) {
+            return _FailingController(
+              PlatformException(
+                code: 'video_output',
+                message: 'No GPU surface',
+              ),
+            );
+          }
+          return fallbackController = _Controller(player, 77);
+        },
+      );
+      addTearDown(() async {
+        output.dispose();
+        fallbackController?.dispose();
+        await player.dispose();
+      });
+
+      await output.bindPlayer(
+        _SdkPlayer(player),
+        generation: 1,
+        decoding: VideoDecodingMode.automatic,
+      );
+
+      expect(attempts, [true, false]);
+      expect(output.consumeSoftwareFallback(), isTrue);
+      expect(output.consumeSoftwareFallback(), isFalse);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets('missing decoders do not retry the controller in software mode', (
+    tester,
+  ) async {
+    final player = _Player();
+    final attempts = <bool>[];
+    final output = MediaKitVideoOutput(
+      createController: (sdkPlayer, configuration) {
+        attempts.add(configuration.enableHardwareAcceleration);
+        return _FailingController(
+          UnsupportedError('requires a libmpv build with video decoders'),
+        );
+      },
+    );
+    addTearDown(() async {
+      output.dispose();
+      await player.dispose();
+    });
+
+    await expectLater(
+      output.bindPlayer(
+        _SdkPlayer(player),
+        generation: 1,
+        decoding: VideoDecodingMode.automatic,
+      ),
+      throwsA(isA<UnsupportedError>()),
+    );
+    expect(attempts, [true]);
+    expect(output.consumeSoftwareFallback(), isFalse);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 }

@@ -463,6 +463,7 @@ final class MediaKitBackend
       ProgressiveSource(isLive: true) => DiagnosticSourceKind.liveProgressive,
       _ => DiagnosticSourceKind.other,
     };
+    _enterStage(NativeReadinessStage.preparingPlayer);
     final options = plan.options;
     final video = plan.media;
     _liveCache = switch (video.uri.scheme) {
@@ -496,6 +497,7 @@ final class MediaKitBackend
     _networkOpenError = false;
     _fatalLiveRead = null;
     if (_nativeLoad == null) {
+      _enterStage(NativeReadinessStage.attachingNativeEvents);
       final attaching = _attachingLoad =
           NativeLoadObserver.attach(
             player.native,
@@ -540,6 +542,7 @@ final class MediaKitBackend
     );
     final audioOnly = source is ProgressiveSource && source.isAudioOnly;
     if (!audioOnly) {
+      _enterStage(NativeReadinessStage.configuringOutput);
       await waitForNativeSignal(
         signal: _videoOutput.bindPlayer(
           player,
@@ -551,6 +554,9 @@ final class MediaKitBackend
         changes: [_generationChanges.stream],
         timeout: _remaining(watch, openBudget),
       );
+    }
+    if (_videoOutput.consumeSoftwareFallback()) {
+      _diagnose(PlayerDiagnosticKind.nativeOutputFallback);
     }
     if (experimentalVideoFrameQueue && source is DashPairSource) {
       await configureNativeVideoFrameQueue(
@@ -677,6 +683,7 @@ final class MediaKitBackend
         }
       });
     }
+    _enterStage(NativeReadinessStage.openingMedia);
     await player
         .open(
           mk.Media(

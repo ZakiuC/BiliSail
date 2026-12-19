@@ -62,6 +62,7 @@ enum PlayerDiagnosticKind {
   bufferingStarted,
   bufferingEnded,
   nativeState,
+  nativeOutputFallback,
 }
 
 enum NativeErrorCause {
@@ -124,7 +125,39 @@ enum DiagnosticSourceKind {
 }
 
 /// The bounded source-open step, without media URLs or native log text.
-enum NativeReadinessStage { tracks, externalAudio, videoDecode, videoOutput }
+enum NativeReadinessStage {
+  preparingPlayer,
+  attachingNativeEvents,
+  configuringOutput,
+  openingMedia,
+  tracks,
+  externalAudio,
+  videoDecode,
+  videoOutput,
+}
+
+/// Safe one-line description of a caught open failure for the local playback
+/// log. It keeps only the exception type and a bounded message without URLs,
+/// paths or credential-like values.
+String describeDiagnosticFailure(Object error) {
+  if (error is PlayerFailure) {
+    return 'PlayerFailure(${error.kind.name}): ${error.message}';
+  }
+  var text = error.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+  text = text
+      .replaceAll(RegExp(r'[A-Za-z][A-Za-z0-9+.-]*://\S+'), '<url>')
+      .replaceAll(RegExp(r'(?:[A-Za-z]:[\\/]|/)[^\s,;)]+'), '<path>')
+      .replaceAll(
+        RegExp(
+          r'\b(?:token|access_token|cookie|authorization|sign|signature|key|secret|sessdata)\s*[=:]\s*\S+',
+          caseSensitive: false,
+        ),
+        '<redacted>',
+      )
+      .replaceAll(RegExp(r'[\u0000-\u001f\u007f]'), ' ');
+  if (text.length > 160) text = '${text.substring(0, 160)}...';
+  return '${error.runtimeType}: $text';
+}
 
 /// Raw native text never leaves the adapter. Only known categories and a
 /// three-digit HTTP status may cross into local diagnostics.
@@ -346,6 +379,7 @@ final class PlayerDiagnosticEvent {
     this.sourceKind,
     this.bufferingDuration,
     this.nativeState,
+    this.failureDetail,
     DateTime? timestamp,
   }) : timestamp = timestamp ?? DateTime.now().toUtc();
 
@@ -365,6 +399,9 @@ final class PlayerDiagnosticEvent {
   final DiagnosticSourceKind? sourceKind;
   final Duration? bufferingDuration;
   final NativePlaybackState? nativeState;
+
+  /// Sanitized exception summary for an unexpected source-open failure.
+  final String? failureDetail;
 
   PlayerDiagnosticEvent withContext({
     required int playerId,
@@ -387,6 +424,7 @@ final class PlayerDiagnosticEvent {
     sourceKind: this.sourceKind ?? sourceKind,
     bufferingDuration: bufferingDuration,
     nativeState: nativeState,
+    failureDetail: failureDetail,
     timestamp: timestamp,
   );
 
@@ -426,6 +464,7 @@ final class PlayerDiagnosticEvent {
       'httpStatus': ?error.httpStatus,
     },
     if (failureKind case final failure?) 'failure': failure.name,
+    'failureDetail': ?failureDetail,
     if (nativeState case final state?) 'nativeState': state.toJson(),
   };
 }

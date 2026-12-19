@@ -68,15 +68,30 @@ final class MediaKitVideoOutput
         SystemHdrOutput,
         VideoFrameReadiness,
         NativeVideoFrameCapture {
-  MediaKitVideoOutput({bool? limitAndroidOutputToViewport})
-    : limitAndroidOutputToViewport =
-          limitAndroidOutputToViewport ??
-          const bool.fromEnvironment('BILISAIL_ANDROID_VIEWPORT') {
+  MediaKitVideoOutput({
+    bool? limitAndroidOutputToViewport,
+    this.createController,
+  }) : limitAndroidOutputToViewport =
+           limitAndroidOutputToViewport ??
+           const bool.fromEnvironment('BILISAIL_ANDROID_VIEWPORT') {
     _controller.addListener(_observeFrameReadiness);
   }
 
   /// Keep this candidate opt-in until device resize/color acceptance completes.
   final bool limitAndroidOutputToViewport;
+  final mkv.VideoController Function(
+    mk.Player player,
+    mkv.VideoControllerConfiguration configuration,
+  )?
+  createController;
+  bool _softwareFallback = false;
+
+  /// Returns and clears whether the latest bind had to use software output.
+  bool consumeSoftwareFallback() {
+    final value = _softwareFallback;
+    _softwareFallback = false;
+    return value;
+  }
 
   final ValueNotifier<mkv.VideoController?> _controller = ValueNotifier(null);
   final ValueNotifier<bool> _frameReady = ValueNotifier(false);
@@ -675,23 +690,50 @@ final class MediaKitVideoOutput
           )
         : null;
     final existing = _controller.value;
-    final controller =
-        existing ??
-        mkv.VideoController(
-          player,
-          configuration: videoDecoderConfiguration(
-            isAndroid: Platform.isAndroid,
-            decoding: decoding,
-            androidOutput: androidOutput,
-            usesDolbyVisionRenderer: () => _androidGpuNext,
-          ),
+    late mkv.VideoController controller;
+    if (existing != null) {
+      controller = existing;
+      await controller.platform.future;
+    } else {
+      final configuration = videoDecoderConfiguration(
+        isAndroid: Platform.isAndroid,
+        decoding: decoding,
+        androidOutput: androidOutput,
+        usesDolbyVisionRenderer: () => _androidGpuNext,
+      );
+      Future<mkv.VideoController> create(
+        mkv.VideoControllerConfiguration configuration,
+      ) async {
+        final candidate =
+            createController?.call(player, configuration) ??
+            mkv.VideoController(player, configuration: configuration);
+        WidgetsBinding.instance.ensureVisualUpdate();
+        // media_kit creates its platform controller from a post-frame callback.
+        requestBackgroundPlaybackFrame();
+        await candidate.platform.future;
+        return candidate;
+      }
+
+      try {
+        controller = await create(configuration);
+      } on Object catch (error) {
+        // A desktop GPU that cannot provide the native texture must not make
+        // every source unplayable. A missing decoder or a failed libmpv bind is
+        // independent of the output device, so it is not retried.
+        if (_disposed ||
+            revision != _bindingRevision ||
+            defaultTargetPlatform != TargetPlatform.windows ||
+            error is UnsupportedError ||
+            error is MissingPluginException ||
+            (error is PlatformException && error.code == 'libmpv')) {
+          rethrow;
+        }
+        controller = await create(
+          configuration.copyWith(enableHardwareAcceleration: false),
         );
-    WidgetsBinding.instance.ensureVisualUpdate();
-    if (existing == null) {
-      // media_kit creates its platform controller from a post-frame callback.
-      requestBackgroundPlaybackFrame();
+        _softwareFallback = true;
+      }
     }
-    await controller.platform.future;
     if (_disposed ||
         revision != _bindingRevision ||
         !identical(_player, player)) {

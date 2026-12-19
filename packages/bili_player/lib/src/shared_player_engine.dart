@@ -183,6 +183,7 @@ class SharedPlayerEngine
     PlaybackStallReason? stallReason,
     Duration? stalledFor,
     int? nativeErrorCode,
+    String? failureDetail,
   }) => onDiagnostic?.call(
     PlayerDiagnosticEvent(
       kind: kind,
@@ -192,6 +193,7 @@ class SharedPlayerEngine
       failureKind: failureKind,
       stallReason: stallReason,
       stalledFor: stalledFor,
+      failureDetail: failureDetail,
     ),
   );
 
@@ -560,6 +562,7 @@ class SharedPlayerEngine
               ? error.kind
               : PlayerFailureKind.nativePlayback,
           interruptNative: true,
+          failureDetail: describeDiagnosticFailure(error),
         );
         final releasing = _release();
         // Disposal is still required after a failed prepare. Retain a rejected
@@ -954,6 +957,7 @@ class SharedPlayerEngine
     PlayerFailureKind kind, {
     bool interruptNative = false,
     Duration? resumePosition,
+    String? failureDetail,
   }) {
     if (_failing case final failing?) return failing;
     if (_rejectedBufferEnd != null &&
@@ -1024,7 +1028,11 @@ class SharedPlayerEngine
           );
           if (_current(generation, released ? null : backend)) {
             _failures.add(failure);
-            _diagnose(PlayerDiagnosticKind.failed, failureKind: kind);
+            _diagnose(
+              PlayerDiagnosticKind.failed,
+              failureKind: kind,
+              failureDetail: failureDetail,
+            );
           }
         }
       } finally {
