@@ -285,6 +285,8 @@ jobs:
           path: ~/.gradle/caches
           # Native plugins and the Flutter SDK also affect Gradle dependencies.
           key: bilisail-gradle-v1-linux-x64-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle.properties', 'android/gradle/wrapper/gradle-wrapper.properties', '**/pubspec.lock', '.flutter-version') }}
+          restore-keys: |
+            bilisail-gradle-v1-linux-x64-
       - name: Restore Gradle wrapper
         id: gradle-wrapper
         if: (matrix.target == 'android-arm64' || matrix.target == 'android-armv7')

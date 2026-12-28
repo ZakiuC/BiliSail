@@ -226,6 +226,11 @@ test('platform Pub caches survive native failures only after strict resolution',
   assert.equal((workflow.match(/name: Save platform Pub dependencies/g) ?? []).length, 1);
 });
 
+test('Gradle cache falls back to the latest compatible cache when its key changes', () => {
+  const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
+  assert.match(workflow, /key: bilisail-gradle-v1-linux-x64-[\s\S]*?restore-keys: \|\r?\n\s+bilisail-gradle-v1-linux-x64-/);
+});
+
 test('Gradle wrapper caches the pinned binary distribution with a verified checksum', () => {
   const properties = readFileSync('android/gradle/wrapper/gradle-wrapper.properties', 'utf8');
   assert.match(properties, /^distributionUrl=https\\:\/\/services\.gradle\.org\/distributions\/gradle-[\d.]+-bin\.zip\r?$/m);
