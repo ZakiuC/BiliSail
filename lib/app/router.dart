@@ -4,6 +4,7 @@ import '../features/playback/application/recommendation_playback_registry.dart';
 import '../shared/ui/recommendation_playback_scope.dart';
 import '../domain/recommendation_playback_context.dart';
 
+import 'package:bili_api/bili_api.dart' show messageWebTarget;
 import 'package:material_ui/material_ui.dart' hide SearchController;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,7 +12,6 @@ import 'package:go_router/go_router.dart';
 
 import '../shared/ui/app_dialog.dart';
 import '../shared/ui/app_notice.dart';
-import '../shared/ui/page_toolbar.dart';
 import '../domain/article_address.dart';
 import '../domain/video.dart';
 import '../features/downloads/domain/download_models.dart';
@@ -20,8 +20,9 @@ import '../features/downloads/presentation/downloads_screen.dart';
 import '../features/downloads/presentation/offline_screen.dart';
 import '../domain/user.dart';
 import '../core/platform/external_links.dart';
+import '../core/platform/bilibili_webview.dart';
 import '../core/platform/window_size_policy.dart';
-import '../core/presentation/page_back_scope.dart';
+import '../core/platform/macos_application_window.dart';
 import '../features/profile/domain/profile_repository.dart';
 import '../features/messages/application/messages_controller.dart';
 import '../features/messages/presentation/messages_screen.dart';
@@ -59,6 +60,7 @@ import '../features/library/presentation/history_screen.dart';
 import '../features/search/application/search_controller.dart';
 import '../features/search/presentation/search_screen.dart';
 import '../features/settings/presentation/settings_screen.dart';
+import '../features/settings/presentation/quick_setup_screen.dart';
 import '../features/video/presentation/video_screen.dart';
 import '../features/video/presentation/featured_video_screen.dart';
 import '../features/feed/application/featured_feed_controller.dart';
@@ -99,6 +101,7 @@ GoRouter createBiliRouter({
   WidgetBuilder? windowControlsBuilder,
   DragRegionBuilder? dragRegionBuilder,
   WorkspaceWindowBuilder? playbackWindowBuilder,
+  ValueChanged<String>? onWindowTitleChanged,
   VoidCallback? onActivateBrowser,
   Future<void> Function()? onExitRequested,
   String initialLocation = '/',
@@ -126,6 +129,27 @@ GoRouter createBiliRouter({
       observers: [?inputObserver?.child()],
       builder: (context, state, child) => Consumer(
         builder: (context, ref, _) {
+          // Keep the router's target, but don't mount any feed or player until
+          // the startup preferences (including guest identity) are final.
+          if (ref.watch(pendingQuickSetupProvider) case final entry?) {
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                // System Back traverses this nested navigator even before
+                // the workspace is ready. Its routes are empty placeholders.
+                Offstage(child: ExcludeFocus(child: child)),
+                QuickSetupScreen(
+                  entry: entry,
+                  captionInset: MacOSMainCaption.of(context)?.topInset ?? 0,
+                  windowControls: windowControlsBuilder?.call(context),
+                  dragRegion: dragRegionBuilder?.call(
+                    context,
+                    const SizedBox.expand(),
+                  ),
+                ),
+              ],
+            );
+          }
           final settings =
               ref.watch(settingsControllerProvider).value ??
               const AppSettings.defaults();
@@ -151,8 +175,10 @@ GoRouter createBiliRouter({
             appIcon: settings.appIcon,
             navigationBarMode: settings.navigationBarMode,
             showFeaturedNavigation: settings.showFeaturedNavigation,
+            showSidebarInPlaybackTabs: settings.showSidebarInPlaybackTabs,
             predictiveBackEnabled: settings.predictiveBackEnabled,
             sidebarStyle: settings.sidebarStyle,
+            wideTabAlignment: settings.wideTabAlignment,
             navigationBarBreakpoint:
                 settings.responsiveLayout.navigationBarBreakpoint,
             sidebarExpandedWidth:
@@ -175,6 +201,7 @@ GoRouter createBiliRouter({
             windowControlsBuilder: windowControlsBuilder,
             dragRegionBuilder: dragRegionBuilder,
             playbackWindowBuilder: playbackWindowBuilder,
+            onWindowTitleChanged: onWindowTitleChanged,
             onActivateBrowser: onActivateBrowser,
             onExitRequested: onExitRequested,
             pageScopeBuilder: (tab, child, openContentLink) =>
@@ -531,11 +558,15 @@ final class _WorkspacePage extends ConsumerWidget {
 
   Widget _featuredPage(BuildContext context, Uri location) => Consumer(
     builder: (context, ref, _) {
-      final repo = ref.watch(feedRepositoryProvider);
+      final settings = ref.watch(recommendationSettingsProvider);
+      final repo = ref.watch(
+        settings.featuredAsGuest
+            ? guestFeedRepositoryProvider
+            : feedRepositoryProvider,
+      );
       if (repo is! FeaturedFeedRepository) {
         return const StateView.empty(message: '精选服务暂不可用');
       }
-      final settings = ref.watch(recommendationSettingsProvider);
       final source = featuredSourceForPlatform(
         settings.featuredSource,
         Theme.of(context).platform,
@@ -590,9 +621,17 @@ final class _WorkspacePage extends ConsumerWidget {
       }
 
       return FeaturedVideoScreen(
+        onTitleChanged: WorkspacePageNavigation.maybeOf(context)
+            ?.updateMediaTitle,
         onSearchTag: (tag) => _searchVideoTag(context, tag),
         onReturnToVideo: returnsToVideo ? restoreVideo : null,
-        key: ValueKey((source, identityRevision, settings.filterKey, seed)),
+        key: ValueKey((
+          source,
+          identityRevision,
+          settings.featuredAsGuest,
+          settings.filterKey,
+          seed,
+        )),
         createController: () => FeaturedFeedController(
           repo as FeaturedFeedRepository,
           source,
@@ -649,14 +688,31 @@ final class _WorkspacePage extends ConsumerWidget {
       builder: (_) => const AccountDialog(),
     ),
     onOpenUser: (user) => context.openWorkspaceLink('/user/${user.value}'),
-    onOpenTarget: (target) => context.openBilibiliLink(
-      target,
-      openExternal: ProviderScope.containerOf(
-        context,
-        listen: false,
-      ).read(externalLinkOpenerProvider),
-    ),
+    onOpenTarget: (target) => _openMessageTarget(context, target),
   );
+
+  void _openMessageTarget(BuildContext context, Uri target) {
+    // Inline rich text may carry the same browser scheme as a card.
+    final link = target.scheme == 'bilibili' && target.host == 'browser'
+        ? messageWebTarget(target.toString())
+        : target;
+    if (link == null) return;
+    unawaited(
+      context.openBilibiliLink(
+        link,
+        openExternal: (uri) => _openMessagePage(context, uri),
+      ),
+    );
+  }
+
+  Future<bool> _openMessagePage(BuildContext context, Uri uri) async {
+    final container = ProviderScope.containerOf(context, listen: false);
+    if (!isMessagePage(uri)) {
+      return container.read(externalLinkOpenerProvider)(uri);
+    }
+    // A link visit is independent of the conversation's read cursor.
+    return container.read(messagePageOpenerProvider)(context, uri);
+  }
 
   Widget _settingsPage(BuildContext context, Uri uri) {
     final origin = Uri.tryParse(uri.queryParameters['returnTo'] ?? '');
@@ -669,37 +725,19 @@ final class _WorkspacePage extends ConsumerWidget {
       if (canReturn) context.go(origin.toString());
     }
 
-    return PageBackHandler(
-      enabled: canReturn,
-      onBack: () {
-        back();
-        return true;
-      },
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (canReturn && !PageToolbarLeading.integratedOf(context))
-            BackButton(onPressed: back),
-          Expanded(
-            child: SettingsScreen(
-              key: PageStorageKey('settings-${tab.id}'),
-              category: SettingsCategory.fromName(
-                uri.queryParameters['section'],
-              ),
-              onCategoryChanged: (category) => context.go(
-                Uri(
-                  path: '/settings',
-                  queryParameters: {
-                    ...uri.queryParameters,
-                    'tab': tab.id,
-                    'section': category.name,
-                  },
-                ).toString(),
-              ),
-            ),
-          ),
-        ],
-      ),
+    final section = uri.queryParameters['section'];
+    void go(SettingsCategory? category) {
+      final query = {...uri.queryParameters, 'tab': tab.id}..remove('section');
+      if (category != null) query['section'] = category.name;
+      context.go(Uri(path: '/settings', queryParameters: query).toString());
+    }
+
+    return SettingsScreen(
+      key: PageStorageKey('settings-${tab.id}'),
+      category: section == null ? null : SettingsCategory.fromName(section),
+      onCategoryChanged: go,
+      onDirectory: () => go(null),
+      onExit: canReturn ? back : null,
     );
   }
 
@@ -999,6 +1037,10 @@ final class _WorkspacePage extends ConsumerWidget {
                     },
                     playerBuilder: (context, task) => _workspacePlayer(
                       context,
+                      workspaceMediaTitle(
+                        task.item.video.title,
+                        task.item.part.title,
+                      ),
                       () =>
                           offlinePlayerBuilder?.call(context, task) ??
                           const StateView.empty(message: '离线播放服务未配置'),
@@ -1033,6 +1075,10 @@ final class _WorkspacePage extends ConsumerWidget {
                     playerBuilder: (context, season, episode) =>
                         _workspacePlayer(
                           context,
+                          workspaceMediaTitle(
+                            season.title,
+                            episode.displayTitle,
+                          ),
                           () =>
                               pgcPlayerBuilder?.call(
                                 context,
@@ -1085,6 +1131,7 @@ final class _WorkspacePage extends ConsumerWidget {
                     composerBuilder: liveComposerBuilder,
                     playerBuilder: (context, id, room) => _workspacePlayer(
                       context,
+                      room?.title ?? '',
                       () =>
                           livePlayerBuilder?.call(context, id, room) ??
                           const StateView.empty(message: '直播播放服务未配置'),
@@ -1168,6 +1215,10 @@ final class _WorkspacePage extends ConsumerWidget {
                           playerBuilder: (context, detail, part) =>
                               _workspacePlayer(
                                 context,
+                                workspaceMediaTitle(
+                                  detail.summary.title,
+                                  detail.parts.length > 1 ? part.title : null,
+                                ),
                                 () => playerBuilder(context, detail, part),
                               ),
                           actionsBuilder: actionsBuilder,
@@ -1308,13 +1359,20 @@ final class _WorkspacePage extends ConsumerWidget {
   }
 }
 
-Widget _workspacePlayer(BuildContext context, Widget Function() build) =>
-    WorkspaceMediaPermission.isAllowed(context)
-    ? build()
-    : const ColoredBox(
-        key: ValueKey('workspace-preview-player'),
-        color: Colors.black,
-      );
+Widget _workspacePlayer(
+  BuildContext context,
+  String title,
+  Widget Function() build,
+) {
+  if (!WorkspaceMediaPermission.isAllowed(context)) {
+    return const ColoredBox(
+      key: ValueKey('workspace-preview-player'),
+      color: Colors.black,
+    );
+  }
+  WorkspacePageNavigation.maybeOf(context)?.updateMediaTitle?.call(title);
+  return build();
+}
 
 /// Visibility updates only the input registration, not the page factory.
 class _PageCommandTarget extends StatelessWidget {

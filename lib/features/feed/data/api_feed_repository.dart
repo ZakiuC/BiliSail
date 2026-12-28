@@ -7,6 +7,7 @@ import 'package:bili_api/bili_api.dart';
 import '../../../shared/data/video_access_mapper.dart';
 
 import '../../../core/network/api_requests.dart';
+import '../../../core/network/app_client_profile.dart';
 import '../../../domain/page_result.dart';
 import '../../../domain/request_cancellation.dart';
 import '../../../domain/video.dart';
@@ -27,8 +28,27 @@ class ApiFeedRepository
         DesktopRecommendationFeedRepository,
         FeaturedFeedRepository,
         RecommendationReportingRepository,
-        RecommendationFeedbackRepository {
-  ApiFeedRepository(this.api, this.requests, {this.appIdentity});
+        VideoFeedbackRepository {
+  ApiFeedRepository(this.api, this.requests, {this.appIdentity})
+    : asGuest = false;
+
+  // Isolate all Web requests, including device preparation, WBI and reports.
+  // Only device information and the session cancellation scope are shared.
+  ApiFeedRepository.guest(
+    BiliApiClient source,
+    this.requests, {
+    required this.appIdentity,
+    ApiTransport? transport,
+  }) : asGuest = true,
+       api = BiliApiClient(
+         transport: transport,
+         sessionProvider: requests,
+         prepareWebRequests: source.prepareWebRequests,
+         loadWebDevice: source.loadWebDevice,
+         loadAppDevice: source.loadAppDevice,
+       );
+
+  final bool asGuest;
   final AppRecommendationIdentityStore? appIdentity;
   final BiliApiClient api;
   final ApiRequests requests;
@@ -51,6 +71,7 @@ class ApiFeedRepository
     if (events.any(
       (e) =>
           e.card.epoch != context.sessionEpoch ||
+          e.card.asGuest != asGuest ||
           e.card.source != card.source ||
           e.card.identityRevision != card.identityRevision,
     )) {
@@ -62,7 +83,9 @@ class ApiFeedRepository
     final device = mobile
         ? await api.appDeviceInfo(context: context)
         : const AppDeviceInfo();
-    final identity = mobile ? await store?.requestIdentity() : null;
+    final identity = mobile
+        ? await store?.requestIdentity(asGuest: asGuest)
+        : null;
     if (mobile &&
         (identity == null || identity.revision != card.identityRevision)) {
       return;
@@ -90,6 +113,7 @@ class ApiFeedRepository
           ),
       ],
       desktop: card.source == RecommendationSource.desktop,
+      profile: (identity?.clientKind).apiProfile,
       appBuvid: identity?.buvid,
       appMid: identity?.accountMid,
       appDevice: device,
@@ -99,6 +123,82 @@ class ApiFeedRepository
 
   @override
   String get feedbackScope => 'session:${requests.sessionEpoch}';
+
+  @override
+  Future<RecommendationFeedback> videoFeedback({
+    required String aid,
+    required String ownerMid,
+    required String trackId,
+    required bool story,
+    RecommendationFeedback? storyCard,
+    required String fromSpmid,
+    required RequestCancellation cancellation,
+  }) => requests.run((context) async {
+    final store = appIdentity;
+    final identity = await store?.requestIdentity();
+    final token = identity?.accessToken;
+    // Older Cookie-only sessions can still use the two Web feedback options.
+    if (identity == null || token == null) {
+      return RecommendationFeedback(
+        aid: aid,
+        goto: 'av',
+        trackId: trackId,
+        ownerMid: ownerMid,
+      );
+    }
+    if (story && storyCard != null && storyCard.aid == aid) {
+      if (storyCard.identityRevision != identity.revision) {
+        throw const AppFailure(AppFailureKind.cancelled, '请求已取消');
+      }
+      return storyCard;
+    }
+    final reasons =
+        await AppRecommendationClient(
+          api,
+          profile: identity.clientKind.apiProfile,
+        ).videoFeedbackReasons(
+          aid: aid,
+          buvid: identity.buvid,
+          accessToken: token,
+          appAccountMid: identity.accountMid,
+          context: context,
+        );
+    if (identity.revision != store?.revision) {
+      throw const ApiFailure(
+        ApiFailureCategory.cancelled,
+        'video_feedback_reasons',
+      );
+    }
+    return RecommendationFeedback.app(
+      aid: aid,
+      goto: story ? 'vertical_av' : 'av',
+      trackId: trackId,
+      ownerMid: ownerMid,
+      identityRevision: identity.revision,
+      videoSpmid: story ? _storySpmid : 'united.player-video-detail.0.0',
+      fromSpmid: fromSpmid,
+      reasons: reasons.map(_mapFeedbackReason).toList(),
+    );
+  }, cancellation: cancellation);
+
+  static const _storySpmid = 'main.ugc-video-detail-vertical.0.0';
+
+  static RecommendationFeedbackReason _mapFeedbackReason(
+    ApiAppFeedbackReason reason,
+  ) => RecommendationFeedbackReason(
+    id: reason.id,
+    name: reason.name,
+    kind: reason.kind == ApiAppFeedbackKind.dislike
+        ? RecommendationFeedbackReasonKind.dislike
+        : RecommendationFeedbackReasonKind.feedback,
+    target: reason.targetsUploader
+        ? RecommendationFeedbackTarget.uploader
+        : RecommendationFeedbackTarget.content,
+    mid: reason.mid,
+    rid: reason.rid,
+    tagId: reason.tagId,
+    toast: reason.toast,
+  );
 
   @override
   Future<void> rejectRecommendation(
@@ -138,17 +238,29 @@ class ApiFeedRepository
           );
         }
         final reason = feedback.selectedReason;
-        await AppRecommendationClient(api).feedback(
+        await AppRecommendationClient(
+          api,
+          profile: identity.clientKind.apiProfile,
+        ).feedback(
           aid: feedback.aid,
           buvid: identity.buvid,
           accessToken: token,
           goto: feedback.goto,
+          appAccountMid: feedback.videoSpmid == null
+              ? null
+              : identity.accountMid,
+          spmid: feedback.videoSpmid,
+          fromSpmid: feedback.fromSpmid,
+          trackId: feedback.trackId,
           undo: undo,
           reason: reason == null
               ? null
               : ApiAppFeedbackReason(
                   id: reason.id,
                   name: reason.name,
+                  mid: reason.mid,
+                  rid: reason.rid,
+                  tagId: reason.tagId,
                   kind: reason.kind == RecommendationFeedbackReasonKind.dislike
                       ? ApiAppFeedbackKind.dislike
                       : ApiAppFeedbackKind.feedback,
@@ -207,16 +319,20 @@ class ApiFeedRepository
           refresh: refresh,
           context: context,
         ),
+        source: RecommendationSource.desktop,
       );
     }
     final store = appIdentity;
     if (source != FeaturedSource.mobile || store == null) {
       throw const ApiFailure(ApiFailureCategory.unavailable, 'story_featured');
     }
-    final identity = await store.requestIdentity();
+    final identity = await store.requestIdentity(asGuest: asGuest);
     final card = seed?.storyCard;
+    final fromSpmid =
+        card?.fromSpmid ?? (seed == null ? '' : 'main.ugc-video-detail.0.0');
     try {
       final page = await api.getStoryFeatured(
+        profile: identity.clientKind.apiProfile,
         batch: batch,
         buvid: identity.buvid,
         accessToken: identity.accessToken,
@@ -225,22 +341,22 @@ class ApiFeedRepository
         bvid: seed?.video.value,
         aid: seed?.aid,
         cid: seed?.cid,
-        trackId: seed?.trackId,
+        trackId: asGuest ? null : seed?.trackId,
         from: card?.from ?? 6,
-        fromSpmid:
-            card?.fromSpmid ??
-            (seed == null ? '' : 'main.ugc-video-detail.0.0'),
-        spmid: seed == null
-            ? 'main.switch-mode.story.0'
-            : 'main.ugc-video-detail-vertical.0.0',
+        fromSpmid: fromSpmid,
+        spmid: seed == null ? 'main.switch-mode.story.0' : _storySpmid,
         requestFrom: card?.requestFrom ?? 0,
         goto: card?.goto ?? '',
-        storyParam: card?.storyParam ?? '',
+        storyParam: asGuest ? '' : card?.storyParam ?? '',
       );
       if (identity.revision != store.revision) {
         throw const ApiFailure(ApiFailureCategory.cancelled, 'story_featured');
       }
-      return _mapPage(page);
+      return _mapPage(
+        page,
+        storyRevision: identity.revision,
+        storyFromSpmid: fromSpmid,
+      );
     } on ApiFailure catch (failure) {
       if (failure.category == ApiFailureCategory.authentication &&
           identity.accessToken != null &&
@@ -263,31 +379,35 @@ class ApiFeedRepository
     if (store == null) {
       throw const ApiFailure(ApiFailureCategory.unavailable, 'app_recommended');
     }
-    final identity = await store.requestIdentity();
+    final identity = await store.requestIdentity(asGuest: asGuest);
     ApiPage<ApiAppRecommendation> result;
     try {
-      result = await AppRecommendationClient(api).load(
-        cursor: request.cursor,
-        column: request.column,
-        reason: switch (request.reason) {
-          AppRecommendationLoadReason.initial =>
-            ApiAppRecommendationLoadReason.initial,
-          AppRecommendationLoadReason.tabClick =>
-            ApiAppRecommendationLoadReason.tabClick,
-          AppRecommendationLoadReason.pullDown =>
-            ApiAppRecommendationLoadReason.pullDown,
-          AppRecommendationLoadReason.refreshButton =>
-            ApiAppRecommendationLoadReason.refreshButton,
-          AppRecommendationLoadReason.loadMore =>
-            ApiAppRecommendationLoadReason.loadMore,
-          AppRecommendationLoadReason.identityChanged =>
-            ApiAppRecommendationLoadReason.identityChanged,
-        },
-        buvid: identity.buvid,
-        accessToken: identity.accessToken,
-        appAccountMid: identity.accountMid,
-        context: context,
-      );
+      result =
+          await AppRecommendationClient(
+            api,
+            profile: identity.clientKind.apiProfile,
+          ).load(
+            cursor: request.cursor,
+            column: request.column,
+            reason: switch (request.reason) {
+              AppRecommendationLoadReason.initial =>
+                ApiAppRecommendationLoadReason.initial,
+              AppRecommendationLoadReason.tabClick =>
+                ApiAppRecommendationLoadReason.tabClick,
+              AppRecommendationLoadReason.pullDown =>
+                ApiAppRecommendationLoadReason.pullDown,
+              AppRecommendationLoadReason.refreshButton =>
+                ApiAppRecommendationLoadReason.refreshButton,
+              AppRecommendationLoadReason.loadMore =>
+                ApiAppRecommendationLoadReason.loadMore,
+              AppRecommendationLoadReason.identityChanged =>
+                ApiAppRecommendationLoadReason.identityChanged,
+            },
+            buvid: identity.buvid,
+            accessToken: identity.accessToken,
+            appAccountMid: identity.accountMid,
+            context: context,
+          );
     } on ApiFailure catch (failure) {
       if (failure.category == ApiFailureCategory.authentication &&
           identity.accessToken != null &&
@@ -352,6 +472,8 @@ class ApiFeedRepository
             ),
             recommendationCard: RecommendationCard(
               source: RecommendationSource.app,
+              isVideo: isVideo,
+              asGuest: asGuest,
               epoch: epoch,
               identityRevision: identity.revision,
               id: item.param,
@@ -400,20 +522,7 @@ class ApiFeedRepository
               goto: item.cardGoto,
               ownerMid: video.ownerMid ?? '0',
               identityRevision: identity.revision,
-              reasons: item.reasons
-                  .map(
-                    (reason) => RecommendationFeedbackReason(
-                      id: reason.id,
-                      name: reason.name,
-                      kind: reason.kind == ApiAppFeedbackKind.dislike
-                          ? RecommendationFeedbackReasonKind.dislike
-                          : RecommendationFeedbackReasonKind.feedback,
-                      target: reason.targetsUploader
-                          ? RecommendationFeedbackTarget.uploader
-                          : RecommendationFeedbackTarget.content,
-                    ),
-                  )
-                  .toList(),
+              reasons: item.reasons.map(_mapFeedbackReason).toList(),
             ),
           );
         }),
@@ -719,11 +828,14 @@ class ApiFeedRepository
     RecommendationSource? source,
     int? epoch,
     int? freshType,
+    int? storyRevision,
+    String storyFromSpmid = '',
   }) => PageResult(
     items: result.items
         .map(
           (item) => VideoSummary(
             id: VideoId(item.bvid),
+            aid: item.aid,
             access: mapVideoAccess(item.access),
             previewCid: item.previewCid,
             title: item.title,
@@ -753,6 +865,7 @@ class ApiFeedRepository
               final feedback? when source != null && epoch != null =>
                 RecommendationCard(
                   source: source,
+                  asGuest: asGuest,
                   epoch: epoch,
                   id: feedback.aid,
                   goto: feedback.goto,
@@ -764,15 +877,28 @@ class ApiFeedRepository
                 ),
               _ => null,
             },
-            recommendationFeedback: switch (item.recommendationFeedback) {
-              final feedback? => RecommendationFeedback(
-                aid: feedback.aid,
-                goto: feedback.goto,
-                trackId: feedback.trackId,
-                ownerMid: feedback.ownerMid,
-                source: source ?? RecommendationSource.web,
-              ),
-              null => null,
+            recommendationFeedback: switch (item) {
+              ApiVideoSummary(:final aid?, storyFeedback: final story?)
+                  when storyRevision != null && story.reasons.isNotEmpty =>
+                RecommendationFeedback.app(
+                  aid: aid,
+                  goto: story.goto,
+                  trackId: item.featuredTrackId ?? '',
+                  ownerMid: item.ownerMid ?? '0',
+                  identityRevision: storyRevision,
+                  videoSpmid: _storySpmid,
+                  fromSpmid: storyFromSpmid,
+                  reasons: story.reasons.map(_mapFeedbackReason).toList(),
+                ),
+              ApiVideoSummary(recommendationFeedback: final feedback?) =>
+                RecommendationFeedback(
+                  aid: feedback.aid,
+                  goto: feedback.goto,
+                  trackId: feedback.trackId,
+                  ownerMid: feedback.ownerMid,
+                  source: source ?? RecommendationSource.web,
+                ),
+              _ => null,
             },
           ),
         )

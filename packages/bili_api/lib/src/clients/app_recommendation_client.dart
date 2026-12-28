@@ -5,7 +5,8 @@ import '../video_identifiers.dart';
 import '../app_profile.dart';
 
 final class AppRecommendationClient {
-  AppRecommendationClient(this.api);
+  AppRecommendationClient(this.api, {this.profile = ApiAppProfile.phone});
+  final ApiAppProfile profile;
   final BiliApiClient api;
 
   /// [column] selects the request layout. [standardCover] defaults it to 2 or 1
@@ -35,22 +36,23 @@ final class AppRecommendationClient {
     final data = await api.requestAppJson(
       '/x/v2/feed/index',
       {
-        'build': AndroidPhoneProfile.build,
-        'mobi_app': AndroidPhoneProfile.mobiApp,
+        'build': profile.build,
+        'mobi_app': profile.mobiApp,
         'platform': 'android',
         'c_locale': 'zh_CN',
         's_locale': 'zh_CN',
         'splash_id': '',
         'channel': 'master',
         'column': '$requestedColumn',
-        'device': 'phone',
-        'device_name': AndroidPhoneProfile.deviceName(device),
+        'device': profile.deviceClass,
+        'device_name': profile.deviceName(device),
         'device_type': '0',
         'disable_rcmd': '0',
         'flush': '${reason.flush}',
         'idx': cursor,
         'pull': '${reason.pull}',
-        if (reason == ApiAppRecommendationLoadReason.initial)
+        if (profile == ApiAppProfile.phone &&
+            reason == ApiAppRecommendationLoadReason.initial)
           'open_event': 'cold',
         'fnval': '976',
         'fnver': '0',
@@ -63,9 +65,10 @@ final class AppRecommendationClient {
         'qn': '32',
         'recsys_mode': '0',
         'voice_balance': '0',
-        'statistics': AndroidPhoneProfile.statistics,
+        'statistics': profile.statistics,
       },
       endpoint: 'app_recommended',
+      profile: profile,
       buvid: buvid,
       accessToken: accessToken,
       appAccountMid: appAccountMid,
@@ -113,18 +116,56 @@ final class AppRecommendationClient {
     );
   }
 
+  Future<List<ApiAppFeedbackReason>> videoFeedbackReasons({
+    required String aid,
+    required String buvid,
+    required String accessToken,
+    required String? appAccountMid,
+    ApiRequestContext? context,
+  }) async {
+    if (_id(aid) == null) throw ArgumentError('Invalid video ID');
+    final data = await api.requestAppJson(
+      '/x/v2/view',
+      {
+        'aid': aid,
+        'build': profile.build,
+        'mobi_app': profile.mobiApp,
+        'platform': 'android',
+      },
+      endpoint: 'video_feedback_reasons',
+      profile: profile,
+      buvid: buvid,
+      accessToken: accessToken,
+      appAccountMid: appAccountMid,
+      context: context,
+    );
+    if (_id(data['aid']) != aid) {
+      throw const ApiFailure(
+        ApiFailureCategory.protocol,
+        'video_feedback_reasons',
+      );
+    }
+    return ApiAppFeedbackReason.forVideo(data);
+  }
+
   Future<void> feedback({
     required String aid,
     required String buvid,
     required String accessToken,
     String goto = 'av',
+    String? appAccountMid,
+    String? spmid,
+    String fromSpmid = '',
+    String trackId = '',
     ApiAppFeedbackReason? reason,
     required bool undo,
     ApiRequestContext? context,
   }) async {
     if (!RegExp(r'^[1-9][0-9]{0,19}$').hasMatch(aid) ||
         !RegExp(r'^[a-zA-Z][a-zA-Z0-9_]{0,63}$').hasMatch(goto) ||
-        (!undo && reason == null)) {
+        (!undo && reason == null) ||
+        trackId.length > 2048 ||
+        fromSpmid.length > 128) {
       throw ArgumentError('Missing App feedback identity');
     }
     await api.requestAppJson(
@@ -132,8 +173,17 @@ final class AppRecommendationClient {
       {
         'id': aid,
         'goto': goto,
-        'build': '1',
-        'mobi_app': 'android',
+        'build': spmid == null ? '1' : profile.build,
+        'mobi_app': profile.mobiApp,
+        if (spmid != null) ...{
+          'platform': 'android',
+          'spmid': spmid,
+          'from_spmid': fromSpmid,
+          'track_id': trackId,
+          'mid': ?reason?.mid,
+          'rid': ?reason?.rid,
+          'tag_id': ?reason?.tagId,
+        },
         if (!undo && reason != null)
           (reason.kind == ApiAppFeedbackKind.dislike
                   ? 'reason_id'
@@ -141,13 +191,15 @@ final class AppRecommendationClient {
               reason.id,
       },
       endpoint: undo ? 'app_feedback_undo' : 'app_feedback',
+      appAccountMid: appAccountMid,
+      profile: profile,
       buvid: buvid,
       accessToken: accessToken,
       context: context,
     );
   }
 
-  static ApiAppRecommendation? _parse(
+  ApiAppRecommendation? _parse(
     Map<String, Object?> entry,
     int position, {
     required bool standardCover,
@@ -239,8 +291,11 @@ final class AppRecommendationClient {
         followLabels.contains(legacyReason);
     final trackValues = navigation?.queryParametersAll['trackid'];
     final cover = _image(entry['cover']);
-    // Pegasus supplies the small card's cover in the requested layout.
-    final smallCover = standardCover && entry['card_type'] == 'small_cover_v2';
+    // Only phone Pegasus uses the regular small-card image as a 4:3 cover.
+    final smallCover =
+        profile == ApiAppProfile.phone &&
+        standardCover &&
+        entry['card_type'] == 'small_cover_v2';
     return ApiAppRecommendation(
       aid: aid,
       cardGoto: cardGoto,

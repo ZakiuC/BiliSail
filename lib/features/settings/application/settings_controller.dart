@@ -14,6 +14,32 @@ final settingsRepositoryProvider = Provider<SettingsRepository>(
       throw UnimplementedError('SettingsRepository must be provided by app'),
 );
 
+final networkQualitySupportedProvider = Provider<bool>((ref) => false);
+
+final quickSetupRepositoryProvider = Provider<QuickSetupRepository?>(
+  (ref) => null,
+);
+final quickSetupStartupProvider =
+    AsyncNotifierProvider<QuickSetupStartup, QuickSetupEntry>(
+      QuickSetupStartup.new,
+    );
+
+final pendingQuickSetupProvider = Provider<QuickSetupEntry?>((ref) {
+  final entry = ref.watch(quickSetupStartupProvider).value;
+  if (entry == null || entry == QuickSetupEntry.handled) return null;
+  return ref.watch(settingsControllerProvider).hasValue ? entry : null;
+});
+
+final class QuickSetupStartup extends AsyncNotifier<QuickSetupEntry> {
+  @override
+  FutureOr<QuickSetupEntry> build() {
+    final repository = ref.watch(quickSetupRepositoryProvider);
+    return repository?.quickSetupEntry() ?? QuickSetupEntry.handled;
+  }
+
+  void enterWorkspace() => state = const AsyncData(QuickSetupEntry.handled);
+}
+
 final settingsDefaultsProvider = Provider<AppSettings>(
   (ref) => const AppSettings.defaults(),
 );
@@ -27,6 +53,26 @@ final settingsControllerProvider =
       SettingsController.new,
     );
 
+// The UI updates optimistically. A failed guest opt-out must never cause
+// the next feed request to carry account credentials.
+final savedRecommendationsProvider = Provider<RecommendationSettings?>((ref) {
+  ref.watch(settingsControllerProvider);
+  return ref
+      .read(settingsControllerProvider.notifier)
+      ._persisted
+      ?.recommendations;
+});
+
+// Only prune retained messages once disabling retention has been saved.
+final savedKeepLiveSuperChatsProvider = Provider<bool>((ref) {
+  ref.watch(settingsControllerProvider);
+  return ref
+          .read(settingsControllerProvider.notifier)
+          ._persisted
+          ?.keepLiveSuperChats ??
+      false;
+});
+
 final class SettingsController extends AsyncNotifier<AppSettings> {
   Future<void> _writeQueue = Future<void>.value();
   AppSettings? _persisted;
@@ -34,6 +80,46 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
   int _interfaceRevision = 0;
   int _shortcutCommitRevision = 0;
   bool iconRestoreFailed = false;
+  Future<void>? _setupWrite;
+
+  /// Commit only the user's edits against the last successful write. Unlike
+  /// ordinary toggles, a draft never becomes visible before storage succeeds.
+  Future<void> commitQuickSetup({
+    AppSettings Function(AppSettings)? apply,
+    QuickSetupOutcome? outcome,
+  }) async {
+    if (_setupWrite != null) throw StateError('Quick setup already saving');
+    final write = _writeQueue.then((_) async {
+      final saved = _persisted;
+      if (!ref.mounted || saved == null) {
+        throw StateError('Settings unavailable');
+      }
+      final next = outcome == QuickSetupOutcome.skipped
+          ? null
+          : apply?.call(saved).normalized();
+      if (outcome != null) {
+        final repository = ref.read(quickSetupRepositoryProvider);
+        if (repository == null) throw StateError('Quick setup unavailable');
+        await repository.finishQuickSetup(outcome, next);
+      } else if (next != null) {
+        await ref.read(settingsRepositoryProvider).save(next);
+      }
+      if (next != null) {
+        _persisted = next;
+        if (ref.mounted) state = AsyncData(next);
+      }
+    });
+    _writeQueue = write.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    _setupWrite = _writeQueue;
+    try {
+      await write;
+    } finally {
+      _setupWrite = null;
+    }
+  }
 
   @override
   Future<AppSettings> build() async {
@@ -60,6 +146,7 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
   }
 
   Future<void> setShortcuts(ShortcutSettings value) async {
+    if (_setupWrite case final pending?) await pending;
     if (value.conflict case final String conflict) {
       throw ArgumentError(conflict);
     }
@@ -106,6 +193,8 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((current) => current.copyWith(tvSafeInsetPercent: value));
   Future<void> setPredictiveBackEnabled(bool value) =>
       update((current) => current.copyWith(predictiveBackEnabled: value));
+  Future<void> setTransitionAnimations(bool value) =>
+      update((current) => current.copyWith(transitionAnimations: value));
   Future<void> setCloseTabOnMiddleClick(bool value) =>
       update((current) => current.copyWith(closeTabOnMiddleClick: value));
   Future<void> setCloseTabOnRightClick(bool value) =>
@@ -116,10 +205,14 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((current) => current.copyWith(navigationBarMode: value));
   Future<void> setShowFeaturedNavigation(bool value) =>
       update((current) => current.copyWith(showFeaturedNavigation: value));
+  Future<void> setShowSidebarInPlaybackTabs(bool value) =>
+      update((current) => current.copyWith(showSidebarInPlaybackTabs: value));
   Future<void> setFullTextTooltips(bool value) =>
       update((current) => current.copyWith(fullTextTooltips: value));
   Future<void> setSidebarStyle(SidebarStyle value) =>
       update((current) => current.copyWith(sidebarStyle: value));
+  Future<void> setWideTabAlignment(WideTabAlignment value) =>
+      update((current) => current.copyWith(wideTabAlignment: value));
   Future<void> setSidebarCollapsed(bool value) =>
       update((current) => current.copyWith(sidebarCollapsed: value));
   Future<void> setCardCoverRatio(CardCoverGroup group, CardCoverRatio value) =>
@@ -209,6 +302,8 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((current) => current.copyWith(recordSearchHistory: value));
   Future<void> setCheckPrereleaseUpdates(bool value) =>
       update((current) => current.copyWith(checkPrereleaseUpdates: value));
+  Future<void> setUpdateMirror(String value) =>
+      update((current) => current.copyWith(updateMirror: value));
   Future<void> setWheelDampingRatio(double value) =>
       update((current) => current.copyWith(wheelDampingRatio: value));
   Future<void> setWheelScrollAnimation(WheelScrollAnimation value) =>
@@ -230,12 +325,18 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
   );
   Future<void> setDanmakuEnabled(bool value) =>
       update((current) => current.copyWith(danmakuEnabled: value));
+  Future<void> setKeepLiveSuperChats(bool value) =>
+      update((current) => current.copyWith(keepLiveSuperChats: value));
   Future<void> setShowCollapsedProgress(bool value) =>
       update((current) => current.copyWith(showCollapsedProgress: value));
+  Future<void> setQuickFavorite(bool value) =>
+      update((current) => current.copyWith(quickFavorite: value));
   Future<void> setHighEnergyProgressEnabled(bool value) =>
       update((current) => current.copyWith(highEnergyProgressEnabled: value));
   Future<void> setPlayerControlsMode(PlayerControlsMode value) =>
       update((current) => current.copyWith(playerControlsMode: value));
+  Future<void> setPlayerDoubleTapAction(PlayerDoubleTapAction value) =>
+      update((current) => current.copyWith(playerDoubleTapAction: value));
   Future<void> setFeaturedOverlayBackgroundOpacity(double value) => update(
     (current) => current.copyWith(featuredOverlayBackgroundOpacity: value),
   );
@@ -256,8 +357,18 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       update((current) => current.copyWith(autoPlay: value));
   Future<void> setFeaturedAutoPlay(bool value) =>
       update((current) => current.copyWith(featuredAutoPlay: value));
+
+  Future<void> setFeaturedAutoAdvance(bool value) =>
+      update((current) => current.copyWith(featuredAutoAdvance: value));
   Future<void> setBackgroundPlayback(bool value) =>
       update((current) => current.copyWith(backgroundPlayback: value));
+  Future<void> setWindowsMediaControls(bool value) => _updateSettings(
+    (current) => current.copyWith(windowsMediaControls: value),
+    commitsMediaControls: true,
+  );
+
+  Future<void> setAllowAudioMixing(bool value) =>
+      update((current) => current.copyWith(allowAudioMixing: value));
   Future<void> setDefaultShowComments(bool value) =>
       update((current) => current.copyWith(defaultShowComments: value));
   Future<void> setAutoCollapsePlaybackSidebar(bool value) =>
@@ -265,10 +376,8 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
   Future<void> setVideoCardHoverPlayback(bool value) =>
       update((current) => current.copyWith(videoCardHoverPlayback: value));
 
-  Future<void> setContinuousRelatedPlayback(bool value) =>
-      update((current) => current.copyWith(continuousRelatedPlayback: value));
-  Future<void> setContinuousPlayback(bool value) =>
-      update((current) => current.copyWith(continuousPlayback: value));
+  Future<void> setVideoContinuation(VideoContinuation value) =>
+      update((current) => current.copyWith(videoContinuation: value));
   Future<void> setPlaybackMode(PlaybackMode value) =>
       update((current) => current.copyWith(playbackMode: value));
   Future<void> setResumePlayback(bool value) =>
@@ -430,6 +539,7 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
       shortcuts: defaults.shortcuts,
       commitsInterface: true,
       commitsHdr: true,
+      commitsMediaControls: true,
       appIcon:
           ref.read(appIconServiceProvider).surface == AppIconSurface.unsupported
           ? null
@@ -449,7 +559,9 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
     AppIconPreference? appIcon,
     bool commitsInterface = false,
     bool commitsHdr = false,
+    bool commitsMediaControls = false,
   }) async {
+    if (_setupWrite case final pending?) await pending;
     final previous = state.asData?.value ?? await future;
     final shortcutRevision = _shortcutCommitRevision;
     final candidate = cb(previous);
@@ -459,6 +571,9 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
     final revision = ++_revision;
     final writesHdr =
         commitsHdr || next.windowsHdrSwitch != previous.windowsHdrSwitch;
+    final writesMediaControls =
+        commitsMediaControls ||
+        next.windowsMediaControls != previous.windowsMediaControls;
     final writesInterface =
         commitsInterface ||
         next.androidInterfaceMode != previous.androidInterfaceMode;
@@ -469,6 +584,8 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
         appIcon: visible.appIcon,
         // A failed preference write must not blank the user's monitor.
         windowsHdrSwitch: visible.windowsHdrSwitch,
+        // Never publish media metadata for an unsaved opt-in.
+        windowsMediaControls: visible.windowsMediaControls,
         androidInterfaceMode: writesInterface
             ? next.androidInterfaceMode
             : visible.androidInterfaceMode,
@@ -492,6 +609,9 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
         windowsHdrSwitch: writesHdr
             ? next.windowsHdrSwitch
             : _persisted?.windowsHdrSwitch,
+        windowsMediaControls: writesMediaControls
+            ? next.windowsMediaControls
+            : _persisted?.windowsMediaControls,
         androidInterfaceMode: writesInterface
             ? next.androidInterfaceMode
             : _persisted?.androidInterfaceMode,
@@ -516,6 +636,7 @@ final class SettingsController extends AsyncNotifier<AppSettings> {
           state.requireValue.copyWith(
             appIcon: persisted.appIcon,
             windowsHdrSwitch: persisted.windowsHdrSwitch,
+            windowsMediaControls: persisted.windowsMediaControls,
           ),
         );
         if (appIcon != null) iconRestoreFailed = false;

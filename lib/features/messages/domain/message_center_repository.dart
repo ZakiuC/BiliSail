@@ -92,6 +92,7 @@ final class ClearConversationsResult {
 abstract interface class MessageCenterRepository {
   String get accountScope;
   int get sessionEpoch;
+  bool get supportsAppFolders;
   Future<MessageCenterSettings> settings({
     required RequestCancellation cancellation,
   });
@@ -139,6 +140,10 @@ abstract interface class MessageCenterRepository {
     InboxEntry entry,
     int reason,
     String text, {
+    required RequestCancellation cancellation,
+  });
+  Future<void> clearPageUnread(
+    MessageAssistantKind? folder, {
     required RequestCancellation cancellation,
   });
   Future<MarkPrivateReadResult> markAllPrivateRead(

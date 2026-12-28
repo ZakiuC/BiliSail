@@ -80,18 +80,44 @@ class MessageRepositoryFake implements MessageRepository {
   Object? inboxFailure;
   Object? threadFailure;
   Object? unreadFailure;
+  InboxUnread? summary;
+  Completer<void>? summaryPending;
+  int homeReads = 0;
+  Completer<InboxUnread>? homePending;
   Map<InboxSection, int> counts = {InboxSection.private: 3};
   RequestCancellation? inboxRead, threadRead, writeRead;
   int sends = 0, marks = 0, reads = 0, systemMarks = 0, unreadReads = 0;
   String? lastText, lastAck, lastSystemCursor;
-  InboxEntry? lastThread, lastSend;
+  final recalls = <String?>[];
   @override
-  Future<Map<InboxSection, int>> unread({
+  Future<void> recall(
+    InboxEntry entry,
+    PrivateMessage message, {
     required RequestCancellation cancellation,
   }) async {
+    recalls.add(message.messageKey);
+    writeRead = cancellation;
+    if (writeFailure case final error?) throw error;
+    await writePending?.future;
+  }
+
+  InboxEntry? lastThread, lastSend, lastMarked;
+  @override
+  Future<InboxUnread> unread({
+    bool home = false,
+    required RequestCancellation cancellation,
+  }) async {
+    if (home) {
+      homeReads++;
+      if (homePending case final pending?) return pending.future;
+      return InboxUnread(counts);
+    }
     unreadReads++;
     if (unreadFailure case final error?) throw error;
-    return unreadPending?.future ?? Map.unmodifiable(counts);
+    if (summaryPending case final wait?) await wait.future;
+    final pending = unreadPending;
+    final source = pending == null ? counts : await pending.future;
+    return summary ?? InboxUnread({...source}..remove(InboxSection.private));
   }
 
   @override
@@ -146,6 +172,7 @@ class MessageRepositoryFake implements MessageRepository {
     required RequestCancellation cancellation,
   }) async {
     marks++;
+    lastMarked = entry;
     lastAck = sequence;
     writeRead = cancellation;
     if (writeFailure case final error?) throw error;

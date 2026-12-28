@@ -1,4 +1,5 @@
 import 'package:bilisail/shared/ui/content_section_tabs.dart';
+import 'package:bilisail/shared/ui/app_transitions.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +10,8 @@ void main() {
   testWidgets('wrapped choices remain selectable and visible after collapse', (
     tester,
   ) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     late StateSetter rebuild;
     var wrap = false;
     var selected = 0;
@@ -39,10 +42,12 @@ void main() {
     await tester.pumpAndSettle();
     final first = find.byKey(const ValueKey('section-0'));
     final last = find.byKey(const ValueKey('section-3'));
+    final firstRect = tester.getRect(first);
     expect(last.hitTestable(), findsNothing);
 
     rebuild(() => wrap = true);
     await tester.pumpAndSettle();
+    expect(tester.getRect(first), firstRect);
     expect(tester.getRect(last).top, greaterThan(tester.getRect(first).top));
     for (final (id, _) in _entries) {
       expect(find.byKey(ValueKey('section-$id')).hitTestable(), findsOneWidget);
@@ -63,6 +68,7 @@ void main() {
   ) async {
     late StateSetter rebuild;
     var selected = 0;
+    var animations = true;
     await tester.pumpWidget(
       MaterialApp(
         theme: ThemeData(platform: TargetPlatform.windows),
@@ -74,11 +80,14 @@ void main() {
                 alignment: Alignment.topLeft,
                 child: SizedBox(
                   width: 220,
-                  child: ContentSectionTabs<int>(
-                    entries: [..._entries],
-                    value: selected,
-                    onSelected: (value) => setState(() => selected = value),
-                    itemKey: (id) => ValueKey('section-$id'),
+                  child: AppTransitionScope(
+                    enabled: animations,
+                    child: ContentSectionTabs<int>(
+                      entries: [..._entries],
+                      value: selected,
+                      onSelected: (value) => setState(() => selected = value),
+                      itemKey: (id) => ValueKey('section-$id'),
+                    ),
                   ),
                 ),
               );
@@ -111,6 +120,18 @@ void main() {
     rebuild(() {});
     await tester.pumpAndSettle();
     expect(position.pixels, wheelOffset);
+    for (final enabled in [false, true]) {
+      rebuild(() => animations = enabled);
+      await tester.pumpAndSettle();
+      expect(position.pixels, wheelOffset);
+      final button = tester.widget<TextButton>(
+        find.byKey(const ValueKey('section-3')),
+      );
+      expect(
+        button.style?.animationDuration,
+        enabled ? const Duration(milliseconds: 120) : Duration.zero,
+      );
+    }
     await tester.tap(find.byKey(const ValueKey('section-3')));
     await tester.pumpAndSettle();
     expect(selected, 3);

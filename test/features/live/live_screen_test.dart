@@ -26,6 +26,8 @@ import 'package:bilisail/features/live/presentation/live_chat_bubble.dart';
 import 'package:bilisail/features/live/presentation/live_player_danmaku.dart';
 import 'package:bilisail/features/live/presentation/live_room_header.dart';
 import 'package:bilisail/features/live/presentation/live_super_chat_card.dart';
+import 'package:bilisail/features/settings/application/settings_controller.dart';
+import 'package:bilisail/shared/ui/playback_sidebar_toggle.dart';
 import 'package:bilisail/shared/ui/responsive_layout_scope.dart';
 import 'package:bilisail/shared/ui/smooth_scroll_behavior.dart';
 import 'package:bilisail/shared/ui/paging_tab_strip.dart';
@@ -34,6 +36,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../support/memory_settings_repository.dart';
 
 const room = LiveRoom(
   id: RoomId('12'),
@@ -238,7 +242,12 @@ void main() {
   testWidgets('sidebar toggle follows the live split layout breakpoint', (
     tester,
   ) async {
-    await showPage(tester, width: 390);
+    await showPage(
+      tester,
+      width: 390,
+      playerBuilder: (_, _, _) =>
+          const PlaybackInfoPlaceholder(child: _PlayerProbe()),
+    );
     await tester.pumpAndSettle();
     final player = tester.state(find.byType(_PlayerProbe));
     final collapseEdge = findMaterialTooltip('收起右侧信息栏');
@@ -860,6 +869,11 @@ void main() {
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = dimensions;
+        tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+          bottom: 34,
+        );
+        addTearDown(tester.view.resetPadding);
+        addTearDown(tester.view.resetViewPadding);
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
         addTearDown(tester.view.resetViewInsets);
@@ -893,6 +907,8 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        final switchTab = find.byKey(const ValueKey('live-tab-1'));
+        expect(tester.getRect(switchTab).bottom, dimensions.height - 34 - 9);
         await tester.tap(find.byKey(const Key('keyboard-editor')));
         await tester.pumpAndSettle();
         final focus = FocusManager.instance.primaryFocus;
@@ -900,8 +916,13 @@ void main() {
         playerBuilds = 0;
         final maxInset = dimensions.width < dimensions.height ? 320.0 : 150.0;
         for (final inset in [maxInset / 2, maxInset, maxInset / 2, 0.0]) {
+          tester.view.padding = FakeViewPadding(bottom: inset == 0 ? 34 : 0);
           tester.view.viewInsets = FakeViewPadding(bottom: inset);
           await tester.pump();
+          expect(
+            tester.getRect(switchTab).bottom,
+            dimensions.height - (inset == 0 ? 34 : inset) - 9,
+          );
           expect(playerBuilds, 0);
           expect(editor.text, '直播草稿');
           expect(FocusManager.instance.primaryFocus, same(focus));
@@ -1979,6 +2000,65 @@ void main() {
     },
   );
 
+  testWidgets('retained SC stays readable until retention is safely disabled', (
+    tester,
+  ) async {
+    var now = DateTime.utc(2026, 10, 7);
+    final settings = MemorySettingsRepository();
+    container.dispose();
+    container = ProviderContainer(
+      overrides: [
+        settingsRepositoryProvider.overrideWithValue(settings),
+        liveRepositoryProvider.overrideWithValue(repository),
+        liveChatRepositoryProvider.overrideWithValue(realtime),
+        authRepositoryProvider.overrideWithValue(_AuthRepository()),
+        liveClockProvider.overrideWithValue(() => now),
+      ],
+    );
+    repository.scMessages = [
+      LiveSuperChatMessage(
+        id: 'saved',
+        userName: '观众',
+        text: '保留这条留言',
+        price: 30,
+        expiresAt: now.add(const Duration(seconds: 3)),
+      ),
+    ];
+    await showPage(tester);
+    final player = tester.state(find.byType(_PlayerProbe));
+    final controller = container.read(settingsControllerProvider.notifier);
+    final bubble = find.byKey(const ValueKey('live-sc-chip-saved'));
+    await tester.tap(bubble);
+    await tester.pumpAndSettle();
+    expect(find.text('3s'), findsNWidgets(2));
+    await controller.setKeepLiveSuperChats(true);
+    repository.scMessages = const [];
+    now = now.add(LiveController.chatRefreshInterval);
+    await tester.pump(LiveController.chatRefreshInterval);
+    await tester.pumpAndSettle();
+    expect(bubble, findsOneWidget);
+    expect(find.text('保留这条留言'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'^\d+s$')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('live-tab-1')));
+    await tester.pumpAndSettle();
+    expect(find.text('共 1 条 SC'), findsOneWidget);
+    settings.failWrites = true;
+    await expectLater(
+      controller.setKeepLiveSuperChats(false),
+      throwsStateError,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('保留这条留言').hitTestable(), findsOneWidget);
+    settings.failWrites = false;
+    await controller.resetToDefaults();
+    await tester.pumpAndSettle();
+    expect(find.text('暂无 SC'), findsOneWidget);
+    expect(settings.value.keepLiveSuperChats, isFalse);
+    expect(realtime.opens, 1);
+    expect(tester.state(find.byType(_PlayerProbe)), same(player));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('SC failure is visible in both tabs instead of an empty state', (
     tester,
   ) async {
@@ -2231,6 +2311,9 @@ void main() {
       final owner = tester.state(find.byType(_PlayerProbe));
       expect(find.text('正在加载直播间…'), findsOneWidget);
       gate.completeError(const AppFailure(AppFailureKind.network, '详情暂不可用'));
+      // Complete the request before pumping the first error frame. An instant
+      // failure need not have an active spinner scheduling frames.
+      await tester.idle();
       await tester.pump();
       expect(find.text('详情暂不可用'), findsOneWidget);
       expect(tester.state(find.byType(_PlayerProbe)), same(owner));

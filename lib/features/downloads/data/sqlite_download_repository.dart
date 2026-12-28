@@ -31,7 +31,7 @@ final class SqliteDownloadRepository implements DownloadRepository {
     this.setBackgroundActive,
     DownloadFileStore? files,
     DownloadMuxer? muxer,
-    PublicDownloadStorage? publicStorage,
+    DownloadPublisher? publicStorage,
     this.requestMergedDownloadAccess,
     this.onMergedDownloadCompleted,
     DateTime Function()? clock,
@@ -42,7 +42,7 @@ final class SqliteDownloadRepository implements DownloadRepository {
        _muxer = muxer ?? const _UnavailableDownloadMuxer(),
        _clock = clock ?? DateTime.now;
 
-  final PublicDownloadStorage? _publicStorage;
+  final DownloadPublisher? _publicStorage;
   final AppDatabase db;
   final DownloadSourceRepository sources;
   final Future<String> Function() _defaultDirectory;
@@ -85,6 +85,13 @@ final class SqliteDownloadRepository implements DownloadRepository {
     initialized: _initialized,
     failure: _failure,
     canMerge: _muxer.available,
+    hasOrdinaryFallback: _runs.values.any(
+      (run) =>
+          run.ordinaryFallback &&
+          run.scope == _scope &&
+          run.epoch == _epoch &&
+          !run.cancel.isCancelled,
+    ),
     works: _works,
   );
 
@@ -167,6 +174,10 @@ final class SqliteDownloadRepository implements DownloadRepository {
           variables: [Variable<String>(loadingScope)],
         )
         .get();
+    final documentsRoot =
+        _publicStorage is PickedDownloadStorage && rows.isNotEmpty
+        ? await _defaultDirectory()
+        : null;
     for (final row in rows) {
       if (loadingScope != sources.accountScope ||
           loadingEpoch != sources.sessionEpoch) {
@@ -182,7 +193,7 @@ final class SqliteDownloadRepository implements DownloadRepository {
             updatedAt: _clock(),
           );
         }
-        restored = await _reconcile(restored);
+        restored = await _reconcile(restored, documentsRoot: documentsRoot);
         if (loadingScope != sources.accountScope ||
             loadingEpoch != sources.sessionEpoch) {
           return;
@@ -210,8 +221,14 @@ final class SqliteDownloadRepository implements DownloadRepository {
     _emit();
   }
 
-  Future<DownloadTask> _reconcile(DownloadTask task) async {
+  Future<DownloadTask> _reconcile(
+    DownloadTask task, {
+    String? documentsRoot,
+  }) async {
     try {
+      if (documentsRoot != null) {
+        task = await _files.restoreDocumentTask(task, documentsRoot);
+      }
       if (task.publicFiles.isNotEmpty) {
         await _files.ownedDirectory(task);
         if (_publicStorage == null) {
@@ -286,7 +303,11 @@ final class SqliteDownloadRepository implements DownloadRepository {
   }
 
   @override
-  Future<void> enqueue(List<DownloadItem> items, DownloadSelection selection) {
+  Future<void> enqueue(
+    List<DownloadItem> items,
+    DownloadSelection selection, {
+    String? optionsItemKey,
+  }) {
     if (_closing || _closed) {
       return Future.error(
         const AppFailure(AppFailureKind.cancelled, '下载服务已关闭'),
@@ -296,7 +317,7 @@ final class SqliteDownloadRepository implements DownloadRepository {
     final epoch = sources.sessionEpoch;
     final batch = List<DownloadItem>.of(items);
     final operation = _enqueueSerial.then(
-      (_) => _enqueueBatch(batch, selection, scope, epoch),
+      (_) => _enqueueBatch(batch, selection, optionsItemKey, scope, epoch),
     );
     _enqueueSerial = operation.then(
       (_) {},
@@ -317,6 +338,7 @@ final class SqliteDownloadRepository implements DownloadRepository {
   Future<void> _enqueueBatch(
     List<DownloadItem> items,
     DownloadSelection selection,
+    String? optionsItemKey,
     String scope,
     int epoch,
   ) async {
@@ -333,12 +355,13 @@ final class SqliteDownloadRepository implements DownloadRepository {
       if (!item.isValid) throw ArgumentError.value(item.key, 'item');
       unique.putIfAbsent(item.key, () => item);
     }
+    // The options item can already be queued or deselected.
+    final isBatch = unique.length > 1;
     var occupied = 0;
     for (final task in _tasks.values) {
       if (task.scope != scope) continue;
       if (task.status != DownloadStatus.completed) occupied++;
-      if (task.selection.quality == selection.quality &&
-          task.selection.codec == selection.codec &&
+      if (task.selection.video == selection.video &&
           task.selection.audioQuality == selection.audioQuality &&
           task.selection.output == selection.output) {
         unique.remove(task.item.key);
@@ -354,7 +377,15 @@ final class SqliteDownloadRepository implements DownloadRepository {
       await requestAccess();
       if (!_batchCurrent(scope, epoch)) return;
     }
-    final destination = await _publicStorage?.destination();
+    final storage = _publicStorage;
+    final destination = switch (storage) {
+      PublicDownloadStorage() => await storage.destination(),
+      PickedDownloadStorage() => _preferences.directory,
+      _ => null,
+    };
+    if (storage is PickedDownloadStorage && destination != null) {
+      await storage.checkDirectory(destination);
+    }
     final root = destination == null
         ? _preferences.directory ?? await _defaultDirectory()
         : await _defaultDirectory();
@@ -367,13 +398,22 @@ final class SqliteDownloadRepository implements DownloadRepository {
       for (final item in pending) {
         if (!_batchCurrent(scope, epoch)) return;
         final id = _newId();
-        final directory = await _files.createTaskDirectory(root, scope, id);
+        final fileNames = DownloadFileNames.forItem(item);
+        final directory = await _files.createTaskDirectory(
+          root,
+          scope,
+          id,
+          fileNames: destination == null ? fileNames : DownloadFileNames.legacy,
+        );
         final now = _clock();
         final task = DownloadTask(
           id: id,
           scope: scope,
           item: item,
-          selection: selection,
+          fileNames: fileNames,
+          selection: selection.withVideoFallback(
+            isBatch && item.key != optionsItemKey,
+          ),
           status: DownloadStatus.queued,
           directory: directory,
           publicDestination: destination,
@@ -521,24 +561,15 @@ final class SqliteDownloadRepository implements DownloadRepository {
         cancellation: run.cancel,
       );
       if (!_valid(id, run)) return;
-      if (resolved.quality != task.selection.quality ||
-          resolved.video.urls.isEmpty ||
-          resolved.audio.urls.isEmpty) {
-        throw const AppFailure(AppFailureKind.protocol, '所选画质或音视频轨道不可用');
-      }
-      task = task.copyWith(duration: resolved.duration);
-      task = await _resetChangedSources(task, resolved);
+      task = await _prepareTransfer(task, resolved, run);
       if (!_valid(id, run)) return;
-      task = await _stage(task, DownloadStatus.downloading);
       var index = 0;
       var refreshed = false;
       final deadline = DateTime.now().add(const Duration(hours: 3));
       while (index < 2) {
         if (!_valid(id, run)) return;
         final source = index == 0 ? resolved.video : resolved.audio;
-        final name = source.kind == DownloadTrackKind.video
-            ? 'video.m4s'
-            : 'audio.m4s';
+        final name = task.trackFileName(source.kind);
         var track =
             task.tracks.where((t) => t.kind == source.kind).firstOrNull ??
             DownloadTrackProgress(
@@ -549,6 +580,9 @@ final class SqliteDownloadRepository implements DownloadRepository {
               bandwidth: source.bandwidth,
               audioQuality: source.audioQuality,
             );
+        if (track.fileName != name) {
+          throw const AppFailure(AppFailureKind.storage, '下载轨道文件名无效');
+        }
         if (track.complete &&
             track.identity == source.identity &&
             await _files.verifyTrack(task, track)) {
@@ -567,10 +601,22 @@ final class SqliteDownloadRepository implements DownloadRepository {
                 headers: resolved.headers,
                 cancellation: run.cancel,
                 onProgress: (value) => _progress(id, run, value, value.bytes),
+                onOrdinaryFallback: (value) {
+                  if (_valid(id, run) && value != run.ordinaryFallback) {
+                    run.ordinaryFallback = value;
+                    _emit();
+                  }
+                },
                 onChunk: (track, bytes) => _progress(id, run, track, bytes),
                 deadline: deadline,
               )
-              .whenComplete(() => _flushProgress(id, run));
+              .whenComplete(() {
+                _flushProgress(id, run);
+                if (run.ordinaryFallback && _valid(id, run)) {
+                  run.ordinaryFallback = false;
+                  _emit();
+                }
+              });
         } on AppFailure catch (error) {
           if (error.kind != AppFailureKind.permission ||
               refreshed ||
@@ -584,22 +630,9 @@ final class SqliteDownloadRepository implements DownloadRepository {
             cancellation: run.cancel,
           );
           if (!_valid(id, run)) return;
-          if (resolved.quality != task.selection.quality ||
-              resolved.video.urls.isEmpty ||
-              resolved.audio.urls.isEmpty) {
-            throw const AppFailure(AppFailureKind.protocol, '刷新后所选轨道不可用');
-          }
-          final currentTask = _tasks[id]!;
-          final changed = currentTask.tracks.any(
-            (saved) =>
-                saved.identity !=
-                (saved.kind == DownloadTrackKind.video
-                    ? resolved.video.identity
-                    : resolved.audio.identity),
-          );
-          task = await _resetChangedSources(currentTask, resolved);
+          task = await _prepareTransfer(_tasks[id]!, resolved, run);
           if (!_valid(id, run)) return;
-          if (changed) index = 0;
+          if (task.tracks.isEmpty) index = 0;
           continue;
         }
         if (!_valid(id, run)) return;
@@ -759,19 +792,36 @@ final class SqliteDownloadRepository implements DownloadRepository {
     if (!_valid(id, run)) return;
     _tasks[id] = task;
     _emit();
+    final export = onMergedDownloadCompleted;
+    if (export != null && task.mergedMedia != null && _valid(id, run)) {
+      try {
+        String? warning;
+        try {
+          await export(task);
+        } on AppFailure catch (failure) {
+          warning = failure.message;
+        }
+        if (warning != task.photosWarning &&
+            _valid(id, run) &&
+            identical(_tasks[id], task) &&
+            !_removing.contains(id)) {
+          final updated = task.copyWith(
+            photosWarning: warning,
+            clearPhotosWarning: warning == null,
+          );
+          _tasks[id] = updated;
+          _emit();
+          await _save(updated);
+        }
+      } catch (_) {
+        // Optional import and its warning cannot fail a committed download.
+      }
+    }
     try {
       await _cleanupMedia(task);
     } on FileSystemException {
       // Retaining originals after a successful commit is safe; retry cleanup
       // on the next reconciliation. Never turn usable media into a failure.
-    }
-    final export = onMergedDownloadCompleted;
-    if (export != null && task.mergedMedia != null && _valid(id, run)) {
-      try {
-        await export(task);
-      } catch (_) {
-        // An optional Photos import cannot fail a committed download.
-      }
     }
   }
 
@@ -781,7 +831,11 @@ final class SqliteDownloadRepository implements DownloadRepository {
       return;
     }
     // Only after durable public URI + completed index commit. Retain metadata.
-    for (final name in ['video.m4s', 'audio.m4s', 'media.mp4', 'media.mkv']) {
+    for (final name in [
+      'video.m4s',
+      'audio.m4s',
+      if (task.selection.output.isMerged) task.mergedFileName,
+    ]) {
       final file = await _files.taskFile(task, name);
       if (await file.exists()) await file.delete();
     }
@@ -800,29 +854,42 @@ final class SqliteDownloadRepository implements DownloadRepository {
     return next;
   }
 
-  Future<DownloadTask> _resetChangedSources(
+  Future<DownloadTask> _prepareTransfer(
     DownloadTask task,
     DownloadResolvedSource source,
+    _Run run,
   ) async {
-    final changed = task.tracks.any(
-      (track) =>
-          track.identity !=
-          (track.kind == DownloadTrackKind.video
-              ? source.video.identity
-              : source.audio.identity),
+    final codec = VideoCodecPreference.fromCodec(source.video.codec);
+    if (codec == null ||
+        !task.selection.acceptsVideo((quality: source.quality, codec: codec)) ||
+        source.video.urls.isEmpty ||
+        source.audio.urls.isEmpty) {
+      throw const AppFailure(AppFailureKind.protocol, '所选画质或音视频轨道不可用');
+    }
+    final video = (quality: source.quality, codec: codec);
+    final changed =
+        task.tracks.isNotEmpty &&
+        (task.video != video ||
+            task.tracks.any(
+              (track) =>
+                  track.identity !=
+                  (track.kind == DownloadTrackKind.video
+                      ? source.video.identity
+                      : source.audio.identity),
+            ));
+    if (changed) {
+      await _files.resetMedia(task);
+      if (!_valid(task.id, run)) return task;
+      task = task.copyWith(
+        tracks: const [],
+        clearMergedMedia: true,
+        bytesPerSecond: 0,
+      );
+    }
+    return _stage(
+      task.copyWith(video: video, duration: source.duration),
+      DownloadStatus.downloading,
     );
-    if (!changed) return task;
-    await _files.resetMedia(task);
-    final next = task.copyWith(
-      tracks: const [],
-      clearMergedMedia: true,
-      bytesPerSecond: 0,
-      updatedAt: _clock(),
-    );
-    _tasks[task.id] = next;
-    await _save(next);
-    _emit();
-    return next;
   }
 
   void _progress(String id, _Run run, DownloadTrackProgress track, int bytes) {
@@ -1171,12 +1238,17 @@ final class SqliteDownloadRepository implements DownloadRepository {
         directory != null && !p.isAbsolute(directory)) {
       throw ArgumentError.value(preferences, 'preferences');
     }
-    if (directory != null && directory != _preferences.directory) {
-      await _files.checkWritableDirectory(directory);
-    }
     final normalized = directory == null ? null : p.normalize(directory);
     if (normalized != null) {
-      await _files.rememberDirectoryAccess?.call(normalized);
+      if (_publicStorage is PickedDownloadStorage) {
+        // Selecting the same path again can repair an expired grant.
+        await _publicStorage.rememberDirectory(normalized);
+      } else {
+        if (directory != null && directory != _preferences.directory) {
+          await _files.checkWritableDirectory(directory);
+        }
+        await _files.rememberDirectoryAccess?.call(normalized);
+      }
     }
     await db.writeSetting(
       'downloads.v1',
@@ -1290,6 +1362,7 @@ final class _Run {
   DateTime lastUi = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime lastStore = DateTime.fromMillisecondsSinceEpoch(0);
   DownloadTrackProgress? pendingTrack;
+  bool ordinaryFallback = false;
   late int pendingBytes, pendingSpeed;
   late DateTime pendingTime;
   DateTime? _speedAt;
@@ -1313,7 +1386,8 @@ final class _Run {
 }
 
 String _encodeTask(DownloadTask task) => jsonEncode({
-  'version': 3,
+  'version': 4,
+  'fileStem': ?task.fileNames.stem,
   'id': task.id,
   'scope': task.scope,
   'directory': task.directory,
@@ -1344,12 +1418,18 @@ String _encodeTask(DownloadTask task) => jsonEncode({
   'selection': {
     'quality': task.selection.quality,
     'codec': task.selection.codec.name,
+    if (task.selection.allowVideoFallback) 'allowVideoFallback': true,
     if (task.selection.audioQuality case final audioQuality?)
       'audioQuality': audioQuality.name,
     'includeDanmaku': task.selection.includeDanmaku,
     'includeSubtitles': task.selection.includeSubtitles,
     'output': task.selection.output.name,
   },
+  if (task.video != task.selection.video)
+    'resolvedVideo': {
+      'quality': task.video.quality,
+      'codec': task.video.codec.name,
+    },
   if (task.mergedMedia case final media?)
     'mergedMedia': {'bytes': media.bytes, 'sha256': media.sha256},
   'tracks': task.tracks
@@ -1373,6 +1453,7 @@ String _encodeTask(DownloadTask task) => jsonEncode({
   'failureKind': task.failure?.kind.name,
   'failureMessage': task.failure?.message,
   'warnings': task.warnings,
+  'photosWarning': ?task.photosWarning,
   'durationMs': task.duration?.inMilliseconds,
 });
 
@@ -1416,6 +1497,7 @@ DownloadTask _decodeTask(String text, Map<String, DownloadWork> works) {
     final episodeId = value['episodeId'] as String?;
     final part = value['part'] as Map<String, dynamic>;
     final selection = value['selection'] as Map<String, dynamic>;
+    final resolvedVideo = value['resolvedVideo'] as Map<String, dynamic>?;
     final tracks = value['tracks'] as List<dynamic>;
     final merged = value['mergedMedia'] as Map<String, dynamic>?;
     final output = selection['output'] == null
@@ -1428,6 +1510,7 @@ DownloadTask _decodeTask(String text, Map<String, DownloadWork> works) {
       id: value['id'] as String,
       scope: value['scope'] as String,
       directory: value['directory'] as String,
+      fileNames: DownloadFileNames.restore(value['fileStem'] as String?),
       publicDestination: value['publicDestination'] as String?,
       publicFiles: (value['publicFiles'] as Map<String, dynamic>? ?? {})
           .cast<String, String>(),
@@ -1468,6 +1551,7 @@ DownloadTask _decodeTask(String text, Map<String, DownloadWork> works) {
       selection: DownloadSelection(
         quality: selection['quality'] as int,
         codec: VideoCodecPreference.values.byName(selection['codec'] as String),
+        allowVideoFallback: selection['allowVideoFallback'] == true,
         audioQuality: AudioQualityPreference.values
             .where((quality) => quality.name == selection['audioQuality'])
             .firstOrNull,
@@ -1475,6 +1559,14 @@ DownloadTask _decodeTask(String text, Map<String, DownloadWork> works) {
         includeSubtitles: selection['includeSubtitles'] as bool,
         output: output,
       ),
+      video: resolvedVideo == null
+          ? null
+          : (
+              quality: resolvedVideo['quality'] as int,
+              codec: VideoCodecPreference.values.byName(
+                resolvedVideo['codec'] as String,
+              ),
+            ),
       mergedMedia: merged == null
           ? null
           : DownloadMergedMedia(
@@ -1504,6 +1596,7 @@ DownloadTask _decodeTask(String text, Map<String, DownloadWork> works) {
           ? null
           : AppFailure(kind, value['failureMessage'] as String? ?? ''),
       warnings: (value['warnings'] as List<dynamic>).cast<String>(),
+      photosWarning: value['photosWarning'] as String?,
       duration: value['durationMs'] is int
           ? Duration(milliseconds: value['durationMs'] as int)
           : null,

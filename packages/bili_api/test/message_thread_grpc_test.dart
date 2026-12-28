@@ -25,6 +25,22 @@ ProtoWriter _row(
 
 void main() {
   group('SyncFetchSessionMsgs', () {
+    test(
+      'only a notice with the chat hint source is exempt from ACK',
+      () async {
+        final fixture = GrpcFixture(
+          (path, body) => ProtoWriter()
+            ..message(1, _row(_seq, 18, {'content': '提示'})..integer(15, 18))
+            ..message(1, _row(_seq - 1, 18, {'content': '消息'})..integer(15, 1)),
+        );
+        addTearDown(fixture.api.close);
+        final page = await MessageClient(fixture.api).thread('$_talker', 1);
+        expect(
+          page.items.singleWhere((row) => row.isChatHint).sequence,
+          '$_seq',
+        );
+      },
+    );
     test('uses exact older-page bounds and preserves rich messages', () async {
       final requests = <ProtoMessage>[];
       final fixture = GrpcFixture((path, body) {
@@ -54,6 +70,8 @@ void main() {
       addTearDown(fixture.api.close);
       final client = MessageClient(fixture.api);
       final page = await client.thread('$_talker', 1);
+      expect(page.items.first.messageKey, '-1');
+      expect(page.items.last.messageKey, isNull);
       expect(page.hasMore, isTrue);
       expect(page.nextCursor, '$_seq');
       expect(page.items.map((m) => m.sequence), [
@@ -152,6 +170,31 @@ void main() {
   });
 
   group('SendMsg', () {
+    test('recall and video card each send one authenticated RPC', () async {
+      final rows = <ProtoMessage>[];
+      final fixture = GrpcFixture((path, body) {
+        rows.add(body.message(1)!);
+        return ProtoWriter();
+      });
+      addTearDown(fixture.api.close);
+      final client = MessageClient(fixture.api);
+      await client.recall('42', '$_talker', '-9007199254740993125');
+      await client.shareDynamic(
+        '42',
+        '$_talker',
+        id: '77',
+        title: 'video',
+        author: 'up',
+        authorId: '12',
+        source: 5,
+      );
+      expect(fixture.paths, ['$_im/SendMsg', '$_im/SendMsg']);
+      expect(rows.first.integer(3), _talker);
+      expect(rows.first.integer(5), 5);
+      expect(rows.first.string(6), '-9007199254740993125');
+      expect(rows.last.integer(5), 7);
+      expect(jsonDecode(rows.last.string(6))['source'], 5);
+    });
     test('invalid or cancelled sends never leave the client', () async {
       final fixture = GrpcFixture((path, body) => ProtoWriter());
       addTearDown(fixture.api.close);

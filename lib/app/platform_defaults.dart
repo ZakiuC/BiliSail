@@ -34,6 +34,18 @@ bool workspaceHeaderVisibleForPlatform(TargetPlatform platform) =>
 bool get workspaceHeaderVisible =>
     workspaceHeaderVisibleForPlatform(defaultTargetPlatform);
 
+MobileMiniPlayerMode mobileMiniPlayerModeForPlatform(TargetPlatform platform) =>
+    platform == TargetPlatform.android
+    ? MobileMiniPlayerMode.system
+    : MobileMiniPlayerMode.inApp;
+
+bool quickFavoriteForPlatform(
+  TargetPlatform platform, {
+  bool television = false,
+}) =>
+    platform == TargetPlatform.iOS ||
+    (platform == TargetPlatform.android && !television);
+
 bool highEnergyProgressEnabledForPlatform(TargetPlatform platform) =>
     platform == TargetPlatform.windows || platform == TargetPlatform.macOS;
 
@@ -97,6 +109,18 @@ PlayerControlsMode playerControlsModeForPlatform(TargetPlatform platform) =>
 
 PlayerControlsMode get defaultPlayerControlsMode =>
     playerControlsModeForPlatform(defaultTargetPlatform);
+
+PlayerDoubleTapAction playerDoubleTapActionForPlatform(
+  TargetPlatform platform,
+) => switch (platform) {
+  TargetPlatform.windows ||
+  TargetPlatform.macOS ||
+  TargetPlatform.linux => PlayerDoubleTapAction.toggleFullscreen,
+  _ => PlayerDoubleTapAction.playPause,
+};
+
+PlayerDoubleTapAction get defaultPlayerDoubleTapAction =>
+    playerDoubleTapActionForPlatform(defaultTargetPlatform);
 
 FeaturedSource featuredSourceForPlatform(
   FeaturedSource preference,

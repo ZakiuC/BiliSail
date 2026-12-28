@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +9,8 @@ import '../../../core/presentation/television_scope.dart';
 import '../../../shared/ui/television_text_field.dart';
 import '../../../core/presentation/workspace_activity.dart';
 import '../../../domain/user.dart';
+import '../../../shared/ui/app_notice.dart';
+import '../../../shared/ui/app_transitions.dart';
 import '../../../shared/ui/network_avatar.dart';
 import '../../../shared/ui/page_tab_style.dart';
 import '../../../shared/ui/page_toolbar.dart';
@@ -56,6 +60,7 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
   final _privateFilter = _ConversationFilter();
   final _pagingProgress = TabPagingProgress(0);
   int _openVersion = 0;
+  String? _visibleAccount;
 
   @override
   void dispose() {
@@ -100,7 +105,8 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
     final active = WorkspaceActivity.isActive(context);
     if (active &&
         state.section == InboxSection.private &&
-        (state.selected?.unread ?? 0) > 0 &&
+        controller.hasPendingThreadRead &&
+        (state.selected?.autoAcknowledge ?? false) &&
         !state.thread.loading &&
         state.thread.error == null &&
         state.thread.items.isNotEmpty) {
@@ -124,7 +130,7 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !WorkspaceActivity.isActive(context)) return;
         final current = ref.read(messagesControllerProvider);
-        if (current.section == InboxSection.system &&
+        if (current.section == state.section &&
             identical(current.inbox, state.inbox)) {
           controller.markSystemNotificationsRead();
         }
@@ -150,6 +156,21 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
       _privateFilter.clear();
       _openInitialConversation();
     });
+    final visibleAccount = auth.$1 && WorkspaceActivity.isActive(context)
+        ? auth.$2
+        : null;
+    if (_visibleAccount != visibleAccount) {
+      _visibleAccount = visibleAccount;
+      if (visibleAccount != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              _visibleAccount == visibleAccount &&
+              WorkspaceActivity.isActive(context)) {
+            ref.read(messagesControllerProvider.notifier).inboxOpened();
+          }
+        });
+      }
+    }
     if (!auth.$1) {
       return Column(
         children: [
@@ -167,7 +188,13 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
     }
     // Read effects still observe every transition, including visibility changes,
     // while navigation only rebuilds when the selected page actually changes.
-    ref.listen(messagesControllerProvider, (_, state) => _scheduleRead(state));
+    ref.listen(messagesControllerProvider, (_, state) {
+      _scheduleRead(state);
+      final notice = state.managementNotice;
+      if (notice != null && WorkspaceActivity.isActive(context)) {
+        showAppNotice(context, notice);
+      }
+    });
     _scheduleRead(ref.read(messagesControllerProvider));
     final (section, selectedId) = ref.watch(
       messagesControllerProvider.select(
@@ -176,9 +203,15 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
     );
     final controller = ref.read(messagesControllerProvider.notifier);
     final actions = [
-      MessageFansButton(onOpenUser: widget.onOpenUser),
+      MessageFansButton(
+        onOpenUser: widget.onOpenUser,
+        onOpenTarget: widget.onOpenTarget,
+      ),
       const MessageReadAllButton(),
-      MessageCenterMoreButton(onOpenUser: widget.onOpenUser),
+      MessageCenterMoreButton(
+        onOpenUser: widget.onOpenUser,
+        onOpenTarget: widget.onOpenTarget,
+      ),
     ];
     final headerBack =
         integrated && PageToolbarLeading.hasHeaderBackOf(context);
@@ -202,6 +235,20 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
                   return PageToolbar(title: '我的消息', actions: actions);
                 },
               ),
+            Consumer(
+              builder: (context, ref, _) {
+                final unread = ref.watch(unreadMessagesProvider);
+                if (!unread.hasError &&
+                    !(unread.visible?.pendingBreakdown ?? false)) {
+                  return const SizedBox.shrink();
+                }
+                return TextButton.icon(
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('未读提醒加载失败，点击重试'),
+                  onPressed: () => ref.invalidate(unreadMessagesProvider),
+                );
+              },
+            ),
             Expanded(
               child: WidthLayoutBuilder(
                 builder: (context, width) {
@@ -339,10 +386,19 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
                                     controller.closeConversation();
                                     return true;
                                   },
-                                  child: conversation,
+                                  child: SafeArea(
+                                    top: false,
+                                    child: conversation,
+                                  ),
                                 );
                                 if (!wide) {
-                                  return selectedId == null ? list : thread;
+                                  return ContentTransition(
+                                    identity: selectedId,
+                                    motion: selectedId == null
+                                        ? ContentMotion.back
+                                        : ContentMotion.forward,
+                                    child: selectedId == null ? list : thread,
+                                  );
                                 }
                                 return Row(
                                   children: [
@@ -351,7 +407,13 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
                                       child: list,
                                     ),
                                     const VerticalDivider(width: 1),
-                                    Expanded(child: thread),
+                                    Expanded(
+                                      child: ContentTransition(
+                                        identity: selectedId,
+                                        motion: ContentMotion.replace,
+                                        child: thread,
+                                      ),
+                                    ),
                                   ],
                                 );
                               },
@@ -421,15 +483,17 @@ class _MessageSections extends ConsumerWidget {
     final section = ref.watch(
       messagesControllerProvider.select((state) => state.section),
     );
-    final unreadState = ref.watch(unreadMessagesProvider);
-    final unread = unreadState.isLoading || unreadState.hasError
-        ? const <InboxSection, int>{}
-        : unreadState.value ?? const {};
+    final unread = ref.watch(unreadMessagesProvider).visible;
     final controller = ref.read(messagesControllerProvider.notifier);
     if (sidebar) {
       return SingleChildScrollView(
         key: const ValueKey('message-sidebar'),
-        padding: const EdgeInsets.all(12),
+        padding: EdgeInsets.fromLTRB(
+          12,
+          12,
+          12,
+          12 + MediaQuery.paddingOf(context).bottom,
+        ),
         child: Column(
           children: [
             if (actions case final controls?) ...[
@@ -464,13 +528,9 @@ class _MessageSections extends ConsumerWidget {
                       Icon(_icon(tab), size: 21),
                       const SizedBox(width: 10),
                       Expanded(child: Text(tab.label)),
-                      if ((unread[tab] ?? 0) > 0) ...[
+                      if (unread?.has(tab) ?? false) ...[
                         const SizedBox(width: 8),
-                        Badge(
-                          label: Text(
-                            (unread[tab] ?? 0) > 99 ? '99+' : '${unread[tab]}',
-                          ),
-                        ),
+                        Badge(label: unreadLabel(unread?[tab] ?? 0)),
                       ],
                     ],
                   ),
@@ -502,12 +562,8 @@ class _MessageSections extends ConsumerWidget {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Badge(
-                          isLabelVisible: (unread[tab] ?? 0) > 0,
-                          label: Text(
-                            (unread[tab] ?? 0) > 99
-                                ? '99+'
-                                : '${unread[tab] ?? 0}',
-                          ),
+                          isLabelVisible: unread?.has(tab) ?? false,
+                          label: unreadLabel(unread?[tab] ?? 0),
                           child: CircleAvatar(
                             radius: 23,
                             backgroundColor: Theme.of(context)
@@ -567,7 +623,7 @@ class _MessageSections extends ConsumerWidget {
                 : null,
             labelBuilder: (context, tab) {
               final label = integrated ? tab.label : _label(tab);
-              final count = unread[tab] ?? 0;
+              final count = unread?[tab] ?? 0;
               return PageTabStyle.label(
                 count > 0 ? '$label · $count' : label,
                 icon: integrated ? null : _icon(tab),
@@ -582,6 +638,7 @@ class _MessageSections extends ConsumerWidget {
       height: PageTabStyle.integratedBarHeight,
       child: NavigationToolbar(
         middle: strip,
+        centerMiddle: PageToolbarLeading.centerTabsOf(context),
         middleSpacing: 0,
         trailing: Padding(
           padding: const EdgeInsets.only(right: 12),
@@ -716,7 +773,7 @@ class _InboxListState extends ConsumerState<_InboxList> {
         ? items
               .where(
                 (entry) =>
-                    (!_unreadOnly || entry.unread > 0) &&
+                    (!_unreadOnly || entry.showUnread) &&
                     (_query.isEmpty ||
                         '${entry.title} ${entry.text}'.toLowerCase().contains(
                           _query.toLowerCase(),
@@ -749,20 +806,18 @@ class _InboxListState extends ConsumerState<_InboxList> {
             itemCount: visible.length + 1,
             itemBuilder: (context, index) {
               if (index == visible.length) {
-                return _InboxFooter(section: section);
+                return SafeArea(
+                  top: false,
+                  child: _InboxFooter(section: section),
+                );
               }
               final entry = visible[index];
               if (isPrivate) {
                 return _ConversationRow(
                   entry: entry,
                   selected: entry.id == selected,
-                  onOpen: () {
-                    if (entry.folder case final folder?) {
-                      showSessionFolder(context, ref, folder);
-                    } else {
-                      controller.selectConversation(entry);
-                    }
-                  },
+                  onOpen: () =>
+                      openInboxEntry(context, ref, entry, widget.onOpenTarget),
                 );
               }
               return _NotificationRow(
@@ -867,7 +922,7 @@ class _InboxWriteMessage extends ConsumerWidget {
   }
 }
 
-enum _ConversationAction { pin, mute, remove }
+enum _ConversationAction { read, pin, mute, remove }
 
 class _ConversationRow extends ConsumerWidget {
   const _ConversationRow({
@@ -879,17 +934,25 @@ class _ConversationRow extends ConsumerWidget {
   final bool selected;
   final VoidCallback onOpen;
 
-  List<PopupMenuEntry<_ConversationAction>> _items() => [
-    PopupMenuItem(
-      value: _ConversationAction.pin,
-      child: Text(entry.pinned ? '取消置顶' : '置顶会话'),
-    ),
-    PopupMenuItem(
-      value: _ConversationAction.mute,
-      child: Text(entry.muted ? '关闭免打扰' : '消息免打扰'),
-    ),
-    const PopupMenuDivider(),
-    const PopupMenuItem(value: _ConversationAction.remove, child: Text('移除会话')),
+  // Keep the long-press sheet, context menu and overflow menu in sync.
+  List<(_ConversationAction, String, IconData)> _actions(
+    bool manage,
+    bool read,
+  ) => [
+    if (read) (_ConversationAction.read, '标为已读', Icons.done_all_rounded),
+    if (manage) ...[
+      (
+        _ConversationAction.pin,
+        entry.pinned ? '取消置顶' : '置顶会话',
+        Icons.push_pin_outlined,
+      ),
+      (
+        _ConversationAction.mute,
+        entry.muted ? '关闭免打扰' : '消息免打扰',
+        Icons.notifications_off_outlined,
+      ),
+      (_ConversationAction.remove, '移除会话', Icons.delete_outline),
+    ],
   ];
 
   Future<void> _act(
@@ -924,6 +987,31 @@ class _ConversationRow extends ConsumerWidget {
     }
 
     switch (action) {
+      case _ConversationAction.read:
+        final center = ref.read(messageCenterRepositoryProvider);
+        if (center == null ||
+            (center.accountScope, center.sessionEpoch) != account ||
+            !controller.canMarkRowRead(entry)) {
+          return;
+        }
+        // Use the same one-session operation as the loaded-list action.
+        // This must never invoke the separate page-wide read-all RPC.
+        final result = await ref
+            .read(messageCenterControllerProvider.notifier)
+            .markAllPrivateRead([entry]);
+        if (!context.mounted ||
+            !controller.canMarkRowRead(entry) ||
+            !identical(center, ref.read(messageCenterRepositoryProvider)) ||
+            (center.accountScope, center.sessionEpoch) != account) {
+          return;
+        }
+        if (result?.complete ?? false) {
+          controller.dismissRows([entry]);
+          showAppNotice(context, '已标为已读');
+        } else {
+          final error = ref.read(messageCenterControllerProvider).error;
+          showAppNotice(context, result?.summary ?? error ?? '请稍后重试');
+        }
       case _ConversationAction.pin:
         await controller.setPinned(entry, !entry.pinned);
       case _ConversationAction.mute:
@@ -963,7 +1051,17 @@ class _ConversationRow extends ConsumerWidget {
         (state) => state.managingIds.contains(entry.id),
       ),
     );
-    final manageable = controller.supportsManagement && entry.canSend;
+    final actions = _actions(
+      controller.supportsManagement && entry.canSend,
+      entry.canMarkRead && ref.watch(messageCenterRepositoryProvider) != null,
+    );
+    final manageable = actions.isNotEmpty;
+    List<PopupMenuEntry<_ConversationAction>> items() => [
+      for (final (action, title, _) in actions) ...[
+        if (action == _ConversationAction.remove) const PopupMenuDivider(),
+        PopupMenuItem(value: action, child: Text(title)),
+      ],
+    ];
     final theme = Theme.of(context);
     return GestureDetector(
       onLongPress: !manageable || busy
@@ -976,24 +1074,12 @@ class _ConversationRow extends ConsumerWidget {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      ListTile(
-                        title: Text(entry.pinned ? '取消置顶' : '置顶会话'),
-                        leading: const Icon(Icons.push_pin_outlined),
-                        onTap: () =>
-                            Navigator.pop(context, _ConversationAction.pin),
-                      ),
-                      ListTile(
-                        title: Text(entry.muted ? '关闭免打扰' : '消息免打扰'),
-                        leading: const Icon(Icons.notifications_off_outlined),
-                        onTap: () =>
-                            Navigator.pop(context, _ConversationAction.mute),
-                      ),
-                      ListTile(
-                        title: const Text('移除会话'),
-                        leading: const Icon(Icons.delete_outline),
-                        onTap: () =>
-                            Navigator.pop(context, _ConversationAction.remove),
-                      ),
+                      for (final (action, title, icon) in actions)
+                        ListTile(
+                          title: Text(title),
+                          leading: Icon(icon),
+                          onTap: () => Navigator.pop(context, action),
+                        ),
                     ],
                   ),
                 ),
@@ -1014,7 +1100,7 @@ class _ConversationRow extends ConsumerWidget {
                   Rect.fromLTWH(local.dx, local.dy, 0, 0),
                   overlay.size,
                 ),
-                items: _items(),
+                items: items(),
               );
               if (action != null && context.mounted) {
                 await _act(context, ref, action);
@@ -1037,8 +1123,8 @@ class _ConversationRow extends ConsumerWidget {
             borderRadius: BorderRadius.circular(12),
           ),
           leading: Badge(
-            isLabelVisible: entry.unread > 0,
-            label: Text(entry.unread > 99 ? '99+' : '${entry.unread}'),
+            isLabelVisible: entry.showUnread,
+            label: unreadLabel(entry.unread),
             child: NetworkAvatar(
               url: entry.avatarUrl,
               name: entry.title,
@@ -1085,7 +1171,7 @@ class _ConversationRow extends ConsumerWidget {
                   tooltip: '管理会话',
                   enabled: !busy,
                   onSelected: (action) => _act(context, ref, action),
-                  itemBuilder: (_) => _items(),
+                  itemBuilder: (_) => items(),
                   icon: busy
                       ? const SizedBox.square(
                           dimension: 18,
@@ -1482,7 +1568,11 @@ class _ConversationThread extends ConsumerWidget {
     );
     final contact = ref.watch(
       messagesControllerProvider.select(
-        (state) => (state.selected?.title, state.selected?.avatarUrl),
+        (state) => (
+          state.selected?.title,
+          state.selected?.avatarUrl,
+          state.selected?.canSend == true,
+        ),
       ),
     );
     final ownProfile = ref.watch(
@@ -1562,7 +1652,9 @@ class _ConversationThread extends ConsumerWidget {
                     : MainAxisAlignment.start,
                 children: [
                   if (!own) ...[avatar, const SizedBox(width: 8)],
-                  Flexible(
+                  _MessageBubble(
+                    message: message,
+                    ownMid: contact.$3 ? ownMid : null,
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 460),
                       child: DecoratedBox(
@@ -1599,6 +1691,123 @@ class _ConversationThread extends ConsumerWidget {
         return false;
       },
       child: list,
+    );
+  }
+}
+
+class _MessageBubble extends ConsumerStatefulWidget {
+  const _MessageBubble({
+    required this.message,
+    required this.ownMid,
+    required this.child,
+  });
+  final PrivateMessage message;
+  final String? ownMid;
+  final Widget child;
+
+  @override
+  ConsumerState<_MessageBubble> createState() => _MessageBubbleState();
+}
+
+class _MessageBubbleState extends ConsumerState<_MessageBubble> {
+  Timer? _expiry;
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleExpiry();
+  }
+
+  @override
+  void didUpdateWidget(_MessageBubble oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.message != oldWidget.message ||
+        widget.ownMid != oldWidget.ownMid) {
+      _scheduleExpiry();
+    }
+  }
+
+  void _scheduleExpiry() {
+    _expiry?.cancel();
+    final now = DateTime.now();
+    final sent = widget.message.time;
+    if (sent == null || !widget.message.canRecall(widget.ownMid, now)) return;
+    _expiry = Timer(
+      sent.add(PrivateMessage.recallWindow).difference(now),
+      () => setState(() {}),
+    );
+  }
+
+  @override
+  void dispose() {
+    _expiry?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _confirm() async {
+    final message = widget.message;
+    final confirmed = await showAppDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('撤回这条消息？'),
+        content: const Text('撤回后，双方会话中将不再显示原消息。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('撤回'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || widget.message != message) return;
+    if (!message.canRecall(widget.ownMid, DateTime.now())) {
+      showAppNotice(context, '发送超过 2 分钟，无法撤回');
+      return;
+    }
+    await ref.read(messagesControllerProvider.notifier).recall(message);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final eligible = widget.message.canRecall(widget.ownMid, DateTime.now());
+    final busy =
+        eligible &&
+        ref.watch(
+          messagesControllerProvider.select(
+            (s) =>
+                s.sending ||
+                s.markingRead ||
+                s.managingIds.contains(s.selected?.id),
+          ),
+        );
+    return Flexible(
+      child: eligible
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: '撤回消息',
+                  iconSize: 18,
+                  onPressed: busy ? null : _confirm,
+                  icon: const Icon(Icons.undo_rounded),
+                ),
+                Flexible(
+                  child: GestureDetector(
+                    onLongPress: busy ? null : _confirm,
+                    onSecondaryTap: busy ? null : _confirm,
+                    child: MessageRecallScope(
+                      recall: busy ? null : _confirm,
+                      child: widget.child,
+                    ),
+                  ),
+                ),
+              ],
+            )
+          : widget.child,
     );
   }
 }

@@ -245,10 +245,9 @@ final class _DownloadDialogState extends ConsumerState<DownloadDialog> {
   }
 
   Future<void> _submit(DownloadSelection selection) async {
-    final option = (quality: selection.quality, codec: selection.codec);
     if (_loading ||
         _submitting ||
-        _options?.video.contains(option) != true ||
+        _options?.video.contains(selection.video) != true ||
         _options?.audio.contains(selection.audioQuality) != true ||
         _selected.isEmpty ||
         _accountChanged) {
@@ -285,7 +284,7 @@ final class _DownloadDialogState extends ConsumerState<DownloadDialog> {
       if (!mounted || _accountChanged) return;
       await ref
           .read(downloadControllerProvider.notifier)
-          .enqueue(selected, selection);
+          .enqueue(selected, selection, optionsItemKey: _currentItem?.key);
       if (!mounted) return;
       if (source.sessionEpoch != _openedEpoch ||
           source.accountScope != _openedScope) {
@@ -560,7 +559,9 @@ final class _DownloadDialogState extends ConsumerState<DownloadDialog> {
                     ),
                     if (_selected.any((key) => key != _currentItem?.key))
                       Text(
-                        '其他分集缺少所选音质时会自动选择可用档位',
+                        _selected.length > 1
+                            ? '其他分集会选用不高于所选画质的最高档位，优先使用所选编码。音质缺失时自动选择可用档位。'
+                            : '其他分集缺少所选音质时会自动选择可用档位',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                   ],
@@ -587,6 +588,14 @@ final class _DownloadDialogState extends ConsumerState<DownloadDialog> {
                     canMerge ? '保留原画质，字幕和弹幕单独保存' : '当前无法合并，可分轨保存',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
+                  if (canMerge &&
+                      ref.watch(autoImportDownloadsToPhotosProvider))
+                    Text(
+                      output == DownloadOutput.mp4
+                          ? '兼容的视频将另存到相册，建议选择 H.264 和 AAC'
+                          : '如需保存到相册，建议选择合并 MP4',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('保存弹幕'),

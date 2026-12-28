@@ -37,6 +37,20 @@ find "$root/usr" -type f \( -name '*.so*' -o -name 'WebKit*Process' -o -path "$r
         printf "Dependency check failed: %s (ldd exit %s)\n%s\n" \
           "$binary" "$status" "$result" >&2
         failed=1
+        continue
+      fi
+      # Use the system or Flatpak Runtime stack matching the GPU drivers.
+      # An older private copy satisfies ldd but can fail vaInitialize.
+      if [ "${binary##*/}" = libmpv.so.2 ]; then
+        prefix="(/usr)?/lib/"
+        if [ -n "${FLATPAK_ID:-}" ]; then prefix="/usr/lib/"; fi
+        for lib in libva libva-drm libva-wayland libva-x11; do
+          if ! printf "%s\n" "$result" | grep -Eq "^[[:space:]]*$lib[.]so[.]2 => $prefix"; then
+            printf "Expected system %s.so.2 for %s\n%s\n" "$lib" "$binary" "$result" >&2
+            failed=1
+            break
+          fi
+        done
       fi
     done
     exit "$failed"

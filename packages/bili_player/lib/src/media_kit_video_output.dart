@@ -65,9 +65,17 @@ final class HdrDisplaySelection {
 final class MediaKitVideoOutput
     implements
         FlutterVideoOutput,
+        PictureInPictureOutput,
         SystemHdrOutput,
         VideoFrameReadiness,
+        VideoFrameExporter,
         NativeVideoFrameCapture {
+  @override
+  int? get pictureInPictureHandle =>
+      _disposed || _hdr.value != null || _hdrSource
+      ? null
+      : _player?.nativeHandle;
+
   MediaKitVideoOutput({
     bool? limitAndroidOutputToViewport,
     this.createController,
@@ -75,6 +83,7 @@ final class MediaKitVideoOutput
            limitAndroidOutputToViewport ??
            const bool.fromEnvironment('BILISAIL_ANDROID_VIEWPORT') {
     _controller.addListener(_observeFrameReadiness);
+    _frameReady.addListener(_updateExport);
   }
 
   /// Keep this candidate opt-in until device resize/color acceptance completes.
@@ -273,6 +282,71 @@ final class MediaKitVideoOutput
   bool get hasHdrOutput => hasNativeSurface && _hdr.value?.transfer != 'srgb';
   bool get hasHdrSource => _hdrSource;
 
+  final _exportable = ValueNotifier(false);
+  String? _androidDriver;
+  int _exportRevision = 0;
+
+  void invalidateFrameExport() => _exportRevision++;
+
+  @override
+  ValueListenable<bool> get canExportFrame => _exportable;
+
+  void _updateExport() {
+    if (_disposed) return;
+    final size = _videoDimensions;
+    final colorReady = _hdr.value != null
+        ? hasNativeSurface
+        : !_hdrSource ||
+              _appleTextureMapped ||
+              _androidDriver == 'gpu' ||
+              _androidDriver == 'gpu-next';
+    _exportable.value =
+        _player != null &&
+        _frameReady.value &&
+        !_preview &&
+        !_selectingHdr &&
+        _hdrAttempt == null &&
+        !_hdrRetired &&
+        colorReady &&
+        size != null &&
+        size.width > 0 &&
+        size.height > 0 &&
+        size.width * size.height <= 4096 * 2304;
+  }
+
+  @override
+  Future<Uint8List?> exportFrame() async {
+    final player = _player;
+    final size = _videoDimensions;
+    if (player == null || size == null || !_exportable.value) return null;
+    final generation = _sourceGeneration;
+    final binding = _bindingRevision;
+    final revision = _exportRevision;
+    final Uint8List? bytes;
+    if (!_hdrSource && _androidDriver == 'mediacodec_embed') {
+      bytes = await _viewportChannel.invokeMethod<Uint8List>(
+        'BiliSail.CaptureFrame',
+        {
+          'handle': (await player.handle).toString(),
+          'generation': generation.toString(),
+          'width': size.width,
+          'height': size.height,
+        },
+      );
+    } else {
+      bytes = await player.captureSdrFrame(hdrSource: _hdrSource);
+    }
+    if (_disposed ||
+        generation != _sourceGeneration ||
+        binding != _bindingRevision ||
+        revision != _exportRevision ||
+        size != _videoDimensions ||
+        !_exportable.value) {
+      return null;
+    }
+    return bytes;
+  }
+
   @override
   Future<ui.Image?>? captureNativeFrame() {
     final hdr = _hdr.value;
@@ -330,6 +404,7 @@ final class MediaKitVideoOutput
       hdrHint: hinted,
     );
     _selectingHdr = _hdrSource && !_hdrDisplay.initialized;
+    _updateExport();
     _hdrDolby = profile == '5' || profile == '8' || matrix == 'dolbyvision';
     if (Platform.isAndroid &&
         _hdrSource &&
@@ -358,6 +433,7 @@ final class MediaKitVideoOutput
       await _refreshHdrDisplay();
     } finally {
       _selectingHdr = false;
+      _updateExport();
       if (!_hdrRetired) _refreshReadiness?.call();
     }
   }
@@ -378,8 +454,10 @@ final class MediaKitVideoOutput
   Future<void> _refreshHdrDisplay({bool poll = false}) {
     final running = _hdrAttempt;
     if (running != null) return running;
-    return _hdrAttempt = _selectHdrDisplay(poll: poll)
-        .whenComplete(() => _hdrAttempt = null);
+    return _hdrAttempt = _selectHdrDisplay(poll: poll).whenComplete(() {
+      _hdrAttempt = null;
+      _updateExport();
+    });
   }
 
   Future<void> _selectHdrDisplay({required bool poll}) async {
@@ -434,8 +512,10 @@ final class MediaKitVideoOutput
       windowsHdr?.release();
       return;
     }
-    if (usesPresentationFeedback && (old != null || transfer != null)) {
-      _frameReady.value = false;
+    if (old != null || transfer != null) {
+      invalidateFrameExport();
+      _exportable.value = false;
+      if (usesPresentationFeedback) _frameReady.value = false;
     }
     if (old != null) {
       try {
@@ -497,6 +577,7 @@ final class MediaKitVideoOutput
 
   Future<void> retireHdr() async {
     _hdrRetired = true;
+    _updateExport();
     _windowsHdr?.release();
     _hdrDisplayTimer?.cancel();
     try {
@@ -674,6 +755,8 @@ final class MediaKitVideoOutput
         AndroidVideoOutputMode.renderedTexture,
   }) async {
     if (_disposed) throw StateError('Video output is disposed.');
+    _exportable.value = false;
+    _androidDriver = null;
     _player = player;
     _decoding = decoding;
     _sourceGeneration = generation;
@@ -798,6 +881,7 @@ final class MediaKitVideoOutput
   void updateVideoDimensions(VideoDimensions? dimensions) {
     if (_videoDimensions == dimensions) return;
     _videoDimensions = dimensions;
+    _updateExport();
     _updateDecodedSize();
     _updateViewportCap();
   }
@@ -850,8 +934,13 @@ final class MediaKitVideoOutput
     _viewportRevision++;
   }
 
-  void confirmSourceFrame({bool appleTextureMapped = false}) {
+  void confirmSourceFrame({
+    bool appleTextureMapped = false,
+    String? androidDriver,
+  }) {
     _appleTextureMapped = appleTextureMapped;
+    _androidDriver = androidDriver;
+    _updateExport();
     final frame = _sourceFrame;
     if (frame != null && !frame.isCompleted) frame.complete();
     if (usesPresentationFeedback && hasNativeSurface) _refreshReadiness?.call();
@@ -884,6 +973,7 @@ final class MediaKitVideoOutput
     _viewportRevision++;
     _controller.value = null;
     _sourceFrame = null;
+    _exportable.value = false;
     _player = null;
     _videoDimensions = null;
     _androidGpuNext = false;
@@ -902,6 +992,7 @@ final class MediaKitVideoOutput
     cancelPendingViewport();
     clearPlayer();
     _frameReady.dispose();
+    _exportable.dispose();
     _appleLayerVisible.dispose();
     _hdr.dispose();
     _controller.dispose();

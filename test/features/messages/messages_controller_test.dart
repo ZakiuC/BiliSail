@@ -35,6 +35,112 @@ void main() {
     container.dispose();
     await auth.stream.close();
   });
+  PrivateMessage sent({
+    String sender = '1',
+    String? key = '9007199254740993123',
+    Duration age = Duration.zero,
+  }) => PrivateMessage(
+    id: '999',
+    sequence: '999',
+    messageKey: key,
+    senderId: UserId(sender),
+    time: DateTime.now().subtract(age),
+    type: 7,
+    kind: MessageContentKind.share,
+    text: '原文',
+    title: '原卡片',
+    targetUrl: Uri.https('www.bilibili.com', '/video/av1'),
+    imageUrl: Uri.https('i0.hdslb.com', '/image.jpg'),
+    cards: const [MessageCard(title: '卡片')],
+  );
+  test(
+    'recall removes all payload, preserves the cursor and resists stale pages',
+    () async {
+      final item = sent();
+      repo.messages = [item];
+      controller.selectConversation(conversation);
+      await flush();
+      final write = repo.writePending = Completer<void>();
+      final first = controller.recall(item);
+      expect(await controller.recall(item), isFalse);
+      expect(state().thread.items.single.title, '原卡片');
+      write.complete();
+      expect(await first, isTrue);
+      await flush();
+      expect(repo.recalls, ['9007199254740993123']);
+      expect(state().inbox.items.first.text, '消息已撤回');
+      expect(state().thread.cursor, '10');
+      await controller.loadThread(refresh: true);
+      final row = state().thread.items.single;
+      expect(row.kind, MessageContentKind.withdrawn);
+      expect(row.sequence, '999');
+      expect(row.text, '消息已撤回');
+      expect(row.title, isEmpty);
+      expect(row.cards, isEmpty);
+      expect(row.imageUrl, isNull);
+      expect(row.targetUrl, isNull);
+      expect(row.messageKey, isNull);
+      expect(await controller.recall(row), isFalse);
+      expect(await controller.recall(item), isFalse);
+      expect(repo.recalls, hasLength(1));
+    },
+  );
+  test(
+    'recall requires the current account, row, eligible time and conversation',
+    () async {
+      for (final item in [
+        sent(sender: '2'),
+        sent(key: null),
+        sent(age: const Duration(minutes: 2)),
+        sent(age: const Duration(seconds: -1)),
+      ]) {
+        repo.messages = [item];
+        controller.selectConversation(conversation);
+        await flush();
+        expect(await controller.recall(item), isFalse);
+      }
+      final message = sent();
+      repo.messages = [message];
+      controller.selectConversation(
+        const InboxEntry(
+          id: '2:2',
+          sessionType: 2,
+          userId: UserId('2'),
+          title: '群',
+          text: '',
+        ),
+      );
+      await flush();
+      expect(await controller.recall(message), isFalse);
+      controller.selectConversation(conversation);
+      await flush();
+      expect(await controller.recall(sent()), isFalse);
+      repo.sessionEpoch++;
+      expect(await controller.recall(message), isFalse);
+      expect(repo.recalls, isEmpty);
+    },
+  );
+  test('an uncertain recall is never replayed and cannot replace another conversation', () async {
+    final message = sent();
+    repo.messages = [message];
+    controller.selectConversation(conversation);
+    await flush();
+    repo.writeFailure = const AppFailure(AppFailureKind.timeout, 'timeout');
+    expect(await controller.recall(message), isFalse);
+    expect(repo.recalls, hasLength(1));
+    expect(state().writeMessage, contains('核对'));
+    expect(state().thread.items.single, same(message));
+    repo.writeFailure = null;
+    final pending = repo.writePending = Completer<void>();
+    final result = controller.recall(message);
+    repo.messages = [sent(sender: '3', key: '5')];
+    controller.selectConversation(otherConversation);
+    await flush();
+    pending.complete();
+    expect(await result, isTrue);
+    expect(state().thread.items.single.messageKey, '5');
+    expect(state().writeMessage, isNull);
+  });
   test('loading inbox/thread waits for visible-page acknowledgement', () async {
     expect(state().inbox.items, hasLength(2));
     controller.selectConversation(conversation);
@@ -285,18 +391,37 @@ void main() {
       expect(repo.marks, 1);
     },
   );
-  test(
-    'already-read conversations do not submit automatic acknowledgements',
-    () async {
-      container.listen(unreadMessagesProvider, (_, _) {});
-      await container.read(unreadMessagesProvider.future);
-      controller.selectConversation(otherConversation);
-      await flush();
-      expect(await controller.markRead(automatic: true), isFalse);
-      expect(repo.marks, 0);
-      expect(repo.unreadReads, 1);
-    },
-  );
+  test('a native session without a badge still confirms the displayed sequence once', () async {
+    container.listen(unreadMessagesProvider, (_, _) {});
+    await container.read(unreadMessagesProvider.future);
+    controller.selectConversation(otherConversation);
+    await flush();
+    expect(await controller.markRead(automatic: true), isTrue);
+    expect(await controller.markRead(automatic: true), isFalse);
+    expect(repo.marks, 1);
+    expect(repo.unreadReads, 1);
+  });
+  test('older private history cannot replay an uncertain receipt', () async {
+    controller.selectConversation(conversation);
+    await flush();
+    repo.writeFailure = const AppFailure(AppFailureKind.timeout, 'timeout');
+    expect(await controller.markRead(automatic: true), isFalse);
+    repo.messages = const [
+      PrivateMessage(
+        id: '0',
+        sequence: '0',
+        senderId: UserId('2'),
+        text: '更早的正文',
+        type: 1,
+      ),
+    ];
+    repo.writeFailure = null;
+    await controller.loadThread();
+    expect(state().thread.items, hasLength(2));
+    expect(await controller.markRead(automatic: true), isFalse);
+    expect(repo.marks, 1);
+    expect(repo.lastAck, privateMessage.sequence);
+  });
   test(
     'empty and failed threads preserve unread state without acknowledgements',
     () async {
@@ -357,43 +482,46 @@ void main() {
     expect(repo.reads, reads);
   });
   test(
-    'read actions refresh the unread provider shared with the root scope',
+    'home and inbox have separate snapshots, including a late home response',
     () async {
+      final pending = repo.homePending = Completer<InboxUnread>();
       repo.counts = {InboxSection.private: 3, InboxSection.replies: 2};
+      container.listen(homeMessageCountProvider, (_, _) {});
       container.listen(unreadMessagesProvider, (_, _) {});
-      expect(
-        (await container.read(unreadMessagesProvider.future)).values
-            .fold(0, (a, b) => a + b),
-        5,
-      );
-      final page = ProviderContainer(
-        parent: container,
-        overrides: [
-          messagesControllerProvider.overrideWith(MessagesController.new),
-        ],
-      );
-      addTearDown(page.dispose);
-      page.listen(messagesControllerProvider, (_, _) {});
-      final scoped = page.read(messagesControllerProvider.notifier);
+      expect((await container.read(unreadMessagesProvider.future)).total, 2);
+      container.read(inboxVisitProvider.notifier).opened();
+      expect(await container.read(homeMessageCountProvider.future), 0);
+      pending.complete(InboxUnread(repo.counts));
       await flush();
-      scoped.selectSection(InboxSection.replies);
+      expect(await container.refresh(homeMessageCountProvider.future), 0);
+      expect(repo.homeReads, 1);
+      expect((await container.read(unreadMessagesProvider.future)).total, 2);
+      expect(repo.marks + repo.systemMarks, 0);
+      repo.homePending = null;
+      repo.counts = {InboxSection.private: 7};
+      repo.accountScope = 'user:9';
+      auth.emit(const AuthState(status: AuthStatus.signedIn, mid: '9'));
       await flush();
-      expect(await container.read(unreadMessagesProvider.future), {
-        InboxSection.private: 3,
-        InboxSection.replies: 0,
-      });
-      scoped.selectSection(InboxSection.private);
-      scoped.selectConversation(conversation);
-      await flush();
-      expect(await scoped.markRead(), isTrue);
-      expect(
-        (await container.read(
-          unreadMessagesProvider.future,
-        ))[InboxSection.private],
-        0,
-      );
+      expect(await container.read(homeMessageCountProvider.future), 7);
+      expect(repo.homeReads, 2);
     },
   );
+  test('the single built-in chat hint never advances the cursor', () async {
+    repo.messages = const [
+      PrivateMessage(
+        id: '1',
+        sequence: '12',
+        senderId: UserId('2'),
+        text: '提示',
+        type: 18,
+        isChatHint: true,
+      ),
+    ];
+    controller.selectConversation(conversation);
+    await flush();
+    expect(await controller.markRead(automatic: true), isFalse);
+    expect(repo.marks, 0);
+  });
   test(
     'system acknowledgement selects exact newest loaded cursor once',
     () async {
@@ -420,6 +548,38 @@ void main() {
       expect(repo.systemMarks, 1);
     },
   );
+  test('a failed list restores its own badge without restoring another opened category', () async {
+    repo.counts = {InboxSection.likes: 3, InboxSection.mentions: 2};
+    container.listen(unreadMessagesProvider, (_, _) {});
+    await container.read(unreadMessagesProvider.future);
+    controller.selectSection(InboxSection.mentions);
+    await flush();
+    final pending = repo.inboxPending = Completer<MessagePage<InboxEntry>>();
+    controller.selectSection(InboxSection.likes);
+    expect(container.read(unreadMessagesProvider).visible?.total, 0);
+    pending.completeError(const AppFailure(AppFailureKind.network, 'offline'));
+    await flush();
+    expect(container.read(unreadMessagesProvider).visible?.total, 3);
+    expect(repo.unreadReads, 1);
+  });
+  test(
+    'a late failed visit cannot roll back a newer server snapshot',
+    () async {
+      repo.counts = {InboxSection.likes: 3};
+      container.listen(unreadMessagesProvider, (_, _) {});
+      await container.read(unreadMessagesProvider.future);
+      final pending = repo.inboxPending = Completer<MessagePage<InboxEntry>>();
+      controller.selectSection(InboxSection.likes);
+      repo.counts = {InboxSection.likes: 5};
+      await container.refresh(unreadMessagesProvider.future);
+      pending.completeError(
+        const AppFailure(AppFailureKind.network, 'offline'),
+      );
+      await flush();
+      expect(container.read(unreadMessagesProvider).visible?.total, 5);
+      expect(repo.marks + repo.systemMarks, 0);
+    },
+  );
   test(
     'likes clear shared unread state without changing other categories',
     () async {
@@ -439,8 +599,7 @@ void main() {
           .read(messagesControllerProvider.notifier)
           .selectSection(InboxSection.likes);
       await flush();
-      expect(await container.read(unreadMessagesProvider.future), {
-        InboxSection.private: 3,
+      expect((await container.read(unreadMessagesProvider.future)).counts, {
         InboxSection.likes: 0,
       });
       expect(repo.counts[InboxSection.likes], 2);
@@ -457,8 +616,7 @@ void main() {
       expect(state().inbox.loading, isFalse);
       pending.complete(const {InboxSection.private: 3, InboxSection.likes: 2});
       await flush();
-      expect(await container.read(unreadMessagesProvider.future), {
-        InboxSection.private: 3,
+      expect((await container.read(unreadMessagesProvider.future)).counts, {
         InboxSection.likes: 0,
       });
       expect(repo.unreadReads, 1);
@@ -540,7 +698,7 @@ void main() {
         ))[InboxSection.replies],
         0,
       );
-      expect(repo.unreadReads, 2);
+      expect(repo.unreadReads, 1);
     },
   );
   test(
@@ -558,7 +716,7 @@ void main() {
       pending.complete(const {InboxSection.replies: 2});
       await flush();
       await container.read(unreadMessagesProvider.future);
-      expect(repo.unreadReads, 2);
+      expect(repo.unreadReads, 1);
     },
   );
   test(
@@ -570,7 +728,7 @@ void main() {
       controller.selectSection(InboxSection.replies);
       await flush();
       await container.read(unreadMessagesProvider.future);
-      expect(repo.unreadReads, 2);
+      expect(repo.unreadReads, 1);
       controller.selectSection(InboxSection.private);
       await flush();
       repo.counts[InboxSection.replies] = 1;
@@ -584,7 +742,7 @@ void main() {
         ))[InboxSection.replies],
         0,
       );
-      expect(repo.unreadReads, 4);
+      expect(repo.unreadReads, 2);
     },
   );
   test(

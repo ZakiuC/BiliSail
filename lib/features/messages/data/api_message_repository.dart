@@ -47,14 +47,28 @@ class ApiMessageRepository
   }
 
   @override
-  Future<Map<InboxSection, int>> unread({
+  Future<InboxUnread> unread({
+    bool home = false,
     required RequestCancellation cancellation,
   }) => _run((context) async {
-    final counts = await client.unread(context: context);
-    return Map.unmodifiable({
-      for (final entry in counts.entries)
-        InboxSection.values.byName(entry.key.name): entry.value,
-    });
+    final result = home
+        ? await client.unread(context: context)
+        : await client.inboxUnread(context: context);
+    final unread = InboxUnread({
+      for (final entry in result.sections.entries)
+        InboxSection.values.byName(entry.key.name): entry.value.count,
+    }, pendingBreakdown: result.pendingBreakdown);
+    requests.diagnostics?.messageUnread(
+      total: unread.total,
+      home: home,
+      private: unread[InboxSection.private],
+      pendingBreakdown: unread.pendingBreakdown,
+      replies: unread[InboxSection.replies],
+      mentions: unread[InboxSection.mentions],
+      likes: unread[InboxSection.likes],
+      system: unread[InboxSection.system],
+    );
+    return unread;
   }, cancellation);
 
   @override
@@ -88,6 +102,7 @@ class ApiMessageRepository
             },
             system: e.system,
             unread: e.unread,
+            unreadDot: e.unreadDot,
             lastSequence: e.lastSequence,
             canClearSessionUnread: e.canClearSessionUnread,
             readCursor: e.readCursor,
@@ -111,6 +126,7 @@ class ApiMessageRepository
           ),
         ),
       ),
+      canReadAll: page is ApiSessionPage && page.canReadAll,
       hasMore: page.hasMore,
       cursor: page.nextCursor,
     );
@@ -135,7 +151,9 @@ class ApiMessageRepository
         page.items.map(
           (m) => PrivateMessage(
             id: m.id,
+            messageKey: m.messageKey,
             sequence: m.sequence,
+            isChatHint: m.isChatHint,
             senderId: UserId(m.senderMid),
             text: m.text,
             type: m.type,
@@ -195,6 +213,32 @@ class ApiMessageRepository
       cancellation,
     );
   }
+
+  @override
+  Future<void> recall(
+    InboxEntry entry,
+    PrivateMessage message, {
+    required RequestCancellation cancellation,
+  }) => _run((context) async {
+    final receiver = entry.userId;
+    final key = message.messageKey;
+    final sender = accountScope.substring('user:'.length);
+    if (!entry.canSend ||
+        receiver == null ||
+        key == null ||
+        !message.canRecall(sender, DateTime.now())) {
+      throw const AppFailure(AppFailureKind.permission, '此消息无法撤回');
+    }
+    try {
+      await client.recall(sender, receiver.value, key, context: context);
+    } on ApiFailure catch (error) {
+      if (error.businessCode == 21042) return; // Already recalled.
+      if (error.businessCode == 21041) {
+        throw const AppFailure(AppFailureKind.unknown, '发送超过 2 分钟，无法撤回');
+      }
+      rethrow;
+    }
+  }, cancellation);
 
   @override
   Future<List<MessageEmotePackage>> emotes({

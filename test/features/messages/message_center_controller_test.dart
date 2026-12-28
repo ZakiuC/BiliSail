@@ -15,6 +15,8 @@ import 'message_fakes.dart';
 
 class CenterFake implements MessageCenterRepository {
   @override
+  bool get supportsAppFolders => true;
+  @override
   String accountScope = 'user:1';
   @override
   int sessionEpoch = 1;
@@ -115,6 +117,12 @@ class CenterFake implements MessageCenterRepository {
     String text, {
     required RequestCancellation cancellation,
   }) => _write(cancellation);
+  @override
+  Future<void> clearPageUnread(
+    MessageAssistantKind? folder, {
+    required RequestCancellation cancellation,
+  }) async => throw UnsupportedError('unexpected page clear');
+
   @override
   Future<MarkPrivateReadResult> markAllPrivateRead(
     List<InboxEntry> entries, {

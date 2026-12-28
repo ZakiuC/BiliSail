@@ -132,7 +132,9 @@ void main() {
   testWidgets(
     'TV batch read defaults to cancel and separates uncertain writes',
     (tester) async {
-      final center = _CenterFake()..uncertainRead = true;
+      final center = _CenterFake()
+        ..supportsAppFolders = false
+        ..uncertainRead = true;
       await mount(
         tester,
         _RichMessages(),
@@ -224,6 +226,32 @@ void main() {
     },
   );
 
+  testWidgets(
+    'new fans is an unbadged entry and does not alter the four counters',
+    (tester) async {
+      final messages = _RichMessages()..counts = {InboxSection.replies: 2};
+      final center = _CenterFake();
+      final container = await mount(
+        tester,
+        messages,
+        center,
+        workspaceScope: true,
+      );
+      await tester.tap(findMaterialTooltip('新增粉丝'));
+      await tester.pumpAndSettle();
+      expect(center.peopleKind, MessagePeopleKind.fans);
+      expect(find.text('暂无记录'), findsOneWidget);
+      expect(container.read(unreadMessagesProvider).visible?.total, 2);
+      await tester.tap(find.text('关闭').last);
+      await tester.pumpAndSettle();
+      await tester.tap(findMaterialTooltip('更多消息操作'));
+      await tester.pumpAndSettle();
+      expect(find.text('花火消息'), findsNothing);
+      expect(messages.unreadReads, 1);
+      expect(messages.marks + messages.systemMarks, 0);
+    },
+  );
+
   testWidgets('outer actions expose native message settings and contacts', (
     tester,
   ) async {
@@ -288,10 +316,132 @@ void main() {
     });
   }
 
+  testWidgets('advertised read-all needs confirmation for each selected page', (
+    tester,
+  ) async {
+    final center = _CenterFake();
+    final messages = _RichMessages()
+      ..inboxPending = (Completer<MessagePage<InboxEntry>>()
+        ..complete(
+          const MessagePage([conversation], hasMore: false, canReadAll: true),
+        ));
+    final page = await mount(tester, messages, center, workspaceScope: true);
+    await tester.tap(findMaterialTooltip('全部私信标为已读'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('尚未加载'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(center.pageReads, isEmpty);
+    await tester.tap(findMaterialTooltip('全部私信标为已读'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '确认'));
+    await tester.pumpAndSettle();
+    expect(center.pageReads, [null]);
+    expect(
+      page.read(messagesControllerProvider).inbox.items.single.hasUnread,
+      isFalse,
+    );
+    expect(messages.reads, 1);
+    await tester.tap(findMaterialTooltip('更多消息操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('客服消息'));
+    await tester.pumpAndSettle();
+    expect(center.pageReads, [null]);
+    await tester.tap(find.text('全部标为已读'));
+    await tester.pumpAndSettle();
+    expect(find.text('将全部客服消息标为已读？'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '确认'));
+    await tester.pumpAndSettle();
+    expect(center.pageReads, [null, MessageAssistantKind.customer]);
+    expect(
+      page.read(messageCenterControllerProvider).assistants.single.hasUnread,
+      isFalse,
+    );
+    expect(messages.marks + messages.systemMarks, 0);
+  });
+
+  testWidgets('long press in a folder marks just the selected session', (
+    tester,
+  ) async {
+    final center = _CenterFake();
+    final messages = _RichMessages();
+    final page = await mount(tester, messages, center, workspaceScope: true);
+    await tester.tap(findMaterialTooltip('更多消息操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('客服消息'));
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text(conversation.title).last);
+    await tester.pumpAndSettle();
+    expect(center.acknowledgements, isEmpty);
+    await tester.tap(find.text('标为已读'));
+    await tester.pumpAndSettle();
+    expect(center.acknowledgements.single.id, conversation.id);
+    expect(center.pageReads, isEmpty);
+    expect(messages.lastThread, isNull);
+    expect(
+      page.read(messageCenterControllerProvider).assistants.single.hasUnread,
+      isFalse,
+    );
+    expect(
+      page.read(messagesControllerProvider).inbox.items.first.hasUnread,
+      isTrue,
+    );
+  });
+
+  testWidgets('read-all confirmation is discarded across an account epoch', (
+    tester,
+  ) async {
+    final center = _CenterFake();
+    final messages = _RichMessages()
+      ..inboxPending = (Completer<MessagePage<InboxEntry>>()
+        ..complete(const MessagePage([], hasMore: false, canReadAll: true)));
+    await mount(tester, messages, center, workspaceScope: true);
+    await tester.tap(findMaterialTooltip('全部私信标为已读'));
+    await tester.pumpAndSettle();
+    center.sessionEpoch++;
+    await tester.tap(find.widgetWithText(FilledButton, '确认'));
+    await tester.pumpAndSettle();
+    expect(center.pageReads, isEmpty);
+    expect(messages.marks + messages.systemMarks, 0);
+  });
+
+  for (final uncertain in [true, false]) {
+    testWidgets(
+      'long press acknowledges one private row without opening the chat (uncertain=$uncertain)',
+      (tester) async {
+        final center = _CenterFake()..uncertainRead = uncertain;
+        final messages = _RichMessages();
+        final container = await mount(
+          tester,
+          messages,
+          center,
+          workspaceScope: true,
+        );
+        await tester.longPress(find.text(conversation.title));
+        await tester.pumpAndSettle();
+        expect(center.acknowledgements, isEmpty);
+        await tester.tap(find.text('标为已读'));
+        await tester.pumpAndSettle();
+        expect(center.acknowledgements.single.id, conversation.id);
+        expect(center.pageReads, isEmpty);
+        expect(messages.lastThread, isNull);
+        expect(
+          container
+              .read(messagesControllerProvider)
+              .inbox
+              .items
+              .first
+              .hasUnread,
+          uncertain,
+        );
+      },
+    );
+  }
+
   testWidgets(
     'batch read confirms the precise loaded range before submitting',
     (tester) async {
-      final center = _CenterFake();
+      final center = _CenterFake()..supportsAppFolders = false;
       await mount(tester, _RichMessages(), center);
       await tester.tap(findMaterialTooltip('已加载私信一键已读'));
       await tester.pumpAndSettle();
@@ -307,7 +457,7 @@ void main() {
   );
 
   testWidgets(
-    'App batch confirms the original chats and skips folder entries',
+    'App does not offer a bulk action without the advertised permission',
     (tester) async {
       final center = _CenterFake();
       final appChat = InboxEntry(
@@ -331,20 +481,11 @@ void main() {
             unread: 2,
           ),
         ];
-      final page = await mount(tester, messages, center);
-      await tester.tap(findMaterialTooltip('已加载私信一键已读'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('1 个已加载会话'), findsOneWidget);
-      expect(find.textContaining('新消息也可能被标为已读'), findsOneWidget);
+      await mount(tester, messages, center);
+      expect(findMaterialTooltip('已加载私信一键已读'), findsNothing);
+      expect(findMaterialTooltip('全部私信标为已读'), findsNothing);
       expect(center.acknowledgements, isEmpty);
-      messages.entries = [conversation];
-      await page
-          .read(messagesControllerProvider.notifier)
-          .loadInbox(refresh: true);
-      await tester.tap(find.widgetWithText(FilledButton, '确认'));
-      await tester.pumpAndSettle();
-      expect(center.acknowledgements.single.canClearSessionUnread, isTrue);
-      expect(center.acknowledgements.single.id, conversation.id);
+      expect(center.pageReads, isEmpty);
     },
   );
 
@@ -445,6 +586,10 @@ void main() {
       for (final value in [true, false]) {
         await tester.tap(find.widgetWithText(SwitchListTile, '置顶会话'));
         await tester.pumpAndSettle();
+        final notice = find.text(value ? '已置顶会话' : '已取消置顶');
+        expect(notice, findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 1500));
+        expect(notice, findsNothing);
         expect(messages.pinnedValue, value);
         expect(
           container.read(messagesControllerProvider).selected?.pinned,
@@ -525,6 +670,7 @@ void main() {
     await tester.tap(find.widgetWithText(SwitchListTile, '置顶会话'));
     await tester.pumpAndSettle();
     expect(messages.pins, 1);
+    expect(find.text('已置顶会话'), findsNothing);
     expect(
       container.read(messagesControllerProvider).selected?.pinned,
       isFalse,
@@ -709,7 +855,28 @@ class _RichMessages extends ManagementMessageRepositoryFake
 }
 
 class _CenterFake extends Fake implements MessageCenterRepository {
-  bool uncertainRead = false;
+  @override
+  bool supportsAppFolders = true;
+  final pageReads = <MessageAssistantKind?>[];
+  @override
+  Future<void> clearPageUnread(
+    MessageAssistantKind? folder, {
+    required RequestCancellation cancellation,
+  }) async => pageReads.add(folder);
+
+  bool uncertainRead = false, failPeople = false;
+  Completer<void>? peoplePending;
+
+  @override
+  Future<MessagePage<InboxEntry>> assistantSessions(
+    MessageAssistantKind kind, {
+    String? cursor,
+    required RequestCancellation cancellation,
+  }) async => MessagePage(
+    const [conversation],
+    hasMore: false,
+    canReadAll: kind == MessageAssistantKind.customer,
+  );
   final reports = <(int, String)>[];
   @override
   Future<void> reportConversation(
@@ -724,7 +891,7 @@ class _CenterFake extends Fake implements MessageCenterRepository {
   @override
   String get accountScope => 'user:1';
   @override
-  int get sessionEpoch => 1;
+  int sessionEpoch = 1;
   int pushWrites = 0, blockWrites = 0;
   MessagePeopleKind? peopleKind;
   List<InboxEntry> acknowledgements = [];
@@ -770,6 +937,8 @@ class _CenterFake extends Fake implements MessageCenterRepository {
     required RequestCancellation cancellation,
   }) async {
     peopleKind = kind;
+    if (failPeople) throw const AppFailure(AppFailureKind.network, 'offline');
+    await peoplePending?.future;
     return const MessagePage([], hasMore: false);
   }
 

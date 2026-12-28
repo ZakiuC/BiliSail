@@ -24,7 +24,7 @@ final class ApiContentPlaybackRepository
   final PgcClient pgc;
   final LiveClient live;
   final ApiRequests requests;
-  final Future<MediaCdnPreference> Function()? cdnPreference;
+  final Future<MediaCdnPolicy> Function()? cdnPreference;
   final Future<AudioQualityPreference> Function()? audioQualityPreference;
   final Future<bool> Function()? avoidHdrPreference;
   final Future<PlaybackEnhancementPolicy> Function()? enhancementPolicy;

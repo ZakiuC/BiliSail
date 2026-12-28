@@ -13,7 +13,7 @@ Future<int> defaultNetworkLiveQuality({bool fakeWifi = false}) async {
     final preferOriginal = switch (defaultTargetPlatform) {
       TargetPlatform.windows || TargetPlatform.macOS => false,
       TargetPlatform.android => await const AppRequestDevice().usesWifi(),
-      TargetPlatform.iOS || TargetPlatform.linux =>
+      TargetPlatform.linux =>
         await channel
             .invokeMethod<bool>('preferOriginal')
             .timeout(const Duration(seconds: 1)),

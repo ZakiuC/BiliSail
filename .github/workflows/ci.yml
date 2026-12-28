@@ -4,6 +4,8 @@ on:
   # push 不再触发 CI：推到分支会自动跑 Release preview（auto-release-preview.yml）
   # 并产出安装包与发布草稿。CI 保留给 PR 与手动质量检查。
   pull_request:
+    paths-ignore:
+      - 'site/**'
   workflow_dispatch:
     inputs:
       version:
@@ -303,6 +305,10 @@ jobs:
           xcrun --sdk macosx --show-sdk-version
           xcrun --sdk iphoneos --show-sdk-version
           pod --version
+      - name: Install iOS libmpv build tools
+        if: matrix.target == 'ios-arm64'
+        shell: bash
+        run: brew install meson ninja pkg-config
       - uses: ./.github/actions/restore-flutter
         id: flutter
         with:
@@ -405,7 +411,7 @@ jobs:
         id: windows-mux
         if: startsWith(matrix.target, 'windows-') && steps.mux-cache.outputs.valid != 'true'
         continue-on-error: true
-        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
         with:
           cache: ${{ needs.prepare.outputs.cache-write == 'true' }}
           msystem: ${{ steps.mux-cache.outputs.msystem }}
@@ -415,7 +421,7 @@ jobs:
       - name: Retry Windows mux compiler setup
         id: windows-mux-retry
         if: startsWith(matrix.target, 'windows-') && steps.windows-mux.outcome == 'failure'
-        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
         with:
           cache: ${{ needs.prepare.outputs.cache-write == 'true' }}
           location: ${{ runner.temp }}/msys-retry
@@ -440,12 +446,14 @@ jobs:
           MSIX_CERTIFICATE_BASE64: ${{ startsWith(matrix.target, 'windows-') && github.event_name != 'pull_request' && secrets.MSIX_CERTIFICATE_BASE64 || '' }}
           MSIX_CERTIFICATE_PASSWORD: ${{ startsWith(matrix.target, 'windows-') && github.event_name != 'pull_request' && secrets.MSIX_CERTIFICATE_PASSWORD || '' }}
         run: ./tool/build-release.ps1 -Target $env:BUILD_TARGET -Version $env:BUILD_VERSION -AndroidPreviewSigning:($env:ANDROID_PREVIEW_SIGNING -eq 'true')
-      - name: Verify iOS SDK and minimum version in IPA
+      - name: Verify iOS SDK, minimum version and shared audio session in IPA
         if: matrix.target == 'ios-arm64'
         shell: bash
         run: |
           plist="$RUNNER_TEMP/Runner-Info.plist"
           unzip -p artifacts/ios-arm64/release/*-unsigned.ipa Payload/Runner.app/Info.plist > "$plist"
+          unzip -p artifacts/ios-arm64/release/*-unsigned.ipa Payload/Runner.app/Frameworks/Mpv.framework/Mpv > "$RUNNER_TEMP/Mpv"
+          LC_ALL=C grep -aqF 'Unable to activate the iOS playback session.' "$RUNNER_TEMP/Mpv"
           sdk=$(plutil -extract DTSDKName raw -o - "$plist")
           minimum=$(plutil -extract MinimumOSVersion raw -o - "$plist")
           echo "Packaged Runner uses $sdk with deployment target $minimum"
@@ -477,12 +485,11 @@ jobs:
           reserve-bytes: '100000000'
       - name: Upload build stage timings
         if: always() && steps.package.outcome != 'skipped'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: BiliSail-${{ matrix.target }}-${{ needs.prepare.outputs.version }}-build-timings
           path: artifacts/${{ matrix.target }}/diagnostics/build-timings.json
           if-no-files-found: ignore
-          retention-days: 14
       # The build marks Pub ready only after strict resolution, before native
       # work. Preserve those downloads even if compilation or packaging fails.
       - name: Save platform Pub dependencies
@@ -494,8 +501,16 @@ jobs:
         with:
           key: ${{ steps.flutter.outputs.pub-key }}
           path: ${{ steps.flutter.outputs.pub-path }}
-      - name: Save Gradle dependencies
+      - name: Warm both Flutter ARM engines for the shared Gradle cache
+        id: engines
         if: needs.prepare.outputs.cache-write == 'true' && matrix.gradle_writer && steps.gradle.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 3
+        working-directory: android
+        shell: bash
+        run: bash ./gradlew -Ptarget-platform=android-arm,android-arm64 :app:warmFlutterReleaseEngines
+      - name: Save Gradle dependencies
+        if: steps.engines.outcome == 'success'
         uses: ./.github/actions/save-ci-cache
         with:
           path: ~/.gradle/caches
@@ -517,24 +532,22 @@ jobs:
         run: ./tool/collect-build-diagnostics.ps1 -Destination artifacts/${{ matrix.target }}/diagnostics
       - name: Upload Windows build diagnostics
         if: failure() && startsWith(matrix.target, 'windows-')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: BiliSail-${{ matrix.target }}-build-diagnostics
           path: artifacts/${{ matrix.target }}/diagnostics/
           if-no-files-found: warn
-          retention-days: 14
       - name: Upload packages and checksums
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: BiliSail-${{ matrix.target }}-${{ needs.prepare.outputs.version }}-packages
           path: artifacts/${{ matrix.target }}/release/*
           if-no-files-found: error
-          retention-days: 14
           compression-level: 0
       - name: Upload macOS smoke results
         if: (failure() || cancelled()) && startsWith(matrix.target, 'macos-')
         timeout-minutes: 2
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: BiliSail-${{ matrix.target }}-smoke-diagnostics
           path: |
@@ -542,7 +555,6 @@ jobs:
             artifacts/${{ matrix.target }}/validation/*.crash.json
             artifacts/${{ matrix.target }}/validation/*.sample.json
           if-no-files-found: warn
-          retention-days: 14
 
   native-mux:
     name: MP4 and MKV native regression

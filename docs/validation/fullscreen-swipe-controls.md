@@ -6,16 +6,24 @@
 
 ## 行为与设置
 
-- 视频、影视、直播及离线播放复用共享播放面板。普通／全屏画面左半侧纵向滑动调节亮度，右半侧调节播放器音量；向上增加，向下减少，并显示百分比。按下的位置决定本次操作，跨过中线仍保持原操作；滑过一个画面高度对应 100 个百分点。亮度范围 1%–100%，音量范围 0%–100%。
+- 视频、影视、直播及离线播放复用共享播放面板。普通／全屏画面左侧三分之一区域纵向滑动调节亮度，右侧三分之一区域调节音量。向上增加，向下减少，并显示百分比。按下的位置决定本次操作，跨过中线仍保持原操作。滑过一个画面高度对应 100 个百分点。亮度范围 1%–100%，音量范围 0%–100%。
 - 设置 → 播放与播放器设置均提供「滑动调节亮度和音量」，默认开启，关闭立即取消当前手势并恢复亮度。保存失败遵循原设置流程回退。原实现将 `preferences.v1` 快照版本增至 24；本次非全屏扩展保留 `fullscreenSwipeControls` 字段与现有快照版本，缺失或非法字段回退为开启，已保存的有效开关保留；数据库表结构不变。
 - 仅触摸画面生效，鼠标拖动、横向滑动和控件区域保留原行为。纵向滑动与长按倍速参与同一手势仲裁；页面隐藏、播放源变化、应用失活、模态弹层或手势取消后不再接收旧手势更新。
-- 音量复用 `PlaybackSession.setVolume`，沿用命令合并、播放源隔离和本次应用运行内的音量继承，不改写默认音量，也不改变播放、暂停、倍速或位置。
+- 应用内音量复用 `PlaybackSession.setVolume`，沿用命令合并、播放源隔离和本次应用运行内的音量继承，不改写默认音量，也不改变播放、暂停、倍速或位置。
 
 ## 亮度边界
 
 Android 通过 `WindowBrightnessService` 与 `WindowBrightnessHandler` 修改当前 Activity 的窗口亮度，不需要修改系统设置权限，也不改系统亮度。第一次覆盖时保存原窗口值（包括跟随系统的 `-1`），退出全屏、关闭开关、页面隐藏、切到后台或销毁时恢复；引擎脱离另有原生恢复。窗口命令携带 owner，旧窗口的清理不能覆盖新 owner；写入串行、滑动更新合并为一个待写值，原生读取和写入有 2 秒超时。快速松手可等待本次亮度读取完成，取消、切源、隐藏和弹窗会丢弃迟到读取。
 
-其他平台使用仅覆盖播放画面的黑色遮罩降低画面亮度，控件保持可读，不修改显示器或系统亮度。退出全屏、关闭开关、页面隐藏或销毁后遮罩释放；iOS/macOS/Linux 的原生屏幕亮度调节不在本次实现范围。
+iOS 通过前台窗口场景的 [UIScreen.brightness](https://developer.apple.com/documentation/uikit/uiscreen/brightness) 调整整块屏幕。每次起滑读取当前值，拖动时连续写入。打开控制中心会取消手势，保留已调亮度。关闭手势、隐藏或销毁播放面板、应用进入后台时，只有当前亮度仍与播放器最后写入的值一致才恢复原值。用户在控制中心修改后再次滑动，以修改后的亮度为起点和恢复值。
+
+桌面平台用黑色遮罩调暗播放画面，控件保持可读，不修改显示器或系统亮度。退出全屏、关闭开关、页面隐藏或销毁后遮罩释放。
+
+## iOS 系统亮度回归（2026-12-15）
+
+原先 [WindowBrightnessService](../../lib/core/platform/window_brightness_service.dart) 仅在 Android 启用原生通道，iOS 播放器只改变遮罩透明度。修复前，[手势测试](../../test/features/playback/player_swipe_controls_test.dart)模拟 iOS 左侧上滑时没有收到任何亮度通道调用。修复后，松手前已从 40% 调至 60%，且无画面遮罩。[播放面板测试](../../test/features/playback/playback_panel_test.dart)覆盖普通／全屏、开关和音量分流。
+
+[Swift 回归](../../tool/test_ios_window_brightness.py)在 Linux 上用模拟屏幕执行 [iOS 通道](../../ios/Runner/AppDelegate.swift)，验证旧面板清理、控制中心改值、后台恢复和无前台场景时拒绝写入。真机仍需检查屏幕与控制中心滑块是否同步，以及切到后台时的恢复效果。
 
 ## 初版全屏实现验证
 
@@ -40,3 +48,11 @@ Android 通过 `WindowBrightnessService` 与 `WindowBrightnessHandler` 修改当
 - 系统音量每次起滑时读取当前值，显示滑动目标百分比。Android 通过 `AudioManager.STREAM_MUSIC` 按设备的媒体音量档位设置，iOS 使用 `AVAudioSession.outputVolume` 读取并通过 `MPVolumeView` 滑块调整当前输出。系统音量操作独立于播放器音量记忆，切换到应用内播放音量后继续使用原有会话音量。平台接口见 [Android AudioManager](https://developer.android.com/reference/android/media/AudioManager) 和 [Apple MPVolumeView](https://developer.apple.com/documentation/mediaplayer/mpvolumeview)。
 - 滑动期间合并尚未发出的系统音量更新。快速松手会继续应用本次读数和最终位移。取消、切源、后台、切换音量目标和销毁会放弃尚未执行的手势更新。精选和上下滑观看继续优先处理翻页。
 - 自动测试通过模拟平台通道覆盖普通／全屏音量分流、快速松手、选择持久化、保存失败回退和切换时取消。按用户要求，本轮保留 Android／iOS 应用构建和实机验收由用户执行。
+
+## iOS 冷启动后的首次滑动（2026-12-15）
+
+首次滑动时，[iOS 音量通道](../../ios/Runner/AppDelegate.swift)才把 `MPVolumeView` 加入窗口。原先完成布局就返回系统音量，Flutter 随即写入目标值。如果这时系统尚未创建或启用滑块，写入会返回 `volume_unavailable`，[手势组件](../../lib/features/playback/presentation/player_swipe_controls.dart)随即结束本次滑动并提示“系统音量调节失败”。
+
+现在起滑时先检查滑块，就绪后立即读取当前输出音量。未就绪时在主队列每隔 20 毫秒异步复查，最多等待 1 秒，早于 Dart 通道的 2 秒超时。等待期间 Flutter 继续累计位移，取消手势后丢弃读数。原生层不缓存或重放写入。持续不可用时仍提示失败，停止操作 300 毫秒后移除音量控件，让实体音量键恢复系统提示。
+
+[Swift 回归](../../tool/test_ios_system_media_volume.py)在 Linux 上使用模拟滑块执行实际通道代码。延迟 350 毫秒启用滑块时，原实现首次写入失败，修复后按最新读数写入一次。持续禁用时返回错误，两条路径均会移除控件。[Flutter 测试](../../test/features/playback/player_swipe_controls_test.dart)覆盖快速松手和等待期间取消。真机仍需核对冷启动后首次短滑、连续拖动的实际音量变化及松手后实体键的系统提示。

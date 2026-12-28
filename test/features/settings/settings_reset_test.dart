@@ -94,12 +94,16 @@ void main() {
         database,
         defaultRecommendationSource: recommendationSourceForPlatform(platform),
         defaultShortcuts: shortcutSettingsForPlatform(platform),
+        defaultQuickFavorite: quickFavoriteForPlatform(platform),
         defaultHighEnergyProgressEnabled: highEnergyProgressEnabledForPlatform(
           platform,
         ),
         defaultDanmakuArea: danmakuAreaForPlatform(platform),
         defaultDanmakuFontScale: danmakuFontScaleForPlatform(platform),
         defaultPlayerControlsMode: playerControlsModeForPlatform(platform),
+        defaultPlayerDoubleTapAction: playerDoubleTapActionForPlatform(
+          platform,
+        ),
         defaultVideoCardHoverPlayback: videoCardHoverPlaybackForPlatform(
           platform,
         ),
@@ -129,6 +133,7 @@ void main() {
           theme: AppThemePreference.dark,
           orientation: AppOrientationPreference.landscape,
           defaultDynamicTab: DynamicPageTab.videoDynamic,
+          wideTabAlignment: WideTabAlignment.center,
           navigationMode: WorkspaceNavigationMode.multipleTabs,
           recommendations: defaults.recommendations.copyWith(
             source: RecommendationSource.desktop,
@@ -150,6 +155,7 @@ void main() {
           systemFontFamily: 'Custom font',
           cacheImages: false,
           checkPrereleaseUpdates: true,
+          updateMirror: 'https://mirror.example/',
           wheelDampingRatio: .5,
           wheelScrollAnimation: WheelScrollAnimation.spring,
           chromiumScrollCurve: ChromiumScrollCurve.impulse,
@@ -157,6 +163,7 @@ void main() {
           wheelScrollDurationMultiplier: 3,
           autoPlay: false,
           featuredAutoPlay: false,
+          featuredAutoAdvance: true,
           androidAudioOutput: defaultAndroidAudioOutput.copyWith(
             driver: AndroidAudioDriver.audiotrack,
             mode: AndroidAudioPerformanceMode.powerSaving,
@@ -169,6 +176,8 @@ void main() {
           autoCollapsePlaybackSidebar: true,
           videoCardHoverPlayback: !defaults.videoCardHoverPlayback,
           fullTextTooltips: !defaults.fullTextTooltips,
+          transitionAnimations: false,
+          quickFavorite: !defaults.quickFavorite,
           continuousPlayback: true,
           continuousRelatedPlayback: true,
           preferredQuality: 120,
@@ -186,6 +195,10 @@ void main() {
               defaults.playerControlsMode == PlayerControlsMode.click
               ? PlayerControlsMode.dynamic
               : PlayerControlsMode.click,
+          playerDoubleTapAction:
+              defaults.playerDoubleTapAction == PlayerDoubleTapAction.playPause
+              ? PlayerDoubleTapAction.toggleFullscreen
+              : PlayerDoubleTapAction.playPause,
           danmakuBlockedWords: ['blocked'],
           subtitlesEnabled: true,
           sponsorBlockMode: SponsorBlockMode.disabled,
@@ -235,9 +248,12 @@ void main() {
         expect(settings.rememberPlaybackRate, isTrue);
         expect(settings.featuredOverlayBackgroundOpacity, 54);
         expect(settings.featuredAutoPlay, isTrue);
+        expect(settings.featuredAutoAdvance, isFalse);
         expect(settings.defaultDynamicTab, DynamicPageTab.dynamic);
+        expect(settings.wideTabAlignment, WideTabAlignment.left);
         expect(settings.responsiveLayout.playbackSidebarWidth, 380);
         expect(settings.checkPrereleaseUpdates, isFalse);
+        expect(settings.updateMirror, isEmpty);
         expect(settings.navigationMode, defaults.navigationMode);
         expect(settings.playbackTabLimit, 16);
         expect(
@@ -263,10 +279,16 @@ void main() {
         expect(settings.danmakuFontFamily, 'HarmonyOS Sans');
         expect(settings.androidAudioOutput, defaultAndroidAudioOutput);
         expect(settings.playerControlsMode, defaults.playerControlsMode);
+        expect(settings.quickFavorite, quickFavoriteForPlatform(platform));
+        expect(
+          settings.playerDoubleTapAction,
+          playerDoubleTapActionForPlatform(platform),
+        );
         expect(
           settings.fullTextTooltips,
           fullTextTooltipsForPlatform(platform),
         );
+        expect(settings.transitionAnimations, isTrue);
         expect(
           settings.videoCardHoverPlayback,
           defaults.videoCardHoverPlayback,

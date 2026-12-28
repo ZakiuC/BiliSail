@@ -21,6 +21,7 @@ import '../../domain/user.dart';
 import '../../domain/comment_target.dart';
 import 'app_network_image.dart';
 import 'app_notice.dart';
+import 'app_transitions.dart';
 import 'emoticon_picker_dialog.dart';
 import 'scroll_collapsing_header.dart';
 import 'measured_list_view.dart';
@@ -74,6 +75,7 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
   bool _syncToDynamic = false, _pickingImages = false;
   int _draftGeneration = 0;
   final _topScroll = HeaderScrollController();
+  final _topHeights = MeasuredRowHeights();
   // Detail always opens at the top; do not retain a PageStorage entry per root.
   final _replyScroll = HeaderScrollController(
     keepScrollOffset: false,
@@ -82,7 +84,9 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
   var _replyStorage = PageStorageBucket();
   double _topOffset = 0;
   String? _shownRoot;
+  String? _returningRoot;
   String? _shownFocus;
+  CommentSort? _shownReplySort;
   bool _loadMoreScheduled = false;
   RequestCancellation? _linkCancellation;
   ContentLink? _consumedLink;
@@ -90,6 +94,8 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
   void initState() {
     super.initState();
     _topScroll.addListener(() => _topOffset = _topScroll.offset);
+    // The main list is unmounted while a reply thread is open.
+    PaintingBinding.instance.systemFonts.addListener(_topHeights.clear);
   }
 
   @override
@@ -103,6 +109,7 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
       });
     }
     if (oldWidget.target != widget.target) {
+      _topHeights.clear();
       _linkCancellation?.cancel();
       _resetDraft();
       _topOffset = 0;
@@ -141,6 +148,7 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
     _composerFocus.dispose();
     _emotePickerOpen.dispose();
     _draftVersion.dispose();
+    PaintingBinding.instance.systemFonts.removeListener(_topHeights.clear);
     _topScroll.dispose();
     _replyScroll.dispose();
     super.dispose();
@@ -414,6 +422,7 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
     ref.listen(
       _provider.select((value) => (value.accountScope, value.sessionEpoch)),
       (_, _) {
+        _topHeights.clear();
         _linkCancellation?.cancel();
         _resetDraft();
         _topOffset = 0;
@@ -444,14 +453,21 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
     final focusId = ref.watch(
       _provider.select((state) => state.focusedCommentId),
     );
-    if (_shownRoot != rootId || _shownFocus != focusId) {
+    final replySort = ref.watch(_provider.select((state) => state.replySort));
+    if (_shownRoot != rootId ||
+        _shownFocus != focusId ||
+        _shownReplySort != replySort) {
+      _returningRoot = rootId == null ? _shownRoot : null;
       _shownRoot = rootId;
       _shownFocus = focusId;
+      _shownReplySort = replySort;
       _replyStorage = PageStorageBucket();
       final offset = rootId == null ? _topOffset : 0.0;
       final scroll = rootId == null ? _topScroll : _replyScroll;
       final target = widget.target;
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        // Only flash a row laid out on return, never when recycled later.
+        if (mounted && _shownRoot == rootId) _returningRoot = null;
         if (mounted &&
             widget.target == target &&
             _shownRoot == rootId &&
@@ -487,12 +503,28 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
                 maxHeight: double.infinity,
                 fit: OverflowBoxFit.deferToChild,
                 alignment: Alignment.topCenter,
-                child: _header(),
+                child: ContentTransition(
+                  identity: rootId,
+                  motion: ContentMotion.label,
+                  child: _header(),
+                ),
               ),
             ),
           ),
-          LayoutId(id: _CommentsSlot.list, child: _list()),
-          LayoutId(id: _CommentsSlot.composer, child: _composer()),
+          LayoutId(
+            id: _CommentsSlot.list,
+            child: ContentTransition(
+              identity: rootId,
+              motion: rootId == null
+                  ? ContentMotion.back
+                  : ContentMotion.forward,
+              child: _list(),
+            ),
+          ),
+          LayoutId(
+            id: _CommentsSlot.composer,
+            child: SafeArea(top: false, child: _composer()),
+          ),
         ],
       ),
     );
@@ -503,7 +535,7 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
       ref.watch(
         _provider.select(
           (state) => (
-            state.sort,
+            state.activeSort,
             state.totalCount,
             state.busy,
             state.message,
@@ -516,16 +548,37 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
       final theme = Theme.of(context);
       final styles = CommentTextStyles(theme);
       final root = state.openRoot;
-      Widget sortButton(CommentSort sort, String label) => TextButton(
-        onPressed: state.busy ? null : () => controller.load(sort: sort),
-        child: Text(
-          label,
-          style: styles.sort.copyWith(
-            color: state.sort == sort
-                ? styles.sort.color
-                : styles.metadata.color,
+      Future<void> selectSort(CommentSort sort) {
+        if (root == null) return controller.load(sort: sort);
+        if (sort == CommentSort.hot) return controller.sortReplies(sort);
+        return controller.toggleReplyTimeSort();
+      }
+
+      Widget sortButton(CommentSort sort, String label) => Semantics(
+        selected: state.activeSort == sort,
+        child: TextButton(
+          onPressed: state.busy ? null : () => selectSort(sort),
+          child: Text(
+            label,
+            style: styles.sort.copyWith(
+              color: state.activeSort == sort
+                  ? styles.sort.color
+                  : styles.metadata.color,
+            ),
           ),
         ),
+      );
+      final sortButtons = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(child: sortButton(CommentSort.hot, '最热')),
+          Text('|', style: theme.textTheme.bodySmall),
+          Flexible(
+            child: root == null || state.replySort == CommentSort.latest
+                ? sortButton(CommentSort.latest, '最新')
+                : sortButton(CommentSort.earliest, '最早'),
+          ),
+        ],
       );
 
       return Column(
@@ -538,14 +591,7 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
                 alignment: MainAxisAlignment.spaceBetween,
                 overflowAlignment: OverflowBarAlignment.end,
                 children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Flexible(child: sortButton(CommentSort.hot, '最热')),
-                      Text('|', style: theme.textTheme.bodySmall),
-                      Flexible(child: sortButton(CommentSort.latest, '最新')),
-                    ],
-                  ),
+                  sortButtons,
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -572,15 +618,28 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
             Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Row(
-                  children: [
-                    IconButton(
-                      tooltip: '返回评论',
-                      onPressed: _closeDetail,
-                      icon: const Icon(Icons.arrow_back),
-                    ),
-                    Expanded(child: Text('评论详情', style: styles.detailTitle)),
-                  ],
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: OverflowBar(
+                    alignment: MainAxisAlignment.spaceBetween,
+                    overflowAlignment: OverflowBarAlignment.end,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: '返回评论',
+                            onPressed: _closeDetail,
+                            icon: const Icon(Icons.arrow_back),
+                          ),
+                          Flexible(
+                            child: Text('评论详情', style: styles.detailTitle),
+                          ),
+                        ],
+                      ),
+                      sortButtons,
+                    ],
+                  ),
                 ),
                 const Divider(height: 1),
               ],
@@ -998,18 +1057,8 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
     required bool preview,
     bool root = false,
     bool layoutOnly = false,
-  }) => DecoratedBox(
-    key: ValueKey((root ? 'comment-root' : 'comment', comment.id)),
-    decoration: BoxDecoration(
-      color:
-          ref.watch(_provider.select((state) => state.focusedCommentId)) ==
-              comment.id
-          ? Theme.of(context).colorScheme.primaryContainer
-                .withValues(alpha: 0.4)
-          : null,
-      borderRadius: BorderRadius.circular(8),
-    ),
-    child: _CommentTile(
+  }) {
+    final tile = _CommentTile(
       provider: _provider,
       comment: comment,
       preview: preview,
@@ -1020,8 +1069,33 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
       onLogin: _login,
       onReplyFocus: _focusReply,
       onMore: _more,
-    ),
-  );
+    );
+    final returning = preview && !layoutOnly && _returningRoot == comment.id;
+    return DecoratedBox(
+      key: ValueKey((root ? 'comment-root' : 'comment', comment.id)),
+      decoration: BoxDecoration(
+        color:
+            ref.watch(_provider.select((state) => state.focusedCommentId)) ==
+                comment.id
+            ? Theme.of(context).colorScheme.primaryContainer
+                  .withValues(alpha: 0.4)
+            : null,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: returning && AppTransitionScope.enabledOf(context)
+          ? TweenAnimationBuilder<double>(
+              duration: const Duration(milliseconds: 270),
+              tween: Tween(begin: .35, end: 0),
+              child: tile,
+              builder: (context, alpha, child) => ColoredBox(
+                color: Theme.of(context).colorScheme.primaryContainer
+                    .withValues(alpha: alpha),
+                child: child,
+              ),
+            )
+          : tile,
+    );
+  }
 
   static const _loadMoreExtent = 240.0;
 
@@ -1083,7 +1157,7 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
           (state) => (
             state.openRoot == null ? state.items : state.replyItems,
             state.openRoot,
-            state.openRoot == null ? state.sort : null,
+            state.activeSort,
             state.openRoot == null ? state.loading : state.replyLoading,
             state.openRoot == null ? state.hasMore : state.replyHasMore,
             state.openRoot == null ? state.loadFailed : state.replyLoadFailed,
@@ -1205,12 +1279,19 @@ class _CommentsPanelState extends ConsumerState<CommentsPanel> {
       }
 
       final list = MeasuredListView(
-        key: ValueKey((widget.target, root?.id, state.sort)),
+        key: ValueKey((widget.target, root?.id, state.activeSort)),
+        heights: root == null ? _topHeights : null,
         controller: root == null ? _topScroll : _replyScroll,
         storageKey: PageStorageKey(
           'comments:${widget.target.type.name}:${widget.target.oid}:${root?.id ?? state.sort.name}',
         ),
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+        // The first comment already has 12px above its author header.
+        padding: EdgeInsets.fromLTRB(
+          16,
+          root == null && comments.isNotEmpty ? 0 : 8,
+          16,
+          12,
+        ),
         identities: [
           if (root != null) ...[
             if (focused != null) ...[(focused, false), ('original',)],

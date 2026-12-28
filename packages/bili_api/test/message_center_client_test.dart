@@ -101,27 +101,76 @@ void main() {
     },
   );
   test(
-    'people lists preserve large IDs, bounded pages and recent fan order',
+    'new fans opens the H5 read detail once, preserving group order',
     () async {
       transport.handler = (_) => {
         'total': 101,
-        'list': [
-          {'mid': '9007199254740993123', 'uname': '早', 'mtime': 10},
-          {'mid': '456', 'uname': '新', 'mtime': 20},
+        'prior_unread': [
+          {'mid': '456', 'uname': '优先'},
+        ],
+        'normal_unread': [
+          {'mid': '9007199254740993123', 'uname': '新'},
+          {'mid': 456, 'uname': '重复'},
+        ],
+        'has_read': [
+          {'mid': 567, 'uname': '早'},
         ],
       };
       final result = await client.people('123', ApiMessagePeopleKind.fans);
-      expect(result.items.map((e) => e.name), ['新', '早']);
-      expect(result.items.last.mid, '9007199254740993123');
-      expect(result.hasMore, isTrue);
-      expect(result.nextCursor, '2');
-      expect(transport.uri?.path, '/x/relation/followers');
+      expect(result.items.map((e) => e.name), ['优先', '新', '早']);
+      expect(result.items[1].mid, '9007199254740993123');
+      expect(result.hasMore, isFalse);
+      expect(result.nextCursor, isNull);
+      expect(
+        transport.uri,
+        Uri.https('api.bilibili.com', '/x/relation/followers/Unread/detail'),
+      );
+      expect(
+        transport.headers['Referer'],
+        'https://www.bilibili.com/h5/follow/newFans',
+      );
       await expectLater(
-        client.people('123', ApiMessagePeopleKind.fans, cursor: '11'),
+        client.people('123', ApiMessagePeopleKind.fans, cursor: '2'),
         throwsArgumentError,
       );
+      expect(transport.gets, 1);
     },
   );
+  test(
+    'empty new fans and failed read do not fetch ordinary followers',
+    () async {
+      transport.handler = (_) => {
+        'prior_unread': null,
+        'normal_unread': [],
+        'has_read': null,
+      };
+      expect(
+        (await client.people('123', ApiMessagePeopleKind.fans)).items,
+        isEmpty,
+      );
+      transport.getResult = response(null, status: 503);
+      await expectLater(
+        client.people('123', ApiMessagePeopleKind.fans),
+        throwsA(isA<ApiFailure>()),
+      );
+      expect(transport.gets, 2);
+    },
+  );
+  test('contacts still support bounded pages', () async {
+    transport.handler = (_) => {
+      'total': 101,
+      'list': [
+        {'mid': 123, 'uname': '联系人'},
+      ],
+    };
+    final page = await client.people('123', ApiMessagePeopleKind.contacts);
+    expect(page.nextCursor, '2');
+    expect(transport.uri?.path, '/x/relation/followings');
+    await expectLater(
+      client.people('123', ApiMessagePeopleKind.contacts, cursor: '11'),
+      throwsArgumentError,
+    );
+  });
   test(
     'assistant discovery uses server session identities and groups',
     () async {
@@ -139,6 +188,9 @@ void main() {
             'session_type': 1,
             'session_ts': '12344',
             'account_info': {'uname': 'UP主助手'},
+            'biz_msg_unread_count': 2,
+            'unread_count': 0,
+            'is_dnd': 1,
           },
         ],
       };
@@ -146,6 +198,8 @@ void main() {
       expect(result.items.single.system, isTrue);
       expect(result.items.single.userMid, '844424930131966');
       expect(result.items.single.sessionType, 1);
+      expect(result.items.single.unreadDot, isTrue);
+      expect(result.items.single.muted, isTrue);
       expect(result.nextCursor, '12344');
       transport.handler = (_) => {
         'has_more': 0,

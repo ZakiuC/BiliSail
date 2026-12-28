@@ -3,6 +3,69 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets(
+    'notice fades within its lifetime and can be replaced during exit',
+    (tester) async {
+      await _pumpHost(tester);
+      double opacity() => tester
+          .widget<FadeTransition>(
+            find
+                .ancestor(
+                  of: find.text('操作成功'),
+                  matching: find.byType(FadeTransition),
+                )
+                .first,
+          )
+          .opacity
+          .value;
+      await tester.tap(find.text('显示提示'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(opacity(), inExclusiveRange(0, 1));
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(opacity(), 1);
+      await tester.pump(const Duration(milliseconds: 1290));
+      expect(opacity(), 1);
+      await tester.pump(const Duration(milliseconds: 45));
+      expect(opacity(), inExclusiveRange(0, 1));
+      await tester.tap(find.text('另一个提示'));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(find.text('操作成功'), findsNothing);
+      expect(find.text('视频链接已复制'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1380));
+      expect(find.text('视频链接已复制'), findsNothing);
+    },
+  );
+
+  testWidgets('notice actions fit large text and expire or run once', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 720);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var edits = 0;
+    await _pumpHost(tester, textScale: 2, keyboardHeight: 240);
+    void show() => showAppNotice(
+      tester.element(find.text('显示提示')),
+      '已收藏到默认收藏夹',
+      action: (label: '修改', onPressed: () => edits++),
+    );
+    show();
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('修改').hitTestable(), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('修改'), findsNothing);
+    expect(edits, 0);
+    show();
+    await tester.pump();
+    await tester.tap(find.text('修改'));
+    await tester.pump();
+    expect(edits, 1);
+    expect(find.text('修改'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('notice is compact, below center and dismissed after 1.5s', (
     tester,
   ) async {

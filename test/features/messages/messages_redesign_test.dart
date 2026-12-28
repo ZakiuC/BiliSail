@@ -12,6 +12,7 @@ import 'package:bilisail/features/messages/domain/message_management.dart';
 import 'package:bilisail/features/messages/domain/message_repository.dart';
 import 'package:bilisail/features/messages/presentation/message_content_view.dart';
 import 'package:bilisail/features/messages/presentation/messages_screen.dart';
+import 'package:bilisail/shared/ui/app_notice.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -44,7 +45,7 @@ void main() {
           builder: (context, child) => MediaQuery(
             data: MediaQuery.of(context)
                 .copyWith(textScaler: TextScaler.linear(scale)),
-            child: child!,
+            child: AppNoticeHost.builder(context, child),
           ),
           home: withTelevisionScope(
             const Scaffold(body: MessagesScreen()),
@@ -59,7 +60,36 @@ void main() {
     );
   }
 
+  testWidgets('retrying failed feed counts only reads counts', (tester) async {
+    final repository = MessageRepositoryFake()
+      ..unreadFailure = Exception('offline');
+    await mount(tester, width: 390, repository: repository);
+    repository.unreadFailure = null;
+    await tester.tap(find.text('未读提醒加载失败，点击重试'));
+    await tester.pumpAndSettle();
+    expect(find.text('未读提醒加载失败，点击重试'), findsNothing);
+    expect(repository.unreadReads, 2);
+    expect(repository.marks + repository.systemMarks, 0);
+  });
   for (final width in [320.0, 390.0]) {
+    testWidgets(
+      'at $width only the conversation shows the private unread count',
+      (tester) async {
+        final repository = MessageRepositoryFake()
+          ..counts = {InboxSection.private: 7};
+        await mount(tester, width: width, repository: repository);
+        expect(find.byKey(const ValueKey('private-unread')), findsNothing);
+        expect(find.text('7'), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('1:2')),
+            matching: find.text('3'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
     testWidgets(
       'narrow inbox exposes four shortcuts and category Back at $width',
       (tester) async {
@@ -195,6 +225,33 @@ void main() {
     }
   });
 
+  testWidgets('pin and unpin notices disappear without moving the inbox', (
+    tester,
+  ) async {
+    final container = await mount(
+      tester,
+      width: 390,
+      repository: _ManagedRepository(),
+    );
+    final row = find.byKey(const ValueKey('1:2'));
+    final position = tester.getTopLeft(row);
+    for (final pinned in [true, false]) {
+      await tester.tap(find.byKey(const ValueKey('message-menu-1:2')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(pinned ? '置顶会话' : '取消置顶'));
+      await tester.pumpAndSettle();
+
+      final notice = find.text(pinned ? '已置顶会话' : '已取消置顶');
+      expect(notice, findsOneWidget);
+      expect(tester.getTopLeft(row), position);
+      await tester.pump(const Duration(milliseconds: 1500));
+      expect(notice, findsNothing);
+      final state = container.read(messagesControllerProvider);
+      expect(state.writeMessage, isNull);
+      expect(state.inbox.items.first.pinned, pinned);
+    }
+  });
+
   testWidgets(
     'management menu requires confirmation before removing conversation',
     (tester) async {
@@ -212,6 +269,9 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('消息免打扰'));
       await tester.pumpAndSettle();
+      expect(find.text('已置顶会话'), findsNothing);
+      expect(find.text('已开启免打扰'), findsOneWidget);
+      expect(container.read(messagesControllerProvider).writeMessage, isNull);
       expect(
         container.read(messagesControllerProvider).inbox.items.first.muted,
         isTrue,
@@ -231,6 +291,8 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, '移除'));
       await tester.pumpAndSettle();
       expect(repository.removals, 1);
+      expect(find.text('已移除会话'), findsOneWidget);
+      expect(container.read(messagesControllerProvider).writeMessage, isNull);
       expect(find.text('测试会话'), findsNothing);
       expect(tester.takeException(), isNull);
     },

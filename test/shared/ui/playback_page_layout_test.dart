@@ -34,7 +34,7 @@ void main() {
                     dimensions: null,
                     collapsedHeight: 200,
                     contentKey: 'one',
-                    player: const SizedBox(),
+                    player: const SizedBox(key: ValueKey('fixed-player')),
                     toggleInfo: () {},
                     toggleTooltip: '信息',
                     info: _SidebarProbe(
@@ -68,7 +68,18 @@ void main() {
 
       update(() => showInfo = true);
       await tester.pump();
+      final player = find.byKey(const ValueKey('fixed-player'));
+      final playerElement = tester.element(player);
+      final finalPlayerArea = tester.getRect(player);
+      final info = find.byType(_SidebarProbe);
+      final startX = tester.getTopLeft(info).dx;
       await tester.pump(const Duration(milliseconds: 40));
+      expect(tester.getTopLeft(info).dx, lessThan(startX));
+      expect(tester.getRect(player), finalPlayerArea);
+      await tester.pump(const Duration(milliseconds: 130));
+      expect(startX - tester.getTopLeft(info).dx, closeTo(12, .01));
+      expect(tester.element(player), same(playerElement));
+      expect(tester.getRect(player), finalPlayerArea);
       expect(ticks, greaterThan(hiddenTicks));
       expect(tester.state(find.byType(_SidebarProbe)), same(probe));
       update(() {
@@ -278,9 +289,35 @@ void main() {
   double height(WidgetTester tester) =>
       tester.getSize(find.byKey(const ValueKey('player'))).height;
 
+  testWidgets('only a player reaching the bottom inherits the gesture inset', (
+    tester,
+  ) async {
+    tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+      bottom: 34,
+    );
+    addTearDown(tester.view.resetPadding);
+    addTearDown(tester.view.resetViewPadding);
+    await show(tester);
+    final player = tester.element(find.byKey(const ValueKey('player')));
+    expect(MediaQuery.paddingOf(player).bottom, 0);
+    expect(
+      MediaQuery.paddingOf(tester.element(find.byKey(const ValueKey('info'))))
+          .bottom,
+      34,
+    );
+    await show(tester, showInfo: false);
+    expect(tester.element(find.byKey(const ValueKey('player'))), same(player));
+    expect(height(tester), 800);
+    expect(MediaQuery.paddingOf(player).bottom, 34);
+    await show(tester);
+    expect(MediaQuery.paddingOf(player).bottom, 0);
+  });
+
   for (final (dimensions, expandedHeight) in [
     (const VideoDimensions(1080, 1920), 520.0),
     (const VideoDimensions(1080, 1080), 390.0),
+    (const VideoDimensions(1081, 1080), 390 * 1080 / 1081),
+    (const VideoDimensions(1440, 1080), 292.5),
   ]) {
     testWidgets(
       '${dimensions.width}x${dimensions.height} reserves information space and collapses continuously',
@@ -300,15 +337,15 @@ void main() {
         expect(taps, 1);
 
         final gesture = await tester.startGesture(const Offset(150, 680));
-        await gesture.moveBy(const Offset(0, -70));
+        await gesture.moveBy(const Offset(0, -24));
         await tester.pump();
         final first = height(tester);
         expect(first, lessThan(expandedHeight));
         expect(first, greaterThan(390 * 9 / 16));
         expect(scroll.offset, 0);
-        await gesture.moveBy(const Offset(0, -60));
+        await gesture.moveBy(const Offset(0, -40));
         await tester.pump();
-        expect(first - height(tester), closeTo(60, .01));
+        expect(first - height(tester), closeTo(40, .01));
         expect(scroll.offset, 0);
         await gesture.moveBy(const Offset(0, -450));
         await tester.pump();
@@ -381,10 +418,11 @@ void main() {
   for (final dimensions in [
     null,
     const VideoDimensions(1920, 1080),
-    const VideoDimensions(1081, 1080),
+    const VideoDimensions(2560, 1080),
     const VideoDimensions(0, 1920),
+    const VideoDimensions(1080, 0),
   ]) {
-    testWidgets('nonportrait dimensions $dimensions keep landscape height', (
+    testWidgets('wide or missing dimensions $dimensions keep regular height', (
       tester,
     ) async {
       await show(tester, dimensions: dimensions);
@@ -396,6 +434,21 @@ void main() {
     });
   }
 
+  testWidgets('16:9 keeps the information space at fractional page widths', (
+    tester,
+  ) async {
+    await show(
+      tester,
+      size: const Size(1280 / 3.375, 640),
+      dimensions: const VideoDimensions(1920, 1080),
+      minimumInfoHeight: 480,
+    );
+    expect(
+      tester.getSize(find.byKey(const ValueKey('info'))).height,
+      closeTo(480, .01),
+    );
+  });
+
   testWidgets('available height and aspect ratio cap portrait expansion', (
     tester,
   ) async {
@@ -405,6 +458,16 @@ void main() {
     expect(height(tester), closeTo(429, .01));
     await show(tester, size: const Size(700, 600));
     expect(height(tester), 700 * 9 / 16);
+  });
+
+  testWidgets('near-square video respects both page height limits', (
+    tester,
+  ) async {
+    const dimensions = VideoDimensions(1100, 1080);
+    await show(tester, size: const Size(600, 800), dimensions: dimensions);
+    expect(height(tester), 520);
+    await show(tester, size: const Size(480, 660), dimensions: dimensions);
+    expect(height(tester), 420);
   });
 
   testWidgets('stacked player controls fit inside a short window', (

@@ -6,10 +6,14 @@ import '../models.dart';
 import '../models/message_models.dart';
 import '../video_identifiers.dart';
 import 'grpc_sessions.dart';
+import 'grpc_unread.dart';
+import 'message_links.dart';
 
 /// IDs, sequences and microsecond cursors stay decimal strings.
 final class MessageClient {
-  const MessageClient(this.api);
+  const MessageClient(this.api, {this.onSessionPage});
+  final void Function(int rows, int folds, int skipped, int skippedUnread)?
+  onSessionPage;
   final BiliApiClient api;
   static const _vc = 'api.vc.bilibili.com';
   static const _im = '/bilibili.im.interface.v1.ImInterface';
@@ -33,58 +37,77 @@ final class MessageClient {
           context: context,
         );
 
-  Future<Map<ApiInboxSection, int>> unread({ApiRequestContext? context}) async {
-    const e = 'message_unread';
-    if (api.hasGrpcIdentity) {
-      final response = await api.requestGrpc(
-        '$_im/GetTotalUnread',
-        e,
-        ProtoWriter()
-          ..integer(1, 2)
-          ..integer(2, 1),
-        context: context,
+  static const _unreadQuery = {
+    'build': '0',
+    'mobi_app': 'web',
+    'web_location': '333.1365',
+  };
+
+  Future<Map<String, Object?>> _webFeedUnread(ApiRequestContext? context) =>
+      _get(
+        'api.bilibili.com',
+        '/x/msgfeed/unread',
+        'message_unread',
+        _unreadQuery,
+        context,
       );
-      if (response != null) {
-        try {
-          final feed = response.message(2);
-          final sessions = response.message(1);
-          if (feed == null && sessions == null && !response.has(4)) _fail(e);
-          final counts = <String, int>{
-            if (feed != null)
-              for (final entry in feed.messages(1))
-                entry.string(1): _count(entry.integer(2)),
-          };
-          if (sessions != null) {
-            // Followed, unfollowed, push, business and custom inboxes. Do
-            // not include dustbin counters or add the aggregate a second time.
-            counts['chat'] = const [1, 2, 3, 6, 7, 9].fold<int>(
+
+  Map<ApiInboxSection, ApiUnreadBadge> _feedCounts(Map<String, Object?> feed) =>
+      {
+        for (final entry in const {
+          ApiInboxSection.replies: 'reply',
+          ApiInboxSection.mentions: 'at',
+          ApiInboxSection.likes: 'like',
+          ApiInboxSection.system: 'sys_msg',
+        }.entries)
+          entry.key: ApiUnreadBadge(
+            count: _count(feed[entry.value]).clamp(0, 0x7fffffff),
+          ),
+      };
+
+  /// The home badge uses the Web breakdown even with an App credential.
+  Future<ApiUnreadSummary> unread({ApiRequestContext? context}) async {
+    final active = api.boundedReadContext(context);
+    final (sessions, feed) = await unreadParts<Map<String, Object?>>(
+      _get(
+        _vc,
+        '/session_svr/v1/session_svr/single_unread',
+        'message_private_unread',
+        {..._unreadQuery, 'unread_type': '0'},
+        active,
+      ),
+      _webFeedUnread(active),
+    );
+    const privateFields = [
+      'follow_unread',
+      'unfollow_unread',
+      'biz_msg_follow_unread',
+      'biz_msg_unfollow_unread',
+      'unfollow_push_msg',
+      'custom_unread',
+    ];
+    return ApiUnreadSummary(
+      Map.unmodifiable({
+        if (sessions != null)
+          ApiInboxSection.private: ApiUnreadBadge(
+            count: privateFields.fold<int>(
               0,
-              (sum, field) =>
-                  sum + _count(sessions.integer(field).clamp(0, 0x7fffffff)),
-            );
-          }
-          return _unreadCounts(counts);
-        } on FormatException {
-          _fail(e);
-        }
-      }
-    }
-    final data = await _get('api.bilibili.com', '/x/msgfeed/unread', e, {
-      'build': '0',
-      'mobi_app': 'web',
-      'web_location': '333.1365',
-    }, context);
-    return _unreadCounts(data);
+              (total, key) =>
+                  total + _count(sessions[key]).clamp(0, 0x7fffffff),
+            ),
+          ),
+        if (feed != null) ..._feedCounts(feed),
+      }),
+      pendingBreakdown: sessions == null || feed == null,
+    );
   }
 
-  Map<ApiInboxSection, int> _unreadCounts(Map<String, Object?> data) =>
-      Map.unmodifiable({
-        ApiInboxSection.private: _count(data['chat']),
-        ApiInboxSection.replies: _count(data['reply']),
-        ApiInboxSection.mentions: _count(data['at']),
-        ApiInboxSection.likes: _count(data['like']),
-        ApiInboxSection.system: _count(data['sys_msg']),
-      });
+  Future<ApiUnreadSummary> inboxUnread({ApiRequestContext? context}) async {
+    final feed = api.hasGrpcIdentity
+        ? await grpcFeedUnread(api, context: context)
+        : await _webFeedUnread(context);
+    return ApiUnreadSummary(Map.unmodifiable(_feedCounts(feed)));
+  }
 
   Future<ApiPage<ApiInboxEntry>> sessions({
     String? cursor,
@@ -92,7 +115,12 @@ final class MessageClient {
   }) async {
     const e = 'message_sessions';
     if (api.hasGrpcIdentity || cursor?.startsWith('im:') == true) {
-      final page = await grpcSessions(api, cursor: cursor, context: context);
+      final page = await grpcSessions(
+        api,
+        cursor: cursor,
+        context: context,
+        onPage: onSessionPage,
+      );
       if (page != null) return page;
     }
     if (cursor != null) _decimal(cursor, e);
@@ -151,6 +179,7 @@ final class MessageClient {
           final system = _count(row['system_msg_type']) != 0;
           final account = _optionalMap(row['account_info']);
           final user = users[mid] ?? account;
+          final badge = webSessionUnread(row);
           final last = row['last_msg'];
           final message = last == null ? null : _message(_map(last, e), e);
           return ApiInboxEntry(
@@ -173,7 +202,8 @@ final class MessageClient {
                   row['group_cover'],
             ),
             time: message?.time,
-            unread: _count(row['unread_count']),
+            unread: badge.count,
+            unreadDot: badge.dot,
             pinned:
                 _yes(row['is_top']) || _positiveDecimal(row['top_ts']) != null,
             muted: _yes(row['is_dnd']),
@@ -230,13 +260,17 @@ final class MessageClient {
           'end_seqno': ?cursor,
         }, active);
     if (!data.containsKey('messages')) _fail(e);
-    final emotes = _emotes(data);
-    final messages = _list(
-      data['messages'],
+    return _threadPage(
+      _list(
+        data['messages'],
+        e,
+        nullable: true,
+      ).map((v) => _map(v, e)).toList(),
+      _yes(data['has_more']),
+      cursor,
       e,
-      nullable: true,
-    ).map((v) => _message(_map(v, e), e, emotes: emotes)).toList();
-    return _threadPage(messages, _yes(data['has_more']), cursor);
+      _emotes(data),
+    );
   }
 
   ApiPage<ApiPrivateMessage> _grpcThreadPage(
@@ -253,7 +287,7 @@ final class MessageClient {
             'gif_url': emote.string(4),
           },
       ]);
-      final messages = <ApiPrivateMessage>[];
+      final messages = <Map<String, Object?>>[];
       for (final row in reply.messages(1)) {
         if (messages.length >= 500 || !row.has(7) || !row.has(5)) {
           _fail(endpoint);
@@ -265,22 +299,61 @@ final class MessageClient {
           'msg_type': row.integer(5),
           'content': row.string(6),
           'msg_seqno': row.integer(7),
+          'msg_key': row.integer(11),
           'timestamp': row.integer(8),
           'msg_status': row.integer(12),
+          'msg_source': row.integer(15),
         };
-        messages.add(_message(fields, endpoint, emotes: emotes));
+        messages.add(fields);
       }
-      return _threadPage(messages, reply.integer(2) != 0, cursor);
+      return _threadPage(
+        messages,
+        reply.integer(2) != 0,
+        cursor,
+        endpoint,
+        emotes,
+      );
     } on FormatException {
       _fail(endpoint);
     }
   }
 
   ApiPage<ApiPrivateMessage> _threadPage(
-    List<ApiPrivateMessage> messages,
+    List<Map<String, Object?>> rows,
     bool hasMore,
     String? cursor,
+    String endpoint,
+    Map<String, Uri> emotes,
   ) {
+    // A recall may arrive alongside the original message. Only show one
+    // placeholder and suppress the payload even if its status is still stale.
+    final targets = {
+      for (final row in rows)
+        if (row['msg_type'] == 5) ?_messageKey(row['content']),
+    };
+    final paired = {
+      if (targets.isNotEmpty)
+        for (final row in rows)
+          if (row['msg_type'] != 5 &&
+              targets.contains(_messageKey(row['msg_key'])))
+            _messageKey(row['msg_key']),
+    };
+    final messages = <ApiPrivateMessage>[];
+    for (final row in rows) {
+      if (row['msg_type'] == 5 &&
+          paired.contains(_messageKey(row['content']))) {
+        continue;
+      }
+      final recalled =
+          targets.isNotEmpty && targets.contains(_messageKey(row['msg_key']));
+      messages.add(
+        _message(
+          recalled ? {...row, 'msg_status': 1} : row,
+          endpoint,
+          emotes: emotes,
+        ),
+      );
+    }
     messages.sort(
       (a, b) => BigInt.parse(a.sequence).compareTo(BigInt.parse(b.sequence)),
     );
@@ -316,17 +389,24 @@ final class MessageClient {
       query['id'] = _decimal(parts[0], e, zero: true);
       query['${name}_time'] = _decimal(parts[1], e, zero: true);
     }
-    final data = await _get(
-      section == ApiInboxSection.system
-          ? 'message.bilibili.com'
-          : 'api.bilibili.com',
-      section == ApiInboxSection.system
-          ? '/x/sys-msg/query_notify_list'
-          : '/x/msgfeed/$name',
-      e,
-      query,
-      context,
-    );
+    final data = cursor == null && section != ApiInboxSection.system
+        ? await api.openMessageList(
+            '/x/msgfeed/$name',
+            e,
+            query: query,
+            context: context,
+          )
+        : await _get(
+            section == ApiInboxSection.system
+                ? 'message.bilibili.com'
+                : 'api.bilibili.com',
+            section == ApiInboxSection.system
+                ? '/x/sys-msg/query_notify_list'
+                : '/x/msgfeed/$name',
+            e,
+            query,
+            context,
+          );
     if (section == ApiInboxSection.system) {
       // The live Web endpoint returns an empty data object at the end.
       if (data.isEmpty) return const ApiPage([], hasMore: false);
@@ -444,7 +524,31 @@ final class MessageClient {
     if (text.trim().isEmpty || text.runes.length > 1000) {
       throw ArgumentError('Invalid message');
     }
-    await _send(sender, receiver, e, 1, {'content': text}, context);
+    await _send(sender, receiver, e, 1, jsonEncode({'content': text}), context);
+  }
+
+  // Msg.msg_key is a signed int64. A zero key is a placeholder, and
+  // accepting a double here could target a different message.
+  static String? _messageKey(Object? value) {
+    if (value is! int && value is! String) return null;
+    final key = int.tryParse('$value', radix: 10);
+    return key == null || key == 0 || '$key' != '$value' ? null : '$key';
+  }
+
+  Future<void> recall(
+    String sender,
+    String receiver,
+    String messageKey, {
+    ApiRequestContext? context,
+  }) async {
+    const endpoint = 'message_recall';
+    _decimal(sender, endpoint);
+    _decimal(receiver, endpoint);
+    if (_messageKey(messageKey) == null || sender == receiver) {
+      throw ArgumentError('Invalid recall target');
+    }
+    // Type 5 carries the original decimal key directly, without JSON quotes.
+    await _send(sender, receiver, endpoint, 5, messageKey, context);
   }
 
   Future<void> _send(
@@ -452,12 +556,11 @@ final class MessageClient {
     String receiver,
     String endpoint,
     int type,
-    Map<String, Object> payload,
+    String content,
     ApiRequestContext? context,
   ) async {
     final active = api.boundedReadContext(context);
     final timestamp = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final content = jsonEncode(payload);
     if (api.hasGrpcIdentity) {
       final message = ProtoWriter()
         ..integer(1, int.tryParse(sender) ?? _fail(endpoint))
@@ -511,7 +614,7 @@ final class MessageClient {
     _decimal(receiver, endpoint);
     _decimal(id, endpoint);
     _decimal(authorId, endpoint);
-    if (!const {2, 6, 11}.contains(source) ||
+    if (!const {2, 5, 6, 11}.contains(source) ||
         title.runes.length > 32768 ||
         author.length > 200 ||
         (thumbnail != null &&
@@ -519,15 +622,22 @@ final class MessageClient {
       throw ArgumentError('Invalid dynamic share');
     }
     final caption = String.fromCharCodes(title.runes.take(1000));
-    await _send(sender, receiver, endpoint, 7, {
-      'id': id,
-      'title': source == 6 ? '- 哔哩哔哩专栏' : caption,
-      'headline': source == 6 ? caption : '',
-      'source': source,
-      if (thumbnail != null) 'thumb': thumbnail.toString(),
-      'author': author,
-      'author_id': authorId,
-    }, context);
+    await _send(
+      sender,
+      receiver,
+      endpoint,
+      7,
+      jsonEncode({
+        'id': id,
+        'title': source == 6 ? '- 哔哩哔哩专栏' : caption,
+        'headline': source == 6 || source == 5 ? caption : '',
+        'source': source,
+        if (thumbnail != null) 'thumb': thumbnail.toString(),
+        'author': author,
+        'author_id': authorId,
+      }),
+      context,
+    );
   }
 
   Future<List<ApiMessageEmotePackage>> emotes({
@@ -585,16 +695,51 @@ final class MessageClient {
         !{'image/jpeg', 'image/png', 'image/gif'}.contains(mimeType)) {
       throw ArgumentError('Invalid message picture');
     }
-    await _send(sender, receiver, endpoint, 2, {
-      'url': picture.url.toString(),
-      'height': picture.height,
-      'width': picture.width,
-      'imageType': mimeType.substring('image/'.length) == 'jpeg'
-          ? 'jpg'
-          : mimeType.substring('image/'.length),
-      'original': 1,
-      'size': picture.sizeKiB,
-    }, context);
+    await _send(
+      sender,
+      receiver,
+      endpoint,
+      2,
+      jsonEncode({
+        'url': picture.url.toString(),
+        'height': picture.height,
+        'width': picture.width,
+        'imageType': mimeType.substring('image/'.length) == 'jpeg'
+            ? 'jpg'
+            : mimeType.substring('image/'.length),
+        'original': 1,
+        'size': picture.sizeKiB,
+      }),
+      context,
+    );
+  }
+
+  /// For a manual action from an App session row, which has no message
+  /// sequence. The detail's ack_seqno is distinct from max_seqno and from
+  /// the sorting key in SessionMain. Automatic reads use the displayed body.
+  Future<String> sessionAckSequence(
+    String mid, {
+    ApiRequestContext? context,
+  }) async {
+    const endpoint = 'message_session_detail';
+    final id = int.tryParse(_decimal(mid, endpoint)) ?? _fail(endpoint);
+    final reply = await api.requestGrpc(
+      '$_im/SessionDetail',
+      endpoint,
+      ProtoWriter()
+        ..integer(1, id)
+        ..integer(2, 1),
+      context: context,
+    );
+    if (reply == null) {
+      throw const ApiFailure(ApiFailureCategory.authentication, endpoint);
+    }
+    try {
+      if (reply.integer(1) != id || reply.integer(2) != 1) _fail(endpoint);
+      return _decimal(reply.integer(9), endpoint, zero: true);
+    } on FormatException {
+      _fail(endpoint);
+    }
   }
 
   Future<void> markRead(
@@ -607,7 +752,7 @@ final class MessageClient {
     _decimal(mid, e);
     _decimal(sequence, e, zero: true);
     if (type != 1 && type != 2) throw ArgumentError('Invalid session type');
-    await api.submitMessageForm('/session_svr/v1/session_svr/update_ack', e, {
+    await api.acknowledgeSession({
       'talker_id': mid,
       'session_type': '$type',
       'ack_seqno': sequence,
@@ -691,7 +836,8 @@ final class MessageClient {
               card['desc'],
             ]),
             imageUrl: _uri(card['cover_url'] ?? card['cover']),
-            targetUrl: _targetUri(card['jump_url']),
+            targetUrl:
+                _targetUri(card['jump_url']) ?? _targetUri(card['jump_uri']),
           ),
     ];
     final image = switch (kind) {
@@ -708,7 +854,9 @@ final class MessageClient {
     final target = revoked ? null : _messageTarget(content, type);
     final links = <ApiMessageLink>[
       for (final suffix in ['', '_2', '_3'])
-        if (_targetUri(content['jump_uri$suffix']) case final url?)
+        if ((_targetUri(content['jump_uri$suffix']) ??
+                (type == 10 ? _targetUri(content['jump_url$suffix']) : null))
+            case final url?)
           ApiMessageLink(
             label: _firstText([content['jump_text$suffix'], '查看详情']),
             url: url,
@@ -760,6 +908,10 @@ final class MessageClient {
       // Some notification messages reuse msg_key=0; sequence is unique per thread.
       id: sequence,
       sequence: sequence,
+      messageKey: !revoked && (row['msg_status'] ?? 0) == 0
+          ? _messageKey(row['msg_key'])
+          : null,
+      isChatHint: type == 18 && row['msg_source'] == 18,
       senderMid: sender,
       type: type,
       time: _time(row['timestamp']),
@@ -1010,9 +1162,10 @@ final class MessageClient {
 
   Uri? _messageTarget(Map<String, Object?> content, int type) {
     if (type == 2 || type == 6 || type == 3) return null;
-    final direct = _targetUri(
-      content['jump_url'] ?? content['jump_uri'] ?? content['uri'],
-    );
+    final direct =
+        _targetUri(content['jump_url']) ??
+        _targetUri(content['jump_uri']) ??
+        _targetUri(content['uri']);
     if (direct != null) return direct;
     final bvid = _text(content['bvid']);
     if (RegExp(r'^BV[0-9A-Za-z]{10}$').hasMatch(bvid)) {
@@ -1047,7 +1200,9 @@ final class MessageClient {
   Uri? _targetUri(Object? value) {
     if (value is! String || value.length > 8192) return null;
     final parsed = Uri.tryParse(value);
-    if (parsed?.scheme == 'bilibili' && parsed != null) {
+    if (parsed != null &&
+        parsed.scheme == 'bilibili' &&
+        parsed.host != 'browser') {
       if (parsed.userInfo.isNotEmpty || parsed.hasPort) return null;
       final parts = parsed.pathSegments
           .where((part) => part.isNotEmpty)
@@ -1134,9 +1289,9 @@ final class MessageClient {
       }
       return null;
     }
-    final uri = _uri(value);
+    final uri = messageWebTarget(value);
     if (uri == null) return null;
-    final host = uri.host.toLowerCase();
+    final host = uri.host;
     if (const {'bilibili.com', 'www.bilibili.com'}.contains(host) &&
         uri.userInfo.isEmpty &&
         uri.port == 443) {
@@ -1171,11 +1326,7 @@ final class MessageClient {
         }
       }
     }
-    return host == 'bilibili.com' ||
-            host.endsWith('.bilibili.com') ||
-            host == 'b23.tv'
-        ? uri
-        : null;
+    return uri;
   }
 
   Uri _foldedDynamicTarget(Uri notification, String subject) {

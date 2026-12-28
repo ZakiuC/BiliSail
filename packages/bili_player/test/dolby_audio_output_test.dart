@@ -137,6 +137,83 @@ void main() {
     final combined = ProgressiveSource(offline('ec-3'));
     final dolby = ProgressiveSource(offline('ec-3', true));
 
+    testWidgets(
+      'Media3 exports only eligible surfaces and rejects late frames',
+      (tester) async {
+        final plan = ValidatedSource.validate(combined, const OpenOptions(), 1);
+        final operation = PlaybackOperation(1, const Duration(seconds: 5));
+        final state = {...video, 'surface': 42, 'canExportFrame': false};
+        var captures = 0;
+        int? session;
+        final pending = Completer<Uint8List>();
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'open') session = call.arguments['id'] as int;
+          expectSync(call.arguments['id'], session);
+          if (call.method == 'state') return state;
+          if (call.method == 'capture') {
+            captures++;
+            return captures == 1
+                ? Uint8List.fromList([1, 2, 3])
+                : pending.future;
+          }
+          return null;
+        });
+        final backend =
+            (await AndroidDolbyBackend.tryOpen(plan, operation))!
+                as AndroidDolbyBackend;
+        await backend.prepare(plan, operation);
+        expect(backend.canExportFrame.value, isFalse);
+        expect(await backend.exportFrame(), isNull);
+        state['canExportFrame'] = true;
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(backend.canExportFrame.value, isTrue);
+        expect(await backend.exportFrame(), [1, 2, 3]);
+        final stale = backend.exportFrame();
+        await backend.seekTo(Duration.zero, operation);
+        pending.complete(Uint8List(3));
+        expect(await stale, isNull);
+        state['frame'] = false;
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(backend.canExportFrame.value, isFalse);
+        expect(captures, 2);
+        await backend.dispose();
+      },
+    );
+
+    testWidgets('only HTTP tracks pass segment sizes to Media3', (
+      tester,
+    ) async {
+      final opens = <Map<Object?, Object?>>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'open') {
+          opens.add(call.arguments as Map<Object?, Object?>);
+        }
+        return call.method == 'state' ? {'failed': true} : null;
+      });
+      MediaTrack network(String codec, int bitrate) => MediaTrack(
+        uri: Uri.parse('https://test.example/$codec?sig=%3B'),
+        requestPolicy: MediaRequestPolicy(),
+        codec: codec,
+        bandwidth: bitrate,
+      );
+      final online = DashPairSource(
+        video: network('hevc', 3000000),
+        audio: network('ec-3', 640000),
+      );
+      for (final source in [online, combined]) {
+        await AndroidDolbyBackend.tryOpen(
+          ValidatedSource.validate(source, const OpenOptions(), 1),
+          PlaybackOperation(1, const Duration(seconds: 5)),
+        );
+      }
+      expect(opens, hasLength(2));
+      expect(opens.first['initialRequestBytes'], 750000);
+      expect(opens.first['requestBytes'], 6000000);
+      expect(opens.first['audio'], 'https://test.example/ec-3?sig=%3B');
+      expect(opens.last, isNot(contains('initialRequestBytes')));
+      expect(opens.last, isNot(contains('requestBytes')));
+    });
+
     testWidgets('requires selected, presented video for known video sources', (
       tester,
     ) async {

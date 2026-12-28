@@ -16,8 +16,12 @@ import '../../../domain/audio_quality.dart';
 import '../../../domain/live_stream_preference.dart';
 import '../../../domain/media_cdn.dart';
 import '../../../domain/playback_mode.dart';
+import '../../../domain/video_continuation.dart';
+export '../../../domain/video_continuation.dart';
+import '../../../domain/playback_network.dart';
 import '../../../domain/playback_progress_reporting.dart';
 import 'shortcut_settings.dart';
+import 'app_update.dart' show normalizeUpdateMirror;
 import '../../../domain/recommendation_settings.dart';
 import '../../../domain/responsive_layout_settings.dart';
 import '../../../domain/wheel_scroll_animation.dart';
@@ -30,6 +34,14 @@ export '../../../domain/live_stream_preference.dart';
 export '../../../domain/media_cdn.dart' show MediaCdnPreference;
 export '../../../domain/playback_mode.dart';
 export '../../../domain/playback_progress_reporting.dart';
+
+enum MobileMiniPlayerMode {
+  inApp('应用内小窗'),
+  system('应用外小窗');
+
+  const MobileMiniPlayerMode(this.label);
+  final String label;
+}
 
 enum AppThemePreference { system, light, dark }
 
@@ -48,9 +60,13 @@ enum NavigationBarMode { automatic, bottom, sidebar }
 
 enum SidebarStyle { automatic, expanded, compact }
 
+enum WideTabAlignment { left, center }
+
 enum DynamicPageTab { dynamic, videoDynamic }
 
 enum PlayerControlsMode { click, dynamic }
+
+enum PlayerDoubleTapAction { playPause, toggleFullscreen }
 
 enum SwipeVolumeTarget { system, player }
 
@@ -135,6 +151,7 @@ typedef PlaybackCacheSettings = ({
 final class AppSettings {
   static const defaultFont = AppFontPreference.douyinSans;
   static const defaultSidebarStyle = SidebarStyle.compact;
+  static const defaultWideTabAlignment = WideTabAlignment.left;
   static const defaultNavigationMode = WorkspaceNavigationMode.singlePage;
   static const defaultTvSafeInsetPercent = 4;
   static const maxTvSafeInsetPercent = 10;
@@ -159,13 +176,16 @@ final class AppSettings {
     this.tvResourceMode = TvResourceMode.automatic,
     this.tvSafeInsetPercent = defaultTvSafeInsetPercent,
     this.predictiveBackEnabled = true,
+    this.transitionAnimations = true,
     this.closeTabOnMiddleClick = false,
     this.closeTabOnRightClick = false,
     this.closeTabOnDoubleClick = false,
     this.navigationBarMode = NavigationBarMode.automatic,
     this.showFeaturedNavigation = true,
+    this.showSidebarInPlaybackTabs = false,
     this.fullTextTooltips = true,
     this.sidebarStyle = defaultSidebarStyle,
+    this.wideTabAlignment = defaultWideTabAlignment,
     this.sidebarCollapsed = false,
     this.responsiveLayout = const ResponsiveLayoutSettings.defaults(),
     this.defaultDynamicTab = DynamicPageTab.dynamic,
@@ -177,12 +197,14 @@ final class AppSettings {
     this.cacheImages = true,
     this.recordSearchHistory = true,
     this.checkPrereleaseUpdates = false,
+    this.updateMirror = '',
     this.wheelDampingRatio = 1.3,
     this.wheelScrollAnimation = defaultWheelScrollAnimation,
     this.chromiumScrollCurve = ChromiumScrollCurve.easeInOut,
     this.wheelScrollDistanceMultiplier = 1,
     this.wheelScrollDurationMultiplier = defaultWheelScrollDurationMultiplier,
     this.danmakuEnabled = true,
+    this.keepLiveSuperChats = false,
     this.danmakuShowVip = true,
     this.danmakuOpacity = 0.8,
     this._danmakuFontScale = 1.0,
@@ -190,19 +212,27 @@ final class AppSettings {
     this.danmakuSendStyle = (mode: 1, color: 0xffffff, colorful: false),
     this.autoPlay = true,
     this.featuredAutoPlay = true,
+    this.featuredAutoAdvance = false,
     this.backgroundPlayback = true,
+    this.windowsMediaControls = true,
+    this.mobileMiniPlayerMode = MobileMiniPlayerMode.inApp,
+    this.autoMiniPlayerOnBack = false,
+    this.allowAudioMixing = false,
     this.defaultShowComments = false,
     this.autoCollapsePlaybackSidebar = false,
     this.videoCardHoverPlayback = true,
     bool? continuousPlayback,
-    this.continuousRelatedPlayback = false,
+    bool continuousRelatedPlayback = false,
+    VideoContinuation? videoContinuation,
     PlaybackMode? playbackMode,
     this.resumePlayback = true,
     this.playbackProgressReporting = PlaybackProgressReporting.automatic,
     this.autoSkipPgcIntroOutro = false,
     this.showCollapsedProgress = true,
+    this.quickFavorite = false,
     this.highEnergyProgressEnabled = false,
     this.playerControlsMode = PlayerControlsMode.click,
+    this.playerDoubleTapAction = PlayerDoubleTapAction.toggleFullscreen,
     this.featuredOverlayBackgroundOpacity =
         defaultFeaturedOverlayBackgroundOpacity,
     this.fullscreenSwipeControls = true,
@@ -212,6 +242,8 @@ final class AppSettings {
     this.playerShrinkVideo = true,
     this.preferredQuality = 80,
     this.preferredLiveQuality = networkLiveQuality,
+    this.preferredMobileQuality = 80,
+    this.preferredMobileLiveQuality = originalLiveQuality,
     this.liveStreamPreference = LiveStreamPreference.automatic,
     this.preferredAudioQuality = AudioQualityPreference.aac192,
     this.preferredVideoCodec = VideoCodecPreference.h264,
@@ -225,6 +257,7 @@ final class AppSettings {
     this.pgcResolverTw = '',
     this.pgcResolverDefaultRegion = '',
     this.mediaCdn = MediaCdnPreference.automatic,
+    this.directedTrafficEnabled = false,
     this.videoDecoding = VideoDecodingPreference.automatic,
     this.windowsHdrSwitch = WindowsHdrSwitch.off,
     this.playbackBackend = PlaybackBackendPreference.mediaKit,
@@ -273,6 +306,13 @@ final class AppSettings {
                : PlaybackMode.pause),
        continuousPlayback =
            continuousPlayback ?? playbackMode == PlaybackMode.continuous,
+       videoContinuation =
+           videoContinuation ??
+           _legacyContinuation(
+             playbackMode,
+             continuousPlayback,
+             continuousRelatedPlayback,
+           ),
        playbackRates = PlaybackRates.normalize(playbackRates),
        _danmakuBlockedWords = List.unmodifiable(danmakuBlockedWords),
        _sponsorBlockCategories = List.unmodifiable(sponsorBlockCategories);
@@ -287,24 +327,30 @@ final class AppSettings {
     this.tvResourceMode = TvResourceMode.automatic,
     this.tvSafeInsetPercent = defaultTvSafeInsetPercent,
     this.predictiveBackEnabled = true,
+    this.transitionAnimations = true,
     this.closeTabOnMiddleClick = false,
     this.closeTabOnRightClick = false,
     this.closeTabOnDoubleClick = false,
     this.navigationBarMode = NavigationBarMode.automatic,
     this.showFeaturedNavigation = true,
+    this.showSidebarInPlaybackTabs = false,
     this.fullTextTooltips = true,
     this.sidebarStyle = defaultSidebarStyle,
+    this.wideTabAlignment = defaultWideTabAlignment,
     this.sidebarCollapsed = false,
     this.responsiveLayout = const ResponsiveLayoutSettings.defaults(),
     this.defaultDynamicTab = DynamicPageTab.dynamic,
     this.allowConcurrentPlayback = false,
     this.playbackTabLimit = defaultPlaybackTabLimit,
     this.videoCardHoverPlayback = true,
+    this.quickFavorite = false,
+    this.mobileMiniPlayerMode = MobileMiniPlayerMode.inApp,
     this.highEnergyProgressEnabled = false,
     this.danmakuArea = 0.75,
     this._danmakuFontScale = 1.0,
     this.androidDanmakuDefaults,
     this.playerControlsMode = PlayerControlsMode.click,
+    this.playerDoubleTapAction = PlayerDoubleTapAction.toggleFullscreen,
     this.featuredOverlayBackgroundOpacity =
         defaultFeaturedOverlayBackgroundOpacity,
     this.fullscreenSwipeControls = true,
@@ -320,28 +366,36 @@ final class AppSettings {
        cacheImages = true,
        recordSearchHistory = true,
        checkPrereleaseUpdates = false,
+       updateMirror = '',
        wheelDampingRatio = 1.3,
        wheelScrollAnimation = defaultWheelScrollAnimation,
        chromiumScrollCurve = ChromiumScrollCurve.easeInOut,
        wheelScrollDistanceMultiplier = 1,
        wheelScrollDurationMultiplier = defaultWheelScrollDurationMultiplier,
        danmakuEnabled = true,
+       keepLiveSuperChats = false,
        danmakuShowVip = true,
        danmakuOpacity = 0.8,
        danmakuSendStyle = (mode: 1, color: 0xffffff, colorful: false),
        autoPlay = true,
        featuredAutoPlay = true,
+       featuredAutoAdvance = false,
        backgroundPlayback = true,
+       windowsMediaControls = true,
+       autoMiniPlayerOnBack = false,
+       allowAudioMixing = false,
        defaultShowComments = false,
        autoCollapsePlaybackSidebar = false,
        continuousPlayback = false,
-       continuousRelatedPlayback = false,
+       videoContinuation = const VideoContinuation.defaults(),
        playbackMode = PlaybackMode.pause,
        resumePlayback = true,
        playbackProgressReporting = PlaybackProgressReporting.automatic,
        showCollapsedProgress = true,
        preferredQuality = 80,
        preferredLiveQuality = networkLiveQuality,
+       preferredMobileQuality = 80,
+       preferredMobileLiveQuality = originalLiveQuality,
        liveStreamPreference = LiveStreamPreference.automatic,
        preferredAudioQuality = AudioQualityPreference.aac192,
        preferredVideoCodec = VideoCodecPreference.h264,
@@ -355,6 +409,7 @@ final class AppSettings {
        pgcResolverTw = '',
        pgcResolverDefaultRegion = '',
        mediaCdn = MediaCdnPreference.automatic,
+       directedTrafficEnabled = false,
        videoDecoding = VideoDecodingPreference.automatic,
        windowsHdrSwitch = WindowsHdrSwitch.off,
        playbackBackend = PlaybackBackendPreference.mediaKit,
@@ -407,13 +462,16 @@ final class AppSettings {
   final TvResourceMode tvResourceMode;
   final int tvSafeInsetPercent;
   final bool predictiveBackEnabled;
+  final bool transitionAnimations;
   final bool closeTabOnMiddleClick;
   final bool closeTabOnRightClick;
   final bool closeTabOnDoubleClick;
   final NavigationBarMode navigationBarMode;
   final bool showFeaturedNavigation;
+  final bool showSidebarInPlaybackTabs;
   final bool fullTextTooltips;
   final SidebarStyle sidebarStyle;
+  final WideTabAlignment wideTabAlignment;
   final bool sidebarCollapsed;
   final ResponsiveLayoutSettings responsiveLayout;
   final DynamicPageTab defaultDynamicTab;
@@ -431,6 +489,7 @@ final class AppSettings {
   final bool cacheImages;
   final bool recordSearchHistory;
   final bool checkPrereleaseUpdates;
+  final String updateMirror;
 
   /// Mouse-wheel spring damping ratio; 1 is critically damped.
   final double wheelDampingRatio;
@@ -439,6 +498,7 @@ final class AppSettings {
   final double wheelScrollDistanceMultiplier;
   final double wheelScrollDurationMultiplier;
   final bool danmakuEnabled;
+  final bool keepLiveSuperChats;
   final bool danmakuShowVip;
   final double danmakuOpacity;
   final double _danmakuFontScale;
@@ -458,18 +518,27 @@ final class AppSettings {
   final ({int mode, int color, bool colorful}) danmakuSendStyle;
   final bool autoPlay;
   final bool featuredAutoPlay;
+  final bool featuredAutoAdvance;
   final bool backgroundPlayback;
+  final bool windowsMediaControls;
+  final MobileMiniPlayerMode mobileMiniPlayerMode;
+  final bool autoMiniPlayerOnBack;
+  final bool allowAudioMixing;
   final bool defaultShowComments;
   final bool autoCollapsePlaybackSidebar;
   final bool videoCardHoverPlayback;
   final bool continuousPlayback;
-  final bool continuousRelatedPlayback;
+  final VideoContinuation videoContinuation;
+  bool get continuousRelatedPlayback =>
+      videoContinuation.enabled.contains(VideoContinuationSource.related);
   final PlaybackMode playbackMode;
   final bool resumePlayback;
   final PlaybackProgressReporting playbackProgressReporting;
   final bool showCollapsedProgress;
+  final bool quickFavorite;
   final bool highEnergyProgressEnabled;
   final PlayerControlsMode playerControlsMode;
+  final PlayerDoubleTapAction playerDoubleTapAction;
   final double featuredOverlayBackgroundOpacity;
   final bool fullscreenSwipeControls;
   final SwipeVolumeTarget swipeVolumeTarget;
@@ -478,6 +547,13 @@ final class AppSettings {
   final bool playerShrinkVideo;
   final int preferredQuality;
   final int preferredLiveQuality;
+  final int preferredMobileQuality;
+  final int preferredMobileLiveQuality;
+
+  int get wifiLiveQuality => preferredLiveQuality == networkLiveQuality
+      ? originalLiveQuality
+      : preferredLiveQuality;
+
   final LiveStreamPreference liveStreamPreference;
   final AudioQualityPreference preferredAudioQuality;
   final VideoCodecPreference preferredVideoCodec;
@@ -502,6 +578,18 @@ final class AppSettings {
   final String pgcResolverTw;
   final String pgcResolverDefaultRegion;
   final MediaCdnPreference mediaCdn;
+  final bool directedTrafficEnabled;
+
+  MediaCdnPolicy mediaCdnFor(PlaybackNetwork? network) {
+    if (directedTrafficEnabled &&
+        network == PlaybackNetwork.mobile &&
+        (mediaCdn == MediaCdnPreference.automatic ||
+            mediaCdn == MediaCdnPreference.regular)) {
+      return const DirectedTrafficCdn();
+    }
+    return mediaCdn;
+  }
+
   final VideoDecodingPreference videoDecoding;
   final WindowsHdrSwitch windowsHdrSwitch;
   final PlaybackBackendPreference playbackBackend;
@@ -585,13 +673,16 @@ final class AppSettings {
     TvResourceMode? tvResourceMode,
     int? tvSafeInsetPercent,
     bool? predictiveBackEnabled,
+    bool? transitionAnimations,
     bool? closeTabOnMiddleClick,
     bool? closeTabOnRightClick,
     bool? closeTabOnDoubleClick,
     NavigationBarMode? navigationBarMode,
     bool? showFeaturedNavigation,
+    bool? showSidebarInPlaybackTabs,
     bool? fullTextTooltips,
     SidebarStyle? sidebarStyle,
+    WideTabAlignment? wideTabAlignment,
     bool? sidebarCollapsed,
     ResponsiveLayoutSettings? responsiveLayout,
     DynamicPageTab? defaultDynamicTab,
@@ -603,30 +694,40 @@ final class AppSettings {
     bool? cacheImages,
     bool? recordSearchHistory,
     bool? checkPrereleaseUpdates,
+    String? updateMirror,
     double? wheelDampingRatio,
     WheelScrollAnimation? wheelScrollAnimation,
     ChromiumScrollCurve? chromiumScrollCurve,
     double? wheelScrollDistanceMultiplier,
     double? wheelScrollDurationMultiplier,
     bool? danmakuEnabled,
+    bool? keepLiveSuperChats,
     bool? danmakuShowVip,
     double? danmakuOpacity,
     double? danmakuFontScale,
     ({int mode, int color, bool colorful})? danmakuSendStyle,
     bool? autoPlay,
     bool? featuredAutoPlay,
+    bool? featuredAutoAdvance,
     bool? backgroundPlayback,
+    bool? windowsMediaControls,
+    MobileMiniPlayerMode? mobileMiniPlayerMode,
+    bool? autoMiniPlayerOnBack,
+    bool? allowAudioMixing,
     bool? defaultShowComments,
     bool? autoCollapsePlaybackSidebar,
     bool? videoCardHoverPlayback,
     bool? continuousPlayback,
     bool? continuousRelatedPlayback,
+    VideoContinuation? videoContinuation,
     PlaybackMode? playbackMode,
     bool? resumePlayback,
     PlaybackProgressReporting? playbackProgressReporting,
     bool? showCollapsedProgress,
+    bool? quickFavorite,
     bool? highEnergyProgressEnabled,
     PlayerControlsMode? playerControlsMode,
+    PlayerDoubleTapAction? playerDoubleTapAction,
     double? featuredOverlayBackgroundOpacity,
     bool? fullscreenSwipeControls,
     SwipeVolumeTarget? swipeVolumeTarget,
@@ -635,6 +736,8 @@ final class AppSettings {
     bool? playerShrinkVideo,
     int? preferredQuality,
     int? preferredLiveQuality,
+    int? preferredMobileQuality,
+    int? preferredMobileLiveQuality,
     LiveStreamPreference? liveStreamPreference,
     AudioQualityPreference? preferredAudioQuality,
     VideoCodecPreference? preferredVideoCodec,
@@ -648,6 +751,7 @@ final class AppSettings {
     String? pgcResolverTw,
     String? pgcResolverDefaultRegion,
     MediaCdnPreference? mediaCdn,
+    bool? directedTrafficEnabled,
     VideoDecodingPreference? videoDecoding,
     WindowsHdrSwitch? windowsHdrSwitch,
     PlaybackBackendPreference? playbackBackend,
@@ -701,14 +805,18 @@ final class AppSettings {
     tvResourceMode: tvResourceMode ?? this.tvResourceMode,
     tvSafeInsetPercent: tvSafeInsetPercent ?? this.tvSafeInsetPercent,
     predictiveBackEnabled: predictiveBackEnabled ?? this.predictiveBackEnabled,
+    transitionAnimations: transitionAnimations ?? this.transitionAnimations,
     closeTabOnMiddleClick: closeTabOnMiddleClick ?? this.closeTabOnMiddleClick,
     closeTabOnRightClick: closeTabOnRightClick ?? this.closeTabOnRightClick,
     closeTabOnDoubleClick: closeTabOnDoubleClick ?? this.closeTabOnDoubleClick,
     navigationBarMode: navigationBarMode ?? this.navigationBarMode,
     showFeaturedNavigation:
         showFeaturedNavigation ?? this.showFeaturedNavigation,
+    showSidebarInPlaybackTabs:
+        showSidebarInPlaybackTabs ?? this.showSidebarInPlaybackTabs,
     fullTextTooltips: fullTextTooltips ?? this.fullTextTooltips,
     sidebarStyle: sidebarStyle ?? this.sidebarStyle,
+    wideTabAlignment: wideTabAlignment ?? this.wideTabAlignment,
     sidebarCollapsed: sidebarCollapsed ?? this.sidebarCollapsed,
     responsiveLayout: responsiveLayout ?? this.responsiveLayout,
     defaultDynamicTab: defaultDynamicTab ?? this.defaultDynamicTab,
@@ -722,6 +830,7 @@ final class AppSettings {
     recordSearchHistory: recordSearchHistory ?? this.recordSearchHistory,
     checkPrereleaseUpdates:
         checkPrereleaseUpdates ?? this.checkPrereleaseUpdates,
+    updateMirror: updateMirror ?? this.updateMirror,
     wheelDampingRatio: wheelDampingRatio ?? this.wheelDampingRatio,
     wheelScrollAnimation: wheelScrollAnimation ?? this.wheelScrollAnimation,
     chromiumScrollCurve: chromiumScrollCurve ?? this.chromiumScrollCurve,
@@ -730,6 +839,7 @@ final class AppSettings {
     wheelScrollDurationMultiplier:
         wheelScrollDurationMultiplier ?? this.wheelScrollDurationMultiplier,
     danmakuEnabled: danmakuEnabled ?? this.danmakuEnabled,
+    keepLiveSuperChats: keepLiveSuperChats ?? this.keepLiveSuperChats,
     danmakuShowVip: danmakuShowVip ?? this.danmakuShowVip,
     danmakuOpacity: danmakuOpacity ?? this.danmakuOpacity,
     danmakuFontScale: danmakuFontScale ?? _danmakuFontScale,
@@ -739,7 +849,12 @@ final class AppSettings {
     danmakuSendStyle: danmakuSendStyle ?? this.danmakuSendStyle,
     autoPlay: autoPlay ?? this.autoPlay,
     featuredAutoPlay: featuredAutoPlay ?? this.featuredAutoPlay,
+    featuredAutoAdvance: featuredAutoAdvance ?? this.featuredAutoAdvance,
     backgroundPlayback: backgroundPlayback ?? this.backgroundPlayback,
+    windowsMediaControls: windowsMediaControls ?? this.windowsMediaControls,
+    mobileMiniPlayerMode: mobileMiniPlayerMode ?? this.mobileMiniPlayerMode,
+    autoMiniPlayerOnBack: autoMiniPlayerOnBack ?? this.autoMiniPlayerOnBack,
+    allowAudioMixing: allowAudioMixing ?? this.allowAudioMixing,
     defaultShowComments: defaultShowComments ?? this.defaultShowComments,
     autoCollapsePlaybackSidebar:
         autoCollapsePlaybackSidebar ?? this.autoCollapsePlaybackSidebar,
@@ -760,15 +875,22 @@ final class AppSettings {
     continuousPlayback: playbackMode != null
         ? playbackMode == PlaybackMode.continuous
         : continuousPlayback ?? this.continuousPlayback,
-    continuousRelatedPlayback:
-        continuousRelatedPlayback ?? this.continuousRelatedPlayback,
+    videoContinuation:
+        videoContinuation ??
+        _continuationFor(
+          playbackMode,
+          continuousPlayback,
+          continuousRelatedPlayback,
+        ),
     resumePlayback: resumePlayback ?? this.resumePlayback,
     playbackProgressReporting:
         playbackProgressReporting ?? this.playbackProgressReporting,
     showCollapsedProgress: showCollapsedProgress ?? this.showCollapsedProgress,
+    quickFavorite: quickFavorite ?? this.quickFavorite,
     highEnergyProgressEnabled:
         highEnergyProgressEnabled ?? this.highEnergyProgressEnabled,
     playerControlsMode: playerControlsMode ?? this.playerControlsMode,
+    playerDoubleTapAction: playerDoubleTapAction ?? this.playerDoubleTapAction,
     featuredOverlayBackgroundOpacity:
         featuredOverlayBackgroundOpacity ??
         this.featuredOverlayBackgroundOpacity,
@@ -782,6 +904,10 @@ final class AppSettings {
     swipeVolumeTarget: swipeVolumeTarget ?? this.swipeVolumeTarget,
     preferredQuality: preferredQuality ?? this.preferredQuality,
     preferredLiveQuality: preferredLiveQuality ?? this.preferredLiveQuality,
+    preferredMobileQuality:
+        preferredMobileQuality ?? this.preferredMobileQuality,
+    preferredMobileLiveQuality:
+        preferredMobileLiveQuality ?? this.preferredMobileLiveQuality,
     liveStreamPreference: liveStreamPreference ?? this.liveStreamPreference,
     preferredAudioQuality: preferredAudioQuality ?? this.preferredAudioQuality,
     preferredVideoCodec: preferredVideoCodec ?? this.preferredVideoCodec,
@@ -796,6 +922,8 @@ final class AppSettings {
     pgcResolverDefaultRegion:
         pgcResolverDefaultRegion ?? this.pgcResolverDefaultRegion,
     mediaCdn: mediaCdn ?? this.mediaCdn,
+    directedTrafficEnabled:
+        directedTrafficEnabled ?? this.directedTrafficEnabled,
     videoDecoding: videoDecoding ?? this.videoDecoding,
     windowsHdrSwitch: windowsHdrSwitch ?? this.windowsHdrSwitch,
     playbackBackend: playbackBackend ?? this.playbackBackend,
@@ -856,6 +984,7 @@ final class AppSettings {
   );
   // Live qn values are independent of VOD; zero asks the server to choose.
   static const networkLiveQuality = -1;
+  static const originalLiveQuality = 10000;
   static const liveQualityOptions = {
     networkLiveQuality: '随网络（默认）',
     0: '自动',
@@ -863,7 +992,7 @@ final class AppSettings {
     150: '高清',
     250: '超清',
     400: '蓝光',
-    10000: '原画',
+    originalLiveQuality: '原画',
     15000: '2K',
     20000: '4K',
     30000: '杜比',
@@ -876,6 +1005,55 @@ final class AppSettings {
     'interaction',
     'preview',
   ];
+
+  static VideoContinuation _legacyContinuation(
+    PlaybackMode? mode,
+    bool? continuous,
+    bool related,
+  ) {
+    const defaults = VideoContinuation.defaults();
+    if (!related) {
+      // Older users could turn off their last remaining recommendation
+      // switch while the selected mode still said "continuous".
+      return mode == PlaybackMode.continuous && continuous == false
+          ? VideoContinuation(enabled: const {})
+          : defaults;
+    }
+    final normalAdvance = continuous ?? mode == PlaybackMode.continuous;
+    if (!normalAdvance && (mode == null || mode == PlaybackMode.continuous)) {
+      return const VideoContinuation.relatedAtEnd();
+    }
+    return defaults.withSource(VideoContinuationSource.related, true);
+  }
+
+  VideoContinuation _continuationFor(
+    PlaybackMode? mode,
+    bool? continuous,
+    bool? related,
+  ) {
+    if (videoContinuation.relatedAtEndOnly &&
+        (mode == PlaybackMode.continuous || continuous == true)) {
+      return const VideoContinuation.defaults().withSource(
+        VideoContinuationSource.related,
+        related ?? true,
+      );
+    }
+    if (related == null || related == continuousRelatedPlayback) {
+      return videoContinuation;
+    }
+    if (related &&
+        mode == null &&
+        continuous != true &&
+        playbackMode == PlaybackMode.pause &&
+        videoContinuation == const VideoContinuation.defaults()) {
+      return const VideoContinuation.relatedAtEnd();
+    }
+    return videoContinuation.withSource(
+      VideoContinuationSource.related,
+      related,
+    );
+  }
+
   AppSettings normalized() {
     String family(String value) {
       final trimmed = value.trim();
@@ -906,6 +1084,7 @@ final class AppSettings {
         value >= min && value <= maximumPlaybackCacheMiB ? value : fallback;
     final subtitleFamily = family(subtitleSystemFontFamily);
     return copyWith(
+      updateMirror: normalizeUpdateMirror(updateMirror) ?? '',
       tvSafeInsetPercent:
           tvSafeInsetPercent >= 0 && tvSafeInsetPercent <= maxTvSafeInsetPercent
           ? tvSafeInsetPercent
@@ -958,6 +1137,15 @@ final class AppSettings {
       preferredLiveQuality: liveQualityOptions.containsKey(preferredLiveQuality)
           ? preferredLiveQuality
           : networkLiveQuality,
+      preferredMobileQuality:
+          supportedQualities.contains(preferredMobileQuality)
+          ? preferredMobileQuality
+          : 80,
+      preferredMobileLiveQuality:
+          preferredMobileLiveQuality != networkLiveQuality &&
+              liveQualityOptions.containsKey(preferredMobileLiveQuality)
+          ? preferredMobileLiveQuality
+          : originalLiveQuality,
       liveStreamPreference: LiveStreamPreference.fromJson(
         liveStreamPreference.toJson(),
       ),

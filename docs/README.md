@@ -12,6 +12,9 @@
 | --- | --- |
 | [消息 gRPC 与收藏夹读取](validation/grpc-messages-and-favorites.md) | 私信与未读数按账号选择协议，系统通知分页，收藏夹与视频互动状态读取，风控和验证范围 |
 | [Android TV 全功能实施方案](android-tv/README.md) | 实施中。电视遥控器交互、现有 Android 功能覆盖、双架构 APK、开发顺序和逐项验收表 |
+| [移动端小窗播放方案](ui-redesign/mobile-mini-player.md) · [交互稿](ui-redesign/mobile-mini-player-preview.html) · [四屏对照](ui-redesign/mobile-mini-player-layouts.png) | Android／iOS 跨页浮窗、系统画中画、返回自动小窗、会话交接与真机验收 |
+| [移动端播放器控件](ui-redesign/mobile-player-controls.md) · [交互稿](ui-redesign/mobile-player-controls-preview.html) | 标题、电量与时间、左侧锁定、右侧截图，覆盖横竖屏、精简小窗、精选与上下滑 |
+| [移动端播放状态栏](validation/mobile-playback-status-bar-2026-11-06.md) | 全屏切换、iOS 旋转与前台恢复、Android 多窗口和顶部弹幕 |
 | [精选视频流接入提案](ui-redesign/featured-video-feed-2026-11-28.md) | Windows 精选与移动 Story 请求、游客抽样、宽窄屏样式稿及播放手势设计 |
 | [互动视频](validation/interactive-video.md) | 剧情节点与片尾选项、同 CID 分支、公开只读验证 |
 | [macOS 评论选图与窗口归属](validation/macos-comment-image-picker-2026-11-18.md) | 显式调用视图、异步 sheet、重入／关闭保护和平台验证边界 |
@@ -46,6 +49,7 @@
 | [历史续播与默认 CDN](validation/resume-startup-cdn-2026-11-14.md) | Windows 历史续播等待、PiliPlus 默认选线对照、自动模式常规 CDN 优先及验证 |
 | [点播预读断流恢复](validation/prefetch-network-recovery-2026-11-14.md) | 缓存仍可播放时的网络恢复探测、提前重开、PiliPlus 对比与受控断流回归 |
 | [响应式布局阈值与播放页样式](validation/responsive-layout-settings-2026-11-14.md) | 卡片与导航阈值、视频／影视／直播分栏宽度、画面下方信息及自动样式切换 |
+| [首次使用与快速设置](validation/quick-setup.md) | 首次和升级引导、六步本地预览、卡片列数阈值、草稿与确认保存 |
 | [视频侧栏重建与生命周期](validation/video-sidebar-lifecycle-2026-11-14.md) | 开关局部更新、播放器内容复用、隐藏态 Ticker／可见性边界及回归证据 |
 | [评论区滚动条拖动跳变](validation/comments-scrollbar-drag-2026-11-15.md) | 变高评论总长估算、逐行高度测量、鼠标滑块拖动及懒加载边界 |
 | [评论区滚动生命周期复查](validation/comments-scroll-lifecycle-2026-11-14.md) | 行内表情可见性与请求取消、分页无效调度、手势资源及 500 条列表释放回归 |
@@ -203,6 +207,7 @@
 | [单标签导航与顶部滚动](validation/single-page-navigation.md) | 单标签恢复、Android 默认值、播放与空间返回链及历史滚动验证 |
 | [顶部连续滚动与子标签吸附](validation/continuous-scroll-headers-2026-10-31.md) | 首页、我的与用户主页的距离联动、淡出、吸附与保留列表生命周期 |
 | [首页子频道协议](validation/home-subtabs.md) | 各首页列表的端点、游标与前序接入记录 |
+| [应用过渡动画验证](validation/app-transitions.md) | 动态全文与行高、评论返回、精选手势、桌面选中反馈、登录标题及 Windows Profile 对照 |
 | [窄屏一级导航动效](validation/primary-navigation-motion.md) | 底栏不透明滑入、隐藏根分支构建复用与历史验证边界 |
 | [窄屏底栏切换复查](validation/primary-navigation-performance-2026-10-28.md) | Windows/Android 共用分页器活动隔离、设置表单复用和底栏过渡 |
 | [窄屏视频卡切页与生命周期分析](validation/narrow-video-card-navigation-analysis-2026-10-30.md) | 页面保留与局部更新、真实账号 Windows Profile、深滚动／快速切换和优化顺序 |
@@ -260,7 +265,7 @@
 | [音量提示与快捷键焦点](validation/keyboard-feedback-focus.md) | 音量百分比、标点键回退、评论焦点与关闭标签 |
 | [设置分类、侧键与字体](validation/settings-tabs-fonts.md) | 设置专属分类、关闭标签快捷键、鼠标侧键录制和默认 HarmonyOS Sans |
 | [内置与系统字体选择](validation/font-selection.md) | 默认抖音美好体、HarmonyOS Sans、Windows/macOS 已安装字体搜索与独立弹幕偏好 |
-| [关于页与每日更新检查](validation/app-updates.md) | GitHub 地址、手动检查、每日首次启动提醒与 Release 跳转 |
+| [关于页与应用内更新](validation/app-updates.md) | 每日检查与手动提醒、GitHub 附件选取、镜像下载、完整性校验与各平台安装入口 |
 | [视频编解码设置](validation/video-codec-settings.md) | H.264/HEVC/AV1 偏好、自动/软件解码、SDK 差异与验证边界 |
 | [视频 CDN 设置与测速](validation/video-cdn.md) | 自动／运营商与具体节点、点击展开测速、旧设置兼容、备用与取消 |
 | [悬停预览加载延迟](validation/video-preview-loading.md) | 官网无音轨预览、cid 直传、CDN 顺序、启动预算、静止窗口与首帧切换 |

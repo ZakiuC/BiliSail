@@ -20,6 +20,7 @@ import '../../../shared/ui/app_dialog.dart';
 import '../../../shared/ui/content_section_tabs.dart';
 import '../../../shared/ui/favorite_content_toolbar.dart';
 import '../../../core/platform/external_links.dart';
+import '../../../core/platform/window_size_policy.dart';
 import '../../../core/network/api_requests.dart';
 import '../../../domain/app_failure.dart';
 import '../../../domain/favorite_content_filter.dart';
@@ -34,6 +35,7 @@ import '../../../shared/ui/video_card_interaction_scope.dart';
 import '../../video/domain/video_card_interactions.dart';
 import '../../video/domain/video_actions_repository.dart';
 import 'watch_later_toolbar.dart';
+import '../../../shared/ui/sliver_bottom_inset.dart';
 import '../../../shared/ui/state_view.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../../../shared/ui/workspace_link.dart';
@@ -284,24 +286,19 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
               if (liveBrowse && areas != null)
-                SliverToBoxAdapter(
-                  child: areas.items.when(
-                    loading: () => const LinearProgressIndicator(),
-                    error: (error, _) => StateView.error(
+                areas.items.when(
+                  loading: () => const SliverToBoxAdapter(
+                    child: LinearProgressIndicator(),
+                  ),
+                  error: (error, _) => SliverToBoxAdapter(
+                    child: StateView.error(
                       message: _message(error),
                       onAction: ref
                           .read(homeControllerProvider(areasQuery).notifier)
                           .refresh,
                     ),
-                    data: (items) => Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _areaRow(items, parent: true),
-                        if (_liveParent != null)
-                          _areaRow(_liveParent!.children, parent: false),
-                      ],
-                    ),
                   ),
+                  data: _liveAreaFilters,
                 ),
               SliverCardGridPadding(
                 sliver: SliverMainAxisGroup(
@@ -479,6 +476,7 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
                     return SliverToBoxAdapter(child: SizedBox(height: gap));
                   },
                 ),
+              const SliverBottomInset(),
             ],
           ),
         ),
@@ -686,19 +684,40 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
     };
   }
 
-  Widget _areaRow(List<HomeEntry> items, {required bool parent}) {
+  Widget _liveAreaFilters(List<HomeEntry> areas) {
+    final selected = _liveParent;
+    return SliverList.list(
+      children: [
+        _areaRow(areas),
+        if (selected != null)
+          _areaRow(selected.children, parent: selected)
+        else if (_expandedAreas &&
+            MediaQuery.sizeOf(context).width >= WindowSizePolicy.expandedWidth)
+          for (final area in areas)
+            if (area.children.isNotEmpty) _areaRow(area.children, parent: area),
+      ],
+    );
+  }
+
+  Widget _areaRow(List<HomeEntry> items, {HomeEntry? parent}) {
     return Row(
+      key: ValueKey(parent?.id),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Expanded(
           child: ContentSectionTabs<String>(
             entries: [
-              ('', '全部'),
+              (
+                '',
+                parent != null && _liveParent == null
+                    ? '全部${parent.title}'
+                    : '全部',
+              ),
               for (final item in items) (item.id, item.title),
             ],
-            value: parent
+            value: parent == null
                 ? _liveParent?.id ?? ''
-                : _folder?.id == _liveParent?.id
+                : _folder?.id == parent.id
                 ? ''
                 : _folder?.id,
             wrap: _expandedAreas,
@@ -707,13 +726,13 @@ final class _HomeContentState extends ConsumerState<HomeContent> {
                   ? null
                   : items.firstWhere((item) => item.id == id);
               setState(() {
-                if (parent) _liveParent = item;
-                _folder = item ?? _liveParent;
+                _liveParent = parent ?? item;
+                _folder = item ?? parent;
               });
             },
           ),
         ),
-        if (parent)
+        if (parent == null)
           SizedBox.square(
             dimension: 44,
             child: IconButton(

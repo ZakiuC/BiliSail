@@ -50,6 +50,81 @@ void main() {
     });
 
     test(
+      'simultaneous same-title downloads claim distinct folders and markers',
+      () async {
+        final names = DownloadFileNames.restore('中文 #1 🎬');
+        final ids = [_id, 'b' * 32, 'c' * 32];
+        final paths = await Future.wait([
+          for (final id in ids)
+            files.createTaskDirectory(root, 'guest', id, fileNames: names),
+        ]);
+        expect(
+          paths.map(p.basename),
+          unorderedEquals(['中文 #1 🎬', '中文 #1 🎬 (2)', '中文 #1 🎬 (3)']),
+        );
+        for (final (index, path) in paths.indexed) {
+          final task = _task(path, id: ids[index], fileNames: names);
+          expect((await files.ownedDirectory(task)).path, path);
+        }
+        await expectLater(
+          files.deleteOwned(_task(paths.last, fileNames: names)),
+          _failure('归属不匹配'),
+        );
+        expect(await Directory(paths.last).exists(), isTrue);
+      },
+    );
+
+    test(
+      'existing folders are never adopted and unexpected paths fail closed',
+      () async {
+        final first = await files.createTaskDirectory(root, 'guest', _id);
+        final parent = p.dirname(first);
+        final occupied = await Directory(p.join(parent, '标题')).create();
+        final names = DownloadFileNames.restore('标题');
+        final id = 'b' * 32;
+        final directory = await files.createTaskDirectory(
+          root,
+          'guest',
+          id,
+          fileNames: names,
+        );
+        expect(p.basename(directory), '标题 (2)');
+        expect(await occupied.list().toList(), isEmpty);
+        for (final invalid in ['其他', '标题 (1)', '标题 (02)', '标题 (2) - 副本']) {
+          await expectLater(
+            files.ownedDirectory(
+              _task(p.join(parent, invalid), id: id, fileNames: names),
+            ),
+            _failure('目录无效'),
+          );
+        }
+      },
+    );
+
+    test('only the exact title paths can be used or reset', () async {
+      final directory = await files.createTaskDirectory(root, 'guest', _id);
+      final task = _task(directory, fileNames: DownloadFileNames.restore('标题'));
+      for (final name in [
+        '../标题.video.m4s',
+        'video.m4s',
+        '其他.video.m4s',
+        '标题.mp4',
+      ]) {
+        await expectLater(files.taskFile(task, name), _failure('文件名无效'));
+      }
+      final keep = await File(p.join(directory, '其他.video.m4s'))
+          .writeAsString('keep');
+      final file = await files.taskFile(task, '标题.audio.m4s');
+      final part = await files.taskFile(task, '标题.video.m4s.part');
+      await file.create();
+      await part.create();
+      await files.resetMedia(task);
+      expect(await file.exists(), isFalse);
+      expect(await part.exists(), isFalse);
+      expect(await keep.readAsString(), 'keep');
+    });
+
+    test(
       'cancellation before publishing extras preserves the previous file',
       () async {
         final task = _task(await files.createTaskDirectory(root, 'guest', _id));
@@ -238,6 +313,8 @@ void main() {
           'video.m4s.part',
           'media.mp4',
           'media.mkv.part',
+          '标题.video.m4s',
+          '标题.mp4',
           'extras.json.tmp',
           '.bilisail-task',
         ]) {
@@ -249,7 +326,17 @@ void main() {
                 'guest',
                 _id,
               );
-              final task = _task(directory);
+              final task = _task(
+                directory,
+                fileNames: name.startsWith('标题')
+                    ? DownloadFileNames.restore('标题')
+                    : DownloadFileNames.legacy,
+                output: name.endsWith('.mp4')
+                    ? DownloadOutput.mp4
+                    : name.startsWith('media.mkv')
+                    ? DownloadOutput.mkv
+                    : DownloadOutput.separate,
+              );
               final target = await File(p.join(sandbox.path, 'outside'))
                   .writeAsString('safe');
               final child = File(p.join(directory, name));
@@ -273,6 +360,31 @@ void main() {
             },
           );
         }
+
+        test(
+          'a link under a title cannot capture a download or a deletion',
+          () async {
+            final first = await files.createTaskDirectory(root, 'guest', _id);
+            final target = await Directory(p.join(sandbox.path, 'outside'))
+                .create();
+            final stem = '标题';
+            final names = DownloadFileNames.restore(stem);
+            final link = await Link(p.join(p.dirname(first), stem))
+                .create(target.path);
+            final directory = await files.createTaskDirectory(
+              root,
+              'guest',
+              'b' * 32,
+              fileNames: names,
+            );
+            expect(p.basename(directory), '标题 (2)');
+            await expectLater(
+              files.deleteOwned(_task(link.path, fileNames: names)),
+              _failure('符号链接'),
+            );
+            expect(await target.list().toList(), isEmpty);
+          },
+        );
 
         test('rejects dangling links before directory creation', () async {
           await Link(p.join(documents.path, 'BiliSail'))
@@ -385,8 +497,14 @@ Matcher _failure(String message) => throwsA(
   isA<AppFailure>().having((e) => e.message, 'message', contains(message)),
 );
 
-DownloadTask _task(String directory) => DownloadTask(
-  id: _id,
+DownloadTask _task(
+  String directory, {
+  String id = _id,
+  DownloadOutput output = DownloadOutput.separate,
+  DownloadFileNames fileNames = DownloadFileNames.legacy,
+}) => DownloadTask(
+  fileNames: fileNames,
+  id: id,
   scope: 'guest',
   item: DownloadItem(
     video: const VideoSummary(
@@ -403,7 +521,7 @@ DownloadTask _task(String directory) => DownloadTask(
       duration: Duration(seconds: 1),
     ),
   ),
-  selection: const DownloadSelection(),
+  selection: DownloadSelection(output: output),
   status: DownloadStatus.paused,
   directory: directory,
   createdAt: DateTime(2026),

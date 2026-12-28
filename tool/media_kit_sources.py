@@ -31,6 +31,9 @@ def apply_patches(destination, patch_names, patch_dir=PATCHES):
         subprocess.run(["git", "-c", "core.autocrlf=false", "apply",
                         "--ignore-space-change", "--whitespace=nowarn", str(patch)],
                        cwd=destination, env=env, check=True, timeout=30)
+    if "ios" in patch_names:
+        plugin = destination / "ios/media_kit_video/Sources/media_kit_video/plugin"
+        shutil.copyfile(ROOT / "ios/native/PictureInPicture.swift", plugin / "PictureInPicture.swift")
 
 
 def stage(source, destination, platforms):

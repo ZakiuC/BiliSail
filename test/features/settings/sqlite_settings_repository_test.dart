@@ -13,6 +13,151 @@ void main() {
   late AppDatabase database;
   late SqliteSettingsRepository repository;
 
+  test('live SC retention defaults off and survives unrelated saves', () async {
+    expect(AppSettings().keepLiveSuperChats, isFalse);
+    expect((await repository.load()).keepLiveSuperChats, isFalse);
+    for (final field in <Object?>[null, 'true', 1, false, true]) {
+      await database.writeSetting(
+        'preferences.v1',
+        jsonEncode({
+          'schemaVersion': 94,
+          'keepLiveSuperChats': ?field,
+          'danmakuEnabled': false,
+        }),
+      );
+      final loaded = await repository.load();
+      expect(loaded.keepLiveSuperChats, field == true);
+      await repository.save(loaded.copyWith(theme: AppThemePreference.dark));
+      final reloaded = await SqliteSettingsRepository(database).load();
+      expect(reloaded.keepLiveSuperChats, field == true);
+      expect(reloaded.danmakuEnabled, isFalse);
+    }
+  });
+
+  test(
+    'transition preference defaults on and survives unrelated saves',
+    () async {
+      expect((await repository.load()).transitionAnimations, isTrue);
+      for (final field in <Object?>[null, 0, 'false', false, true]) {
+        await database.writeSetting(
+          'preferences.v1',
+          jsonEncode({
+            'schemaVersion': 90,
+            'transitionAnimations': ?field,
+            'predictiveBackEnabled': false,
+          }),
+        );
+        final loaded = await repository.load();
+        expect(loaded.transitionAnimations, field != false);
+        final next = loaded
+            .copyWith(theme: AppThemePreference.dark)
+            .normalized();
+        await repository.save(next);
+        final reloaded = await SqliteSettingsRepository(database).load();
+        expect(reloaded.transitionAnimations, field != false);
+        expect(reloaded.predictiveBackEnabled, isFalse);
+        expect(database.schemaVersion, 4);
+      }
+    },
+  );
+
+  test(
+    'mobile mini player preserves preferences across migrations and modes',
+    () async {
+      for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+        final mode = mobileMiniPlayerModeForPlatform(platform);
+        expect(
+          mode,
+          platform == TargetPlatform.android
+              ? MobileMiniPlayerMode.system
+              : MobileMiniPlayerMode.inApp,
+        );
+        SqliteSettingsRepository open() => SqliteSettingsRepository(
+          database,
+          defaultMobileMiniPlayerMode: mode,
+        );
+        expect(open().defaults.mobileMiniPlayerMode, mode);
+        for (final invalid in [null, 12, 'other']) {
+          await database.writeSetting(
+            'preferences.v1',
+            jsonEncode({
+              'schemaVersion': 84,
+              'mobileMiniPlayerMode': ?invalid,
+              'autoMiniPlayerOnBack': 'true',
+            }),
+          );
+          final s = await open().load();
+          expect(s.mobileMiniPlayerMode, mode);
+          expect(s.autoMiniPlayerOnBack, isFalse);
+        }
+        final chosen = mode == MobileMiniPlayerMode.system
+            ? MobileMiniPlayerMode.inApp
+            : MobileMiniPlayerMode.system;
+        await open().save(
+          open().defaults.copyWith(
+            mobileMiniPlayerMode: chosen,
+            autoMiniPlayerOnBack: true,
+          ),
+        );
+        final saved = await open().load();
+        expect(saved.mobileMiniPlayerMode, chosen);
+        expect(saved.autoMiniPlayerOnBack, isTrue);
+      }
+    },
+  );
+
+  test('quick favorites honor platform defaults and saved choices', () async {
+    for (final enabled in [true, false]) {
+      SqliteSettingsRepository open() =>
+          SqliteSettingsRepository(database, defaultQuickFavorite: enabled);
+      for (final value in [null, 'true', 1, []]) {
+        await database.writeSetting(
+          'preferences.v1',
+          jsonEncode({
+            'schemaVersion': 83,
+            'quickFavorite': ?value,
+            'theme': 'dark',
+          }),
+        );
+        final loaded = await open().load();
+        expect(loaded.quickFavorite, enabled);
+        expect(loaded.theme, AppThemePreference.dark);
+      }
+      await open().save(
+        (await open().load()).copyWith(quickFavorite: !enabled),
+      );
+      expect((await open().load()).quickFavorite, !enabled);
+    }
+  });
+
+  test('wide tabs default to left and preserve valid preferences', () async {
+    expect(AppSettings().wideTabAlignment, WideTabAlignment.left);
+    expect((await repository.load()).wideTabAlignment, WideTabAlignment.left);
+    for (final value in [null, 'unknown', 1, true, <String>[]]) {
+      await database.writeSetting(
+        'preferences.v1',
+        jsonEncode({
+          'schemaVersion': 78,
+          'wideTabAlignment': ?value,
+          'sidebarStyle': 'expanded',
+        }),
+      );
+      final loaded = await repository.load();
+      expect(loaded.wideTabAlignment, WideTabAlignment.left);
+      expect(loaded.sidebarStyle, SidebarStyle.expanded);
+    }
+    for (final alignment in WideTabAlignment.values) {
+      final settings = (await repository.load()).copyWith(
+        wideTabAlignment: alignment,
+      );
+      await repository.save(settings.copyWith(sidebarCollapsed: true));
+      final restored = await SqliteSettingsRepository(database).load();
+      expect(restored.wideTabAlignment, alignment);
+      expect(restored.sidebarStyle, SidebarStyle.expanded);
+      expect(restored.sidebarCollapsed, isTrue);
+    }
+  });
+
   test('TV defaults preserve existing Android choices on upgrade', () async {
     final old = jsonEncode({
       'schemaVersion': 75,
@@ -58,7 +203,7 @@ void main() {
           final saved = jsonDecode(
             (await database.readSetting('preferences.v1'))!,
           ) as Map<String, Object?>;
-          expect(saved['schemaVersion'], 78);
+          expect(saved['schemaVersion'], 95);
           expect(saved['androidInterfaceMode'], mode.name);
           expect(saved['tvResourceMode'], resources.name);
           expect(saved['tvSafeInsetPercent'], inset);
@@ -353,7 +498,7 @@ void main() {
         final snapshot = jsonDecode(
           (await database.readSetting('preferences.v1'))!,
         ) as Map<String, Object?>;
-        expect(snapshot['schemaVersion'], 78);
+        expect(snapshot['schemaVersion'], 95);
         expect(snapshot['wheelScrollAnimation'], mode.name);
       }
       expect(database.schemaVersion, 4);
@@ -619,7 +764,7 @@ void main() {
       expect(snapshot['pgcResolverEnabled'], isTrue);
       expect(snapshot['pgcResolverHk'], 'https://hk.example.com');
       expect(snapshot['pgcResolverDefaultRegion'], 'tw');
-      expect(snapshot['schemaVersion'], 78);
+      expect(snapshot['schemaVersion'], 95);
       await database.writeSetting(
         'preferences.v1',
         jsonEncode({'schemaVersion': 56, 'preferredQuality': 112}),
@@ -717,6 +862,37 @@ void main() {
       expect(database.schemaVersion, 4);
     },
   );
+  test(
+    'update mirrors use GitHub by default and round-trip HTTPS prefixes',
+    () async {
+      for (final mirror in [
+        null,
+        3,
+        'http://mirror.example',
+        'https://bad.example/?key=foo',
+      ]) {
+        await database.writeSetting(
+          'preferences.v1',
+          jsonEncode({
+            'schemaVersion': 92,
+            'checkPrereleaseUpdates': true,
+            'updateMirror': ?mirror,
+          }),
+        );
+        final loaded = await repository.load();
+        expect(loaded.updateMirror, isEmpty);
+        expect(loaded.checkPrereleaseUpdates, isTrue);
+      }
+      await repository.save(
+        AppSettings(updateMirror: 'https://mirror.example/base'),
+      );
+      expect(
+        (await SqliteSettingsRepository(database).load()).updateMirror,
+        'https://mirror.example/base/',
+      );
+    },
+  );
+
   test('prerelease checks default off, preserve saved choices and migrate old snapshots', () async {
     expect(AppSettings().checkPrereleaseUpdates, isFalse);
     expect(const AppSettings.defaults().checkPrereleaseUpdates, isFalse);
@@ -1331,6 +1507,61 @@ void main() {
     },
   );
   test(
+    'mobile defaults start equal and migrate independently of Wi-Fi',
+    () async {
+      final defaults = await repository.load();
+      expect(defaults.directedTrafficEnabled, isFalse);
+      expect(defaults.preferredMobileQuality, defaults.preferredQuality);
+      expect(defaults.preferredMobileLiveQuality, defaults.wifiLiveQuality);
+      for (final live in [-1, 0, 250, 10000]) {
+        await database.writeSetting(
+          'preferences.v1',
+          jsonEncode({
+            'schemaVersion': 86,
+            'preferredQuality': 120,
+            'preferredLiveQuality': live,
+          }),
+        );
+        final old = await repository.load();
+        expect(old.directedTrafficEnabled, isFalse);
+        expect(old.preferredMobileQuality, 120);
+        expect(old.preferredMobileLiveQuality, live == -1 ? 10000 : live);
+        await repository.save(
+          old.copyWith(
+            directedTrafficEnabled: true,
+            preferredMobileQuality: 32,
+            preferredMobileLiveQuality: 0,
+            preferredLiveQuality: 400,
+          ),
+        );
+        final saved = await repository.load();
+        expect(saved.preferredQuality, 120);
+        expect(saved.directedTrafficEnabled, isTrue);
+        expect(saved.preferredMobileQuality, 32);
+        expect(saved.wifiLiveQuality, 400);
+        expect(saved.preferredMobileLiveQuality, 0);
+      }
+      await database.writeSetting(
+        'preferences.v1',
+        jsonEncode({
+          'schemaVersion': 87,
+          'preferredQuality': 64,
+          'preferredLiveQuality': 150,
+          'directedTrafficEnabled': 'true',
+          'preferredMobileQuality': 999,
+          'preferredMobileLiveQuality': -1,
+        }),
+      );
+      final invalid = await repository.load();
+      expect(invalid.directedTrafficEnabled, isFalse);
+      expect(invalid.preferredMobileQuality, 80);
+      expect(invalid.preferredMobileLiveQuality, 10000);
+      expect(invalid.preferredQuality, 64);
+      expect(invalid.preferredLiveQuality, 150);
+    },
+  );
+
+  test(
     'live quality migrates independently and survives save and reload',
     () async {
       expect(
@@ -1430,6 +1661,47 @@ void main() {
       }
     },
   );
+  for (final defaultAction in PlayerDoubleTapAction.values) {
+    test(
+      'player double tap falls back to $defaultAction until saved',
+      () async {
+        repository = SqliteSettingsRepository(
+          database,
+          defaultPlayerDoubleTapAction: defaultAction,
+        );
+        expect((await repository.load()).playerDoubleTapAction, defaultAction);
+        for (final oldValue in [null, 'future', 42, true]) {
+          await database.writeSetting(
+            'preferences.v1',
+            jsonEncode({
+              'schemaVersion': 82,
+              'playerControlsMode': 'dynamic',
+              'playerDoubleTapAction': ?oldValue,
+            }),
+          );
+          final loaded = await repository.load();
+          expect(loaded.playerDoubleTapAction, defaultAction);
+          expect(loaded.playerControlsMode, PlayerControlsMode.dynamic);
+        }
+        for (final action in PlayerDoubleTapAction.values) {
+          final settings = (await repository.load()).copyWith(
+            playerDoubleTapAction: action,
+          );
+          await repository.save(settings.copyWith(autoPlay: false));
+          final saved = await repository.load();
+          expect(saved.playerDoubleTapAction, action);
+          expect(saved.playerControlsMode, PlayerControlsMode.dynamic);
+          expect(saved.autoPlay, isFalse);
+          final snapshot = jsonDecode(
+            (await database.readSetting('preferences.v1'))!,
+          ) as Map<String, Object?>;
+          expect(snapshot['schemaVersion'], 95);
+          expect(snapshot['playerDoubleTapAction'], action.name);
+        }
+        expect(database.schemaVersion, 4);
+      },
+    );
+  }
   for (final defaultMode in PlayerControlsMode.values) {
     test(
       'player controls default to $defaultMode and saved modes survive reload',
@@ -1669,7 +1941,7 @@ void main() {
       final snapshot = jsonDecode(
         (await database.readSetting('preferences.v1'))!,
       );
-      expect(snapshot['schemaVersion'], 78);
+      expect(snapshot['schemaVersion'], 95);
       expect(snapshot['playbackTabLimit'], expected);
     }
   });
@@ -1727,7 +1999,7 @@ void main() {
       expect(migrated.systemFontFamily, 'Microsoft YaHei');
       expect(jsonDecode((await database.readSetting('preferences.v1'))!), {
         ...legacy,
-        'schemaVersion': 78,
+        'schemaVersion': 95,
         'font': 'douyinSans',
       });
 
@@ -1925,6 +2197,27 @@ void main() {
       }
     },
   );
+  test('featured auto advance is opt-in and independent of autoplay', () async {
+    expect((await repository.load()).featuredAutoAdvance, isFalse);
+    for (final fields in <Map<String, Object?>>[
+      {'schemaVersion': 85},
+      {'schemaVersion': 86, 'featuredAutoAdvance': 'invalid'},
+    ]) {
+      await database.writeSetting('preferences.v1', jsonEncode(fields));
+      final legacy = await repository.load();
+      expect(legacy.featuredAutoAdvance, isFalse);
+      await repository.save(
+        legacy.copyWith(featuredAutoAdvance: true, featuredAutoPlay: false),
+      );
+      final saved = await SqliteSettingsRepository(database).load();
+      expect(saved.featuredAutoAdvance, isTrue);
+      expect(saved.featuredAutoPlay, isFalse);
+      expect(saved.playbackMode, legacy.playbackMode);
+      await repository.save(saved.copyWith(featuredAutoAdvance: false));
+      expect((await repository.load()).featuredAutoAdvance, isFalse);
+    }
+  });
+
   test('featured autoplay defaults on and persists independently', () async {
     expect((await repository.load()).featuredAutoPlay, isTrue);
     for (final fields in <Map<String, Object?>>[

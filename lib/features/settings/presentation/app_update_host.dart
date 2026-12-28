@@ -12,15 +12,20 @@ import '../../../shared/ui/app_dialog.dart';
 import '../../../shared/ui/app_network_image.dart';
 import '../../../shared/ui/app_notice.dart';
 import '../application/app_update_controller.dart';
+import 'update_download_panel.dart';
 
 /// Process-level prompt host: independent of the selected workspace tab.
 final class AppUpdateHost extends ConsumerStatefulWidget {
   const AppUpdateHost({
     super.key,
+    this.enabled = true,
+    this.activeDialog,
     required this.navigatorKey,
     required this.child,
   });
   final GlobalKey<NavigatorState> navigatorKey;
+  final bool enabled;
+  final Route<Object?>? Function()? activeDialog;
   final Widget child;
 
   @override
@@ -33,8 +38,18 @@ final class _AppUpdateHostState extends ConsumerState<AppUpdateHost> {
   @override
   void initState() {
     super.initState();
+    if (widget.enabled) _start();
+  }
+
+  @override
+  void didUpdateWidget(AppUpdateHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.enabled && !oldWidget.enabled) _start();
+  }
+
+  void _start() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
+      if (mounted && widget.enabled) {
         unawaited(
           ref.read(appUpdateControllerProvider.notifier).checkOnStartup(),
         );
@@ -75,6 +90,17 @@ final class _AppUpdateHostState extends ConsumerState<AppUpdateHost> {
   }
 
   Future<void> _showPrompt() async {
+    if (!widget.enabled) return;
+    // Leave Android's layout suggestion and manually opened setup in front.
+    // Keep the release pending until the last modal has closed.
+    if (widget.activeDialog?.call() case final route?) {
+      _showing = true;
+      await route.popped;
+      if (!mounted) return;
+      _showing = false;
+      _schedulePrompt();
+      return;
+    }
     final dialogContext = widget.navigatorKey.currentState?.overlay?.context;
     if (dialogContext == null || _showing) return;
     final controller = ref.read(appUpdateControllerProvider.notifier);
@@ -107,6 +133,7 @@ final class _AppUpdateHostState extends ConsumerState<AppUpdateHost> {
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.enabled) return widget.child;
     ref.listen(appUpdateControllerProvider, (_, next) {
       if (next.pendingRelease != null) _schedulePrompt();
     });
@@ -182,10 +209,16 @@ class _ReleaseDialogState extends State<_ReleaseDialog> {
         onPressed: () => Navigator.pop(context, false),
         child: const Text('稍后再说'),
       ),
-      FilledButton(
-        onPressed: () => Navigator.pop(context, true),
-        child: const Text('前往 Release'),
-      ),
+      if (release.assets.isEmpty)
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('前往 Release'),
+        )
+      else
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('前往 Release'),
+        ),
     ];
     return AlertDialog(
       title: Text('发现新版本 ${release.version.label}'),
@@ -205,6 +238,10 @@ class _ReleaseDialogState extends State<_ReleaseDialog> {
                 const Text('这是预览版本，功能仍在完善中。'),
                 const SizedBox(height: 12),
               ],
+              if (release.assets.isNotEmpty)
+                UpdateDownloadPanel(release: release)
+              else if (release.metadataMirror.isNotEmpty)
+                Text('版本信息由 ${Uri.parse(release.metadataMirror).host} 提供。'),
               if (release.notes.trim().isEmpty)
                 const SelectableText('新版本已发布，可前往 Release 页面查看详情并下载。')
               else
@@ -224,8 +261,11 @@ class _ReleaseDialogState extends State<_ReleaseDialog> {
                   imageBuilder: (uri, title, alt) {
                     final url = release.url.resolveUri(uri);
                     final fallback = Text(alt ?? title ?? '图片加载失败');
-                    // Remote notes must not read local files or app assets.
-                    if (!isAllowedWebLink(url)) return fallback;
+                    // Do not let a mirror initiate extra network requests.
+                    if (release.metadataMirror.isNotEmpty ||
+                        !isAllowedWebLink(url)) {
+                      return fallback;
+                    }
                     return AppNetworkImage(
                       url: url.toString(),
                       fit: BoxFit.contain,

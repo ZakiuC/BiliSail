@@ -18,6 +18,7 @@
 2026-11-08：1.2.8 的 Sideloadly 重签失败、真实 Avutil FAT 差异及新打包门槛见[侧载兼容性记录](ios-sideload-2026-11-08.md)。未签名 IPA 现在包含为后续重签准备的 ad-hoc 签名，仍需用户自己的 Apple 签名流程才能安装；下文保留首次接入与旧 BiliMux 布局问题的历史记录。
 
 - [工程](../../ios/Runner.xcodeproj/project.pbxproj) 与 Linux runner 均由固定 Flutter 3.47.6 模板生成。iOS bundle ID 为 `dev.bilisail.bilisail`，显示名 BiliSail；Swift 入口注册原生插件，使用 CocoaPods，与根配置的禁用 SwiftPM 保持一致。
+- iOS 首次构建播放库需联网，并先安装 `brew install meson ninja pkg-config`。构建来源、缓存与验证见 [iOS 多播放器共用音频会话](apple-edr-joc.md)。
 - `flutter build ios --release --no-codesign` 构建真实设备 arm64 应用，再将 `Runner.app` 按 `Payload/Runner.app` 布局压缩。脚本核对版本名、构建号、bundle ID、主程序和必需 framework 的 arm64 架构，以及压缩包内的实际布局。
 - [bili_mux](../../packages/bili_mux/README.md) 从已有固定 FFmpeg 源码构建独立的 iOS 动态 framework；通过 CocoaPods 嵌入，不借用播放器 FFmpeg。最低 iOS 15，暂不提供 simulator slice。媒体/CDN 可能提供 HTTP 地址，Info.plist 允许 ATS 非 HTTPS 请求，仍保留系统 TLS 证书校验。
 - 安全存储继续使用系统 Keychain；[entitlements](../../ios/Runner/Runner.entitlements) 声明空的 Keychain access groups，不添加团队或共享组标识。后续安装签名须结合实际 provisioning profile 重新生成应用及 framework 签名和最终 entitlement。
@@ -86,6 +87,20 @@ bilisail
 ```
 
 登录持久化要求桌面具有已解锁的 `org.freedesktop.secrets` 服务，例如 GNOME Keyring 或兼容的 KWallet。DEB 将两者列为可选其一的推荐依赖。服务不可用或保存失败不能退回明文。Flatpak 与 AppImage／DEB 的数据目录可能不同，不自动迁移账号或下载文件。
+
+### Linux 的 VAAPI 硬解（2026-12-14）
+
+[#237](https://github.com/CKopoer/BiliSail/issues/237) 报告 `1.3.3+2` 在 Intel Iris Xe 上播放 H.264 和 HEVC 都回落到软解。linuxdeploy 将 Ubuntu 24.04 的 libva 2.20 收入 AppDir，[AppRun](../../linux/packaging/AppRun) 又优先搜索应用私有库。旧库无法使用 Freedesktop 25.08 的 iHD 驱动导出的 `__vaDriverInit_1_22`，只改驱动搜索路径仍无法初始化。
+
+三个发行包都从同一份 AppDir 生成，原包的 `libva`、`libva-drm`、`libva-wayland`、`libva-x11` 逐字节相同。打包时按以下方式成套选择四个库，避免混用。
+
+- [Flatpak](../../linux/packaging/dev.bilisail.bilisail.json) 从 `/app` 副本移除这四个库和符号链接，使用 Freedesktop Runtime。
+- [DEB](../../tool/linux-deb.sh) 在运行 `dpkg-shlibdeps` 前移除私有副本，通过 [Depends](../../linux/packaging/debian/control) 安装系统的 `libva2`、`libva-drm2`、`libva-wayland2`、`libva-x11-2`。DEB 和 Flatpak 均更新 `packages.tsv` 并保留版权文本。[运行时校验](../../tool/linux-runtime-validation.sh) 会检查每份 `libmpv.so.2` 的四个库是否来自系统或 Runtime。
+- [AppImage](../../tool/linux-appimage.sh) 将四个库单独放在 `vaapi-fallback/`。[AppRun](../../linux/packaging/AppRun) 用 `ldd` 检查 libmpv，宿主缺少任一库或探测失败时才将整套备用库加入搜索路径。备用库可补齐启动依赖，但仍可能与较新的显卡驱动不兼容。此时应安装发行版配套的四个库再重启应用。
+
+使用 `1.3.3+2` 的二进制重打 AppImage 和 DEB，在 Debian 13 隔离环境中通过 AppRun 启动探针，分别加载两份 libmpv。宿主库齐全时，两种包都加载系统的 2.22。宿主缺少 `libva-wayland.so.2` 时，AppImage 的四个库均从备用目录加载。三种环境下分别用两份 libmpv 播放 H.264 和 HEVC 样片，12 次均正常解码到结尾。探针使用 `hwdec=auto` 和 `vo=null`，实测均为软件解码。
+
+在隔离目录安装原版 Flatpak，再用同一批二进制重新打包并覆盖安装。升级前后分别在 Freedesktop 25.08 Runtime 中加载两份 libmpv，进程映射显示四个库均从 `/app/usr/lib` 的 2.20 切换到 `/usr/lib/x86_64-linux-gnu` 的 2.22。Intel iHD 与 Mesa 26.2.7 radeonsi 驱动均可加载并导出 1.22 入口。验证环境没有 `/dev/dri`，仍需在 Intel 和 AMD 设备上不带临时预加载设置，用自动解码播放受支持的 H.264 和 HEVC，核对播放统计中的实际硬解和像素格式。
 
 ### Linux 自定义下载目录
 

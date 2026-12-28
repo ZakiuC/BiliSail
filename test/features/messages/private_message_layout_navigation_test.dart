@@ -53,6 +53,7 @@ void main() {
     required double width,
     MessageCenterRepository? center,
     ValueNotifier<bool>? pageVisible,
+    ValueChanged<Uri>? onOpenTarget,
   }) async {
     tester.view.physicalSize = Size(width, 900);
     tester.view.devicePixelRatio = 1;
@@ -82,7 +83,7 @@ void main() {
                     MessagesController.new,
                   ),
                 ],
-                child: const MessagesScreen(),
+                child: MessagesScreen(onOpenTarget: onOpenTarget),
               ),
             ),
           ),
@@ -95,9 +96,94 @@ void main() {
     );
   }
 
+  testWidgets(
+    'the new fans button opens the H5 page without sending a receipt',
+    (tester) async {
+      final messages = MessageRepositoryFake()
+        ..entries = []
+        ..more = false;
+      final opened = <Uri>[];
+      await mount(tester, messages, width: 390, onOpenTarget: opened.add);
+      expect(find.text('在消息中心网页查看未读'), findsNothing);
+      await tester.tap(findMaterialTooltip('新增粉丝'));
+      await tester.pumpAndSettle();
+      expect(
+        opened.single.toString(),
+        'https://www.bilibili.com/h5/follow/newFans?navhide=1',
+      );
+      expect(messages.marks + messages.systemMarks, 0);
+    },
+  );
+
+  testWidgets(
+    'customer folder and menu open the shop page without an ACK or private chat',
+    (tester) async {
+      final target = Uri.parse(
+        'https://message.bilibili.com/#/whisper/customer/shop123',
+      );
+      final opened = <Uri>[];
+      final center = _AssistantRepository()
+        ..pending = Completer<MessagePage<InboxEntry>>()
+        ..pending!.complete(
+          MessagePage([
+            InboxEntry(
+              id: 'customer:3:123',
+              title: '店铺',
+              text: '客服回复',
+              targetUrl: target,
+              system: true,
+              unreadDot: true,
+            ),
+          ], hasMore: false),
+        );
+      final messages = MessageRepositoryFake()
+        ..entries = const [
+          InboxEntry(
+            id: 'folder:customer',
+            title: '折叠客服',
+            text: '',
+            folder: MessageAssistantKind.customer,
+            system: true,
+          ),
+        ];
+      await mount(
+        tester,
+        messages,
+        width: 390,
+        center: center,
+        onOpenTarget: opened.add,
+      );
+      await tester.tap(find.text('折叠客服'));
+      await tester.pumpAndSettle();
+      expect(center.lastKind, MessageAssistantKind.customer);
+      final row = find.widgetWithText(ListTile, '店铺');
+      final badge = tester.widget<Badge>(
+        find.descendant(of: row, matching: find.byType(Badge)),
+      );
+      expect(badge.isLabelVisible, isFalse);
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(opened, [target]);
+      expect(messages.lastThread, isNull);
+      expect(messages.marks, 0);
+      await tester.tap(findMaterialTooltip('更多消息操作'));
+      await tester.pumpAndSettle();
+      for (final label in ['客服消息', 'AI 助手', '垃圾箱']) {
+        expect(find.text(label), findsOneWidget);
+      }
+      await tester.tap(find.text('客服消息'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('店铺'));
+      await tester.pumpAndSettle();
+      expect(opened, [target, target]);
+    },
+  );
+
   for (final kind in [
     MessageAssistantKind.unfollowed,
     MessageAssistantKind.stranger,
+    MessageAssistantKind.ai,
+    MessageAssistantKind.dustbin,
   ]) {
     testWidgets(
       'private folder $kind opens the actual talker, not the folder',
@@ -132,7 +218,8 @@ void main() {
         expect(selected?.id, otherConversation.id);
         expect(selected?.canSend, isTrue);
         expect(messages.lastThread?.userId, otherConversation.userId);
-        expect(messages.sends + messages.marks, 0);
+        expect(messages.sends, 0);
+        expect(messages.marks, 1);
       },
     );
   }
@@ -207,6 +294,65 @@ void main() {
   }
 
   for (final width in [390.0, 1440.0]) {
+    testWidgets(
+      'private list opens assistant rows and acknowledges only the displayed thread at $width',
+      (tester) async {
+        const creator = InboxEntry(
+          id: '1:101',
+          title: '创作助手',
+          text: '创作提醒',
+          userId: UserId('101'),
+          sessionType: 1,
+          system: true,
+          unreadDot: true,
+          canClearSessionUnread: true,
+        );
+        const community = InboxEntry(
+          id: '1:202',
+          title: '社区中心',
+          text: '社区提醒',
+          userId: UserId('202'),
+          sessionType: 1,
+          system: true,
+        );
+        final body = Completer<MessagePage<PrivateMessage>>();
+        final messages = MessageRepositoryFake()
+          ..entries = const [creator, otherConversation, community]
+          ..threadPending = body
+          ..more = false;
+        final page = await mount(tester, messages, width: width);
+        final row = find.widgetWithText(ListTile, creator.title);
+        final badge = tester.widget<Badge>(
+          find.descendant(of: row, matching: find.byType(Badge)),
+        );
+        expect(badge.isLabelVisible, isTrue);
+        expect(badge.label, isNull);
+        expect(find.text(community.title), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('message-unread-filter')));
+        await tester.pumpAndSettle();
+        expect(row, findsOneWidget);
+        expect(find.text(community.title), findsNothing);
+        expect(messages.lastThread, isNull);
+        expect(messages.marks + messages.systemMarks, 0);
+        await tester.tap(row);
+        await tester.pump();
+        expect(messages.lastThread?.userId, creator.userId);
+        expect(messages.marks, 0);
+        body.complete(const MessagePage([privateMessage], hasMore: false));
+        await tester.pumpAndSettle();
+        expect(
+          page.read(messagesControllerProvider).section,
+          InboxSection.private,
+        );
+        expect(find.text(privateMessage.text), findsOneWidget);
+        expect(find.text('此会话仅支持查看'), findsOneWidget);
+        expect(messages.lastMarked?.userId, creator.userId);
+        expect(messages.lastAck, privateMessage.sequence);
+        expect(messages.marks, 1);
+        expect(messages.systemMarks + messages.sends, 0);
+      },
+    );
+
     for (var index = 0; index < _assistants.length; index++) {
       final assistant = _assistants[index];
       final titleIndex = index == 1 ? 1 : 0;
@@ -327,6 +473,8 @@ void main() {
 }
 
 class _AssistantRepository extends Fake implements MessageCenterRepository {
+  @override
+  bool get supportsAppFolders => true;
   @override
   String accountScope = 'user:1';
   @override

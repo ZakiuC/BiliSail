@@ -7,6 +7,7 @@ import 'package:flutter/gestures.dart';
 import '../../domain/dynamic_post.dart';
 import '../../domain/user.dart';
 import '../../features/dynamic/domain/dynamic_link.dart';
+import 'app_transitions.dart';
 import 'app_network_image.dart';
 import 'image_viewer.dart';
 import 'post_card_surface.dart';
@@ -14,6 +15,9 @@ import 'workspace_link.dart';
 
 /// Expansion belongs to the retained list, rather than to an evictable row.
 class DynamicPostExpansionState {
+  DynamicPostExpansionState({this.onSettled});
+
+  final ValueChanged<String>? onSettled;
   final _expanded = <String>{};
 
   bool isExpanded(String id) => _expanded.contains(id);
@@ -96,6 +100,39 @@ class _DynamicPostTextState extends State<DynamicPostText> {
       final link = part.kind == DynamicTextKind.topic
           ? dynamicTopicDestination(name: part.text, url: part.linkUrl)
           : part.linkUrl;
+      if (part.kind == DynamicTextKind.lottery) {
+        // RichText scales WidgetSpan children using the enclosing font size.
+        const size = 16.0;
+        final fontSize = style?.fontSize ?? 15;
+        final scale =
+            MediaQuery.textScalerOf(context).scale(fontSize) / fontSize;
+        final open = widget.onOpenLink;
+        placeholders.add(
+          PlaceholderDimensions(
+            size: const Size(size + 3, size) * scale,
+            alignment: PlaceholderAlignment.middle,
+          ),
+        );
+        children.add(
+          WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            child: GestureDetector(
+              excludeFromSemantics: true,
+              onTap: widget.layoutOnly || link == null || open == null
+                  ? null
+                  : () => open(link),
+              child: Padding(
+                padding: const EdgeInsets.only(right: 3),
+                child: Icon(
+                  Icons.redeem_outlined,
+                  color: Theme.of(context).colorScheme.primary,
+                  size: size,
+                ),
+              ),
+            ),
+          ),
+        );
+      }
       if (part.kind == DynamicTextKind.emoji &&
           image != null &&
           ['http', 'https'].contains(image.scheme)) {
@@ -215,33 +252,50 @@ class _DynamicPostTextState extends State<DynamicPostText> {
         painter.setPlaceholderDimensions(placeholders);
         painter.layout(maxWidth: constraints.maxWidth);
         final canExpand = painter.didExceedMaxLines;
+        final collapsedHeight = painter.height;
         painter.dispose();
+        Widget paragraph({bool clipped = false}) => Text.rich(
+          span,
+          style: effectiveStyle,
+          textAlign: align,
+          textDirection: direction,
+          textScaler: scaler,
+          locale: locale,
+          textWidthBasis: defaults.textWidthBasis,
+          textHeightBehavior: defaults.textHeightBehavior,
+          maxLines: clipped ? 6 : null,
+          softWrap: true,
+          overflow: clipped ? TextOverflow.ellipsis : TextOverflow.clip,
+        );
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text.rich(
-              span,
-              style: effectiveStyle,
-              textAlign: align,
-              textDirection: direction,
-              textScaler: scaler,
-              locale: locale,
-              textWidthBasis: defaults.textWidthBasis,
-              textHeightBehavior: defaults.textHeightBehavior,
-              maxLines: canExpand && !_expanded ? 6 : null,
-              softWrap: true,
-              overflow: canExpand && !_expanded
-                  ? TextOverflow.ellipsis
-                  : TextOverflow.clip,
+            DisclosureText(
+              key: ValueKey(widget.post.id),
+              expanded: _expanded,
+              length: parts.isEmpty ? plain.length : 32768 - remaining,
+              enabled: canExpand && !widget.inDetail && !widget.layoutOnly,
+              onSettled: () =>
+                  widget.expansionState?.onSettled?.call(widget.post.id),
+              collapsed: canExpand && !widget.inDetail
+                  ? (height: collapsedHeight, child: paragraph(clipped: true))
+                  : null,
+              child: paragraph(),
             ),
             if (links.isNotEmpty) Wrap(spacing: 8, children: links),
             if (canExpand && !widget.inDetail)
               TextButton(
-                onPressed: () => setState(() {
-                  final expanded = !_expanded;
-                  widget.expansionState?.setExpanded(widget.post.id, expanded);
-                  _locallyExpanded = expanded;
-                }),
+                onPressed: () {
+                  if (_expanded) keepDisclosureVisible(context);
+                  setState(() {
+                    final expanded = !_expanded;
+                    widget.expansionState?.setExpanded(
+                      widget.post.id,
+                      expanded,
+                    );
+                    _locallyExpanded = expanded;
+                  });
+                },
                 child: Text(_expanded ? '收起' : '展开全文'),
               ),
           ],

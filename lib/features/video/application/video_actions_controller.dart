@@ -1,12 +1,18 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../domain/app_failure.dart';
+import '../../../domain/recommendation_source.dart';
 import '../../../domain/request_cancellation.dart';
+import '../../../domain/video.dart';
 import '../../auth/application/auth_controller.dart';
+import '../../feed/domain/feed_repository.dart';
 import '../domain/video_actions_repository.dart';
 
 final videoActionsRepositoryProvider = Provider<VideoActionsRepository>(
   (ref) => throw UnimplementedError('VideoActionsRepository'),
+);
+final videoFeedbackRepositoryProvider = Provider<VideoFeedbackRepository>(
+  (ref) => throw UnimplementedError('VideoFeedbackRepository'),
 );
 final videoActionsControllerProvider = NotifierProvider.autoDispose
     .family<VideoActionsController, VideoActionsState, VideoActionTarget>(
@@ -16,36 +22,45 @@ final videoActionsControllerProvider = NotifierProvider.autoDispose
 final class VideoActionsState {
   const VideoActionsState({
     this.interaction = const VideoInteraction(),
+    this.initialInteraction,
     this.loading = false,
     this.loaded = false,
     this.signedIn = false,
     this.busy = false,
     this.watchLaterAdded = false,
+    this.rejected,
     this.message,
     this.uncertain = const {},
   });
   final VideoInteraction interaction;
+  final VideoInteraction? initialInteraction;
   final bool loading, loaded, signedIn, busy, watchLaterAdded;
   final String? message;
   final Set<String> uncertain;
+  final RecommendationFeedback? rejected;
 
   int remainingCoins(int limit) => (limit - interaction.coins).clamp(0, limit);
 
   VideoActionsState copyWith({
     VideoInteraction? interaction,
+    VideoInteraction? initialInteraction,
     bool? loading,
     bool? loaded,
     bool? busy,
     bool? watchLaterAdded,
+    RecommendationFeedback? rejected,
+    bool undoFeedback = false,
     String? message,
     Set<String>? uncertain,
   }) => VideoActionsState(
     interaction: interaction ?? this.interaction,
+    initialInteraction: initialInteraction ?? this.initialInteraction,
     loading: loading ?? this.loading,
     loaded: loaded ?? this.loaded,
     signedIn: signedIn,
     busy: busy ?? this.busy,
     watchLaterAdded: watchLaterAdded ?? this.watchLaterAdded,
+    rejected: undoFeedback ? null : rejected ?? this.rejected,
     message: message,
     uncertain: uncertain ?? this.uncertain,
   );
@@ -91,6 +106,7 @@ class VideoActionsController extends Notifier<VideoActionsState> {
       // This read can confirm the coin count but cannot confirm a sent danmaku.
       state = state.copyWith(
         interaction: value,
+        initialInteraction: state.initialInteraction ?? value,
         loading: false,
         loaded: true,
         uncertain: Set.unmodifiable(state.uncertain.where((a) => a == 'send')),
@@ -134,7 +150,8 @@ class VideoActionsController extends Notifier<VideoActionsState> {
     try {
       await operation(repo, _cancellation);
       if (!_current(generation, scope)) return false;
-      state = success(state).copyWith(busy: false, message: '操作成功');
+      final updated = success(state);
+      state = updated.copyWith(busy: false, message: updated.message ?? '操作成功');
       return true;
     } catch (e) {
       if (!_current(generation, scope)) return false;
@@ -168,6 +185,49 @@ class VideoActionsController extends Notifier<VideoActionsState> {
       (r, c) => r.like(target, liked, c),
       (s) => s.copyWith(interaction: s.interaction.copyWith(liked: liked)),
     );
+  }
+
+  Future<bool> triple({
+    required int limit,
+    VideoCoinCaptchaSolver? solveCaptcha,
+    RequestCancellation? lifetime,
+  }) async {
+    final before = state.interaction;
+    if (!state.loaded || state.loading || before.hasTriple) return false;
+    late VideoTripleResult result;
+    // A triple and a standalone coin submission share the same uncertainty
+    // guard. Only a successful relation read can unlock either write.
+    final acknowledged = await _perform(
+      'coin',
+      (repo, cancellation) async {
+        result = await repo.triple(
+          target,
+          cancellation,
+          solveCaptcha: solveCaptcha,
+        );
+        if (result.coinsAdded < 0 || before.coins + result.coinsAdded > limit) {
+          throw const UnknownWriteOutcome();
+        }
+      },
+      (s) {
+        final after = VideoInteraction(
+          liked: before.liked || result.liked,
+          coins: before.coins + result.coinsAdded,
+          favorited: before.favorited || result.favorited,
+        );
+        final missing = [
+          if (!after.liked) '点赞',
+          if (after.coins == 0) '投币',
+          if (!after.favorited) '收藏',
+        ];
+        return s.copyWith(
+          interaction: after,
+          message: after.hasTriple ? '三连成功' : '${missing.join('、')}未完成',
+        );
+      },
+      lifetime: lifetime,
+    );
+    return acknowledged && state.interaction.hasTriple;
   }
 
   Future<bool> coin(
@@ -213,6 +273,57 @@ class VideoActionsController extends Notifier<VideoActionsState> {
     (r, c) => r.watchLater(target, c),
     (s) => s.copyWith(watchLaterAdded: true),
   );
+
+  Future<RecommendationFeedback> feedbackOptions({
+    required String ownerMid,
+    required String trackId,
+    required String fromSpmid,
+    required bool story,
+    RecommendationFeedback? card,
+    required RequestCancellation cancellation,
+  }) {
+    final matching = card?.aid == target.aid ? card : null;
+    if (matching != null && matching.source == RecommendationSource.desktop) {
+      return Future.value(matching);
+    }
+    return ref
+        .read(videoFeedbackRepositoryProvider)
+        .videoFeedback(
+          aid: target.aid,
+          ownerMid: ownerMid,
+          trackId: matching?.trackId ?? trackId,
+          story: story,
+          storyCard: matching,
+          fromSpmid: fromSpmid,
+          cancellation: cancellation,
+        );
+  }
+
+  Future<bool> submitFeedback(
+    RecommendationFeedback feedback, {
+    required bool undo,
+    required RequestCancellation lifetime,
+  }) {
+    if (target.aid != feedback.aid ||
+        (undo ? state.rejected != feedback : state.rejected != null)) {
+      return Future.value(false);
+    }
+    final repository = ref.read(videoFeedbackRepositoryProvider);
+    return _perform(
+      'feedback',
+      (_, cancellation) => undo
+          ? repository.undoRecommendationFeedback(
+              feedback,
+              cancellation: cancellation,
+            )
+          : repository.rejectRecommendation(
+              feedback,
+              cancellation: cancellation,
+            ),
+      (s) => s.copyWith(rejected: feedback, undoFeedback: undo),
+      lifetime: lifetime,
+    );
+  }
 
   void acknowledgeDanmaku() {
     if (state.busy || !state.uncertain.contains('send')) return;

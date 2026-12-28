@@ -12,7 +12,34 @@ enum InboxSection {
   final String label;
 }
 
-enum MessageAssistantKind { up, fanGroups, unfollowed, stranger }
+enum MessageAssistantKind {
+  up('UP 助手'),
+  fanGroups('粉丝团助手'),
+  unfollowed('未关注人消息'),
+  stranger('陌生人消息'),
+  customer('客服消息'),
+  ai('AI 助手'),
+  dustbin('垃圾箱');
+
+  const MessageAssistantKind(this.label);
+  final String label;
+}
+
+/// Home includes the private subtotal. The inbox gets four notification
+/// counters only, because each conversation displays its own unread status.
+final class InboxUnread {
+  InboxUnread(Map<InboxSection, int> counts, {this.pendingBreakdown = false})
+    : counts = Map.unmodifiable(counts);
+
+  final Map<InboxSection, int> counts;
+  final bool pendingBreakdown;
+  int get total => counts.values.fold(0, (sum, count) => sum + count);
+  int operator [](InboxSection section) => counts[section] ?? 0;
+  bool has(InboxSection section) => this[section] > 0;
+
+  InboxUnread clear(InboxSection section) =>
+      InboxUnread({...counts, section: 0}, pendingBreakdown: pendingBreakdown);
+}
 
 enum MessageContentKind {
   text,
@@ -81,6 +108,7 @@ final class InboxEntry {
     this.folder,
     this.system = false,
     this.unread = 0,
+    this.unreadDot = false,
     this.lastSequence,
     this.canClearSessionUnread = false,
     this.readCursor,
@@ -100,6 +128,19 @@ final class InboxEntry {
   final MessageAssistantKind? folder;
   final bool system;
   final int unread;
+  final bool unreadDot;
+  bool get hasUnread => unread > 0 || unreadDot;
+  bool get showUnread =>
+      hasUnread &&
+      !muted &&
+      (sessionType != null || folder != null || targetUrl == null);
+  bool get canMarkRead =>
+      sessionType == 1 &&
+      userId != null &&
+      hasUnread &&
+      (lastSequence != null || canClearSessionUnread);
+  bool get autoAcknowledge =>
+      sessionType == 1 || (sessionType == 2 && hasUnread);
   final String? lastSequence;
   final bool canClearSessionUnread;
   final String? readCursor;
@@ -110,10 +151,16 @@ final class InboxEntry {
   final MessageReplyContext? replyContext;
   bool get canSend => sessionType == 1 && !system && userId != null;
 
-  InboxEntry withEmotes(Map<String, Uri> value) => InboxEntry(
+  InboxEntry copy({
+    String? text,
+    bool? pinned,
+    bool? muted,
+    bool read = false,
+    Map<String, Uri>? emotes,
+  }) => InboxEntry(
     id: id,
     title: title,
-    text: text,
+    text: text ?? this.text,
     userId: userId,
     avatarUrl: avatarUrl,
     time: time,
@@ -121,16 +168,17 @@ final class InboxEntry {
     sessionType: sessionType,
     folder: folder,
     system: system,
-    unread: unread,
+    unread: read ? 0 : unread,
+    unreadDot: !read && unreadDot,
     lastSequence: lastSequence,
     canClearSessionUnread: canClearSessionUnread,
     readCursor: readCursor,
     sourceText: sourceText,
     sourceTitle: sourceTitle,
     sourceImageUrl: sourceImageUrl,
-    pinned: pinned,
-    muted: muted,
-    emotes: Map.unmodifiable(value),
+    pinned: pinned ?? this.pinned,
+    muted: muted ?? this.muted,
+    emotes: emotes == null ? this.emotes : Map.unmodifiable(emotes),
     replyContext: replyContext,
   );
 }
@@ -142,6 +190,8 @@ final class PrivateMessage {
     required this.senderId,
     required this.text,
     required this.type,
+    this.messageKey,
+    this.isChatHint = false,
     this.time,
     this.imageUrl,
     this.targetUrl,
@@ -156,8 +206,10 @@ final class PrivateMessage {
     this.emotes = const {},
   });
   final String id, sequence, text;
+  final String? messageKey;
   final UserId senderId;
   final int type;
+  final bool isChatHint;
   final DateTime? time;
   final Uri? imageUrl, targetUrl;
   final MessageContentKind kind;
@@ -169,12 +221,37 @@ final class PrivateMessage {
   final double? imageAspectRatio;
   final Map<String, Uri> emotes;
 
+  static const recallWindow = Duration(minutes: 2);
+
+  bool canRecall(String? ownMid, DateTime now) {
+    final sent = time;
+    return senderId.value == ownMid &&
+        messageKey != null &&
+        kind != MessageContentKind.withdrawn &&
+        !isChatHint &&
+        sent != null &&
+        !now.isBefore(sent) &&
+        now.difference(sent) < recallWindow;
+  }
+
+  PrivateMessage withdrawn() => PrivateMessage(
+    id: id,
+    sequence: sequence,
+    senderId: senderId,
+    text: '消息已撤回',
+    type: type,
+    time: time,
+    kind: MessageContentKind.withdrawn,
+  );
+
   PrivateMessage withEmotes(Map<String, Uri> value) => PrivateMessage(
     id: id,
+    messageKey: messageKey,
     sequence: sequence,
     senderId: senderId,
     text: text,
     type: type,
+    isChatHint: isChatHint,
     time: time,
     imageUrl: imageUrl,
     targetUrl: targetUrl,
@@ -191,7 +268,13 @@ final class PrivateMessage {
 }
 
 final class MessagePage<T> {
-  const MessagePage(this.items, {required this.hasMore, this.cursor});
+  const MessagePage(
+    this.items, {
+    required this.hasMore,
+    this.cursor,
+    this.canReadAll = false,
+  });
+  final bool canReadAll;
   final List<T> items;
   final bool hasMore;
   final String? cursor;
@@ -200,7 +283,8 @@ final class MessagePage<T> {
 abstract interface class MessageRepository {
   String get accountScope;
   int get sessionEpoch;
-  Future<Map<InboxSection, int>> unread({
+  Future<InboxUnread> unread({
+    bool home = false,
     required RequestCancellation cancellation,
   });
   Future<MessagePage<InboxEntry>> inbox(
@@ -216,6 +300,11 @@ abstract interface class MessageRepository {
   Future<void> sendText(
     InboxEntry entry,
     String text, {
+    required RequestCancellation cancellation,
+  });
+  Future<void> recall(
+    InboxEntry entry,
+    PrivateMessage message, {
     required RequestCancellation cancellation,
   });
   Future<void> markRead(

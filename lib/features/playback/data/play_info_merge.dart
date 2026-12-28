@@ -42,6 +42,7 @@ ApiPlayInfo mergeApiPlayInfo(ApiPlayInfo primary, ApiPlayInfo supplement) {
         if (audioIdentities.add(_identity(track))) track,
     ]),
     isIntentionallySilent: primary.isIntentionallySilent,
+    isDrm: primary.isDrm || supplement.isDrm,
     acceptQuality: List.unmodifiable(
       {...primary.acceptQuality, ...supplement.acceptQuality}.toList()
         ..sort((a, b) => b.compareTo(a)),

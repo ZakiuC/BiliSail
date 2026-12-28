@@ -31,6 +31,7 @@ final class GrpcClient {
   static const _app = '/bilibili.app.im.v1.im';
   static const _methods = {
     '$_im/GetTotalUnread',
+    '$_im/SessionDetail',
     '$_im/SyncFetchSessionMsgs',
     '$_im/SendMsg',
     '$_app/SessionMain',
@@ -84,6 +85,7 @@ final class GrpcClient {
           signal.isCancelled ||
           current == null ||
           current.mid != account.mid ||
+          current.profile != account.profile ||
           current.buvid != account.buvid ||
           current.accessToken != account.accessToken ||
           !current.usableAt(clock())) {

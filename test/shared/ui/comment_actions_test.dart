@@ -246,6 +246,8 @@ void main() {
           );
           final avatar = tester.getRect(find.byType(NetworkAvatar));
           final header = tester.getRect(find.byType(CommentAuthorHeader));
+          final list = tester.getRect(find.byType(ListView));
+          expect(header.top - list.top, closeTo(12, .01));
           final author = tester.getRect(find.text(comment.author));
           final metadata = tester.getRect(find.text('IP属地：浙江'));
           final decoration = tester.getRect(
@@ -636,10 +638,12 @@ class _Comments extends Fake implements CommentModerationRepository {
   @override
   Future<CommentPage> replies(
     String oid,
-    String rootId,
+    CommentEntry thread,
     int page,
-    RequestCancellation cancellation,
-  ) async => CommentPage(items: root.replies, hasMore: false, upperId: upper);
+    RequestCancellation cancellation, {
+    required CommentSort? sort,
+    String? cursor,
+  }) async => CommentPage(items: root.replies, hasMore: false, upperId: upper);
   @override
   Future<void> delete(
     String oid,

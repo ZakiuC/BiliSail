@@ -111,6 +111,30 @@ final class DownloadFileStore {
   /// Desktop downloads retain the strict filesystem-root boundary.
   final Future<String?> Function()? trustedDocumentsDirectory;
 
+  /// An iOS update can relocate the entire application container. Only the
+  /// last two components come from the task, and ownership must still match.
+  Future<DownloadTask> restoreDocumentTask(
+    DownloadTask task,
+    String root,
+  ) async {
+    final path = task.directory;
+    final scope = p.dirname(path);
+    final recordedRoot = p.dirname(scope);
+    if (p.equals(root, recordedRoot) ||
+        !p.isAbsolute(path) ||
+        p.split(path).contains('..') ||
+        p.basename(recordedRoot) != 'offline' ||
+        p.basename(p.dirname(recordedRoot)) != 'BiliSail' ||
+        p.basename(p.dirname(p.dirname(recordedRoot))) != 'Documents') {
+      return task;
+    }
+    final restored = task.copyWith(
+      directory: p.join(root, p.basename(scope), p.basename(path)),
+    );
+    await ownedDirectory(restored);
+    return restored;
+  }
+
   /// Check the same path boundary as enqueue before replacing a working setting.
   Future<void> checkWritableDirectory(String path) async {
     final root = await _rootDirectory(path, create: true);
@@ -125,8 +149,9 @@ final class DownloadFileStore {
   Future<String> createTaskDirectory(
     String rootPath,
     String scope,
-    String id,
-  ) async {
+    String id, {
+    DownloadFileNames fileNames = DownloadFileNames.legacy,
+  }) async {
     if (!RegExp(r'^[0-9a-f]{32}$').hasMatch(id)) {
       throw const AppFailure(AppFailureKind.storage, '下载任务标识无效');
     }
@@ -137,17 +162,63 @@ final class DownloadFileStore {
         .substring(0, 16);
     final scopeDirectory = Directory(p.join(root.path, scopeName));
     await _requireDirectory(scopeDirectory.path, create: true);
-    final taskDirectory = Directory(p.join(scopeDirectory.path, id));
-    await _requireDirectory(taskDirectory.path, create: true);
-    await _atomicWrite(
-      File(p.join(taskDirectory.path, '.bilisail-task')),
-      utf8.encode(jsonEncode({'id': id, 'scope': scope})),
+    final stem = fileNames.stem;
+    final base = stem ?? id;
+    for (var index = 1; index <= _maxFolderIndex; index++) {
+      final name = index == 1 ? base : '$base ($index)';
+      final path = p.join(scopeDirectory.path, name);
+      if (stem != null &&
+          await FileSystemEntity.type(path, followLinks: false) !=
+              FileSystemEntityType.notFound) {
+        continue;
+      }
+      await _requireDirectory(path, create: true);
+      final marker = File(p.join(path, '.bilisail-task'));
+      // Directory.create also succeeds for an existing directory. Only one
+      // concurrent enqueue may claim its marker, even for identical titles.
+      try {
+        await marker.create(exclusive: true);
+      } on PathExistsException {
+        if (stem != null) continue;
+        throw const AppFailure(AppFailureKind.storage, '下载任务目录已存在');
+      }
+      // The task is not visible in SQLite until this write has been flushed.
+      // Keep the exclusive marker in place for the entire claim.
+      if (await FileSystemEntity.type(marker.path, followLinks: false) !=
+          FileSystemEntityType.file) {
+        throw const AppFailure(AppFailureKind.storage, '下载目录归属标记无效');
+      }
+      await marker.writeAsString(
+        jsonEncode({'id': id, 'scope': scope}),
+        flush: true,
+      );
+      return path;
+    }
+    throw const AppFailure(AppFailureKind.storage, '同名文件夹过多，请更换下载目录');
+  }
+
+  static const _maxFolderIndex = 1000;
+
+  static bool _matchesTaskDirectory(DownloadTask task, String name) {
+    // Older downloads and Android's private staging use the opaque task ID.
+    if (name == task.id) return true;
+    final stem = task.fileNames.stem;
+    if (stem == null || task.publicDestination != null) return false;
+    if (name == stem) return true;
+    if (!name.startsWith('$stem (') || !name.endsWith(')')) return false;
+    final index = int.tryParse(
+      name.substring(stem.length + 2, name.length - 1),
     );
-    return taskDirectory.path;
+    return index != null &&
+        index >= 2 &&
+        index <= _maxFolderIndex &&
+        name == '$stem ($index)';
   }
 
   Future<Directory> ownedDirectory(DownloadTask task) async {
-    final parent = p.dirname(p.normalize(task.directory));
+    final recorded = p.normalize(task.directory);
+    final parent = p.dirname(recorded);
+    final name = p.basename(recorded);
     final expectedScope = sha256
         .convert(utf8.encode(task.scope))
         .toString()
@@ -155,12 +226,12 @@ final class DownloadFileStore {
     if (!p.isAbsolute(task.directory) ||
         p.split(task.directory).contains('..') ||
         !RegExp(r'^[0-9a-f]{32}$').hasMatch(task.id) ||
-        p.basename(p.normalize(task.directory)) != task.id ||
+        !_matchesTaskDirectory(task, name) ||
         p.basename(parent) != expectedScope) {
       throw const AppFailure(AppFailureKind.storage, '下载目录无效');
     }
     final root = await _rootDirectory(p.dirname(parent));
-    final directory = Directory(p.join(root.path, expectedScope, task.id));
+    final directory = Directory(p.join(root.path, expectedScope, name));
     await _requireDirectoryChain(directory.path, boundary: root.path);
     final marker = File(p.join(directory.path, '.bilisail-task'));
     if (await FileSystemEntity.type(marker.path, followLinks: false) !=
@@ -177,19 +248,8 @@ final class DownloadFileStore {
   }
 
   Future<File> taskFile(DownloadTask task, String name) async {
-    if (!const {
-      'video.m4s',
-      'audio.m4s',
-      'video.m4s.part',
-      'audio.m4s.part',
-      'extras.json',
-      'cover.img',
-      'manifest.json',
-      'media.mp4',
-      'media.mp4.part',
-      'media.mkv',
-      'media.mkv.part',
-    }.contains(name)) {
+    if (!const {'extras.json', 'cover.img', 'manifest.json'}.contains(name) &&
+        !_mediaFiles(task).contains(name)) {
       throw const AppFailure(AppFailureKind.storage, '下载文件名无效');
     }
     final directory = await ownedDirectory(task);
@@ -221,11 +281,7 @@ final class DownloadFileStore {
     DownloadTask task,
     DownloadTrackProgress track,
   ) async {
-    if (!track.complete ||
-        track.fileName !=
-            (track.kind == DownloadTrackKind.video
-                ? 'video.m4s'
-                : 'audio.m4s')) {
+    if (!track.complete || track.fileName != task.trackFileName(track.kind)) {
       return false;
     }
     final file = await taskFile(task, track.fileName);
@@ -296,13 +352,13 @@ final class DownloadFileStore {
           'id': task.id,
           'scope': task.scope,
           'itemKey': task.item.key,
-          'quality': task.selection.quality,
-          'codec': task.selection.codec.name,
+          'quality': task.video.quality,
+          'codec': task.video.codec.name,
           if (task.selection.audioQuality case final audioQuality?)
             'audioQuality': audioQuality.name,
           if (task.selection.output.isMerged)
             'merged': {
-              'fileName': task.mergedMedia?.fileName,
+              'fileName': task.mergedFileName,
               'bytes': task.mergedMedia?.bytes,
               'sha256': task.mergedMedia?.sha256,
             },
@@ -366,7 +422,7 @@ final class DownloadFileStore {
     } finally {
       await handle.close();
     }
-    final output = await taskFile(task, task.selection.output.fileName);
+    final output = await taskFile(task, task.mergedFileName);
     if (await output.exists()) await output.delete();
     await part.rename(output.path);
     return DownloadMergedMedia(bytes: length, output: task.selection.output);
@@ -379,7 +435,7 @@ final class DownloadFileStore {
         media.output != task.selection.output) {
       return false;
     }
-    return _canOpen(await taskFile(task, media.fileName));
+    return _canOpen(await taskFile(task, task.mergedFileName));
   }
 
   /// Call only after the merged file, manifest and SQLite commit succeeded.
@@ -413,18 +469,21 @@ final class DownloadFileStore {
     await directory.delete(recursive: true);
   }
 
+  // Allow only this task's exact file names, never an arbitrary media suffix.
+  static Iterable<String> _mediaFiles(DownloadTask task) sync* {
+    for (final kind in DownloadTrackKind.values) {
+      final name = task.trackFileName(kind);
+      yield name;
+      yield '$name.part';
+    }
+    if (task.selection.output.isMerged) {
+      yield task.mergedFileName;
+      yield '${task.selection.output.fileName}.part';
+    }
+  }
+
   Future<void> resetMedia(DownloadTask task) async {
-    for (final name in const [
-      'video.m4s',
-      'audio.m4s',
-      'video.m4s.part',
-      'audio.m4s.part',
-      'manifest.json',
-      'media.mp4',
-      'media.mp4.part',
-      'media.mkv',
-      'media.mkv.part',
-    ]) {
+    for (final name in ['manifest.json', ..._mediaFiles(task)]) {
       final file = await taskFile(task, name);
       if (await file.exists()) await file.delete();
     }

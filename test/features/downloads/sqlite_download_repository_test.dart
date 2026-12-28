@@ -39,6 +39,7 @@ void main() {
     Future<void> Function(bool)? setBackgroundActive,
     Future<void> Function()? requestMergedDownloadAccess,
     Future<void> Function(DownloadTask)? onMergedDownloadCompleted,
+    PickedDownloadStorage? pickedStorage,
     DateTime Function()? clock,
     DownloadFileStore? files,
     String? directory,
@@ -51,7 +52,7 @@ void main() {
       files: files,
       setBackgroundActive: setBackgroundActive,
       muxer: muxer,
-      publicStorage: publicStorage,
+      publicStorage: pickedStorage ?? publicStorage,
       requestMergedDownloadAccess: requestMergedDownloadAccess,
       onMergedDownloadCompleted: onMergedDownloadCompleted,
       clock: clock,
@@ -156,6 +157,7 @@ void main() {
       (t) => t.id != original.id,
     );
     expect(p.isWithin(custom, added.directory), isTrue);
+    expect(p.basename(added.directory), 'Fixture - P2');
     await repository.updatePreferences(const DownloadPreferences());
     expect(repository.current.preferences.directory, isNull);
     expect(
@@ -580,6 +582,7 @@ void main() {
       await repository.close();
       final task = repository.current.tasks.single;
       expect(task.publicDestination, 'downloads');
+      expect(p.basename(task.directory), task.id);
       expect(task.publicFiles.length, 2);
       expect(await File('${task.directory}/video.m4s').exists(), isFalse);
       expect(await File('${task.directory}/audio.m4s').exists(), isFalse);
@@ -639,8 +642,24 @@ void main() {
       final task = repository.current.tasks.single;
       expect(task.tracks.length, 2);
       expect(task.tracks.every((track) => track.complete), isTrue);
-      expect(await File('${task.directory}/video.m4s').length(), media.length);
-      expect(await File('${task.directory}/audio.m4s').length(), media.length);
+      expect(p.basename(task.directory), 'Fixture');
+      expect(task.tracks.map((t) => t.fileName), [
+        'Fixture.video.m4s',
+        'Fixture.audio.m4s',
+      ]);
+      for (final track in task.tracks) {
+        expect(
+          await File('${task.directory}/${track.fileName}').readAsBytes(),
+          media,
+        );
+      }
+      final manifest = jsonDecode(
+        await File('${task.directory}/manifest.json').readAsString(),
+      ) as Map<String, Object?>;
+      expect((manifest['tracks'] as List).map((entry) => entry['fileName']), [
+        'Fixture.video.m4s',
+        'Fixture.audio.m4s',
+      ]);
       expect(await File('${task.directory}/extras.json').exists(), isTrue);
       expect(
         (await File(
@@ -689,7 +708,8 @@ void main() {
         releaseResponse.complete();
       }
       final id = task.id;
-      final directory = task.directory;
+      final directory = p.join(p.dirname(task.directory), task.id);
+      await Directory(task.directory).rename(directory);
       final row = await db
           .customSelect('SELECT record_json FROM download_tasks')
           .getSingle();
@@ -697,6 +717,7 @@ void main() {
           jsonDecode(row.read<String>('record_json')) as Map<String, dynamic>;
       final legacyPath = directory.replaceFirst(documents.path, alias.path);
       record['directory'] = legacyPath;
+      record.remove('fileStem');
       await db.customStatement('UPDATE download_tasks SET record_json = ?', [
         jsonEncode(record),
       ]);
@@ -717,6 +738,24 @@ void main() {
         : false,
   );
 
+  test('previous title-named files still open in a task ID folder', () async {
+    await repository.enqueue([item], const DownloadSelection());
+    await _waitFor(repository, DownloadStatus.completed);
+    await repository.close();
+    final task = repository.current.tasks.single;
+    final legacy = p.join(p.dirname(task.directory), task.id);
+    await Directory(task.directory).rename(legacy);
+    await db.customStatement(
+      r"UPDATE download_tasks SET record_json=json_set(record_json,'$.directory',?)",
+      [legacy],
+    );
+    await db.close();
+    await openRepository();
+    expect((await repository.offlineTask(task.id)).directory, legacy);
+    await repository.remove(task.id, deleteFiles: true);
+    expect(await Directory(legacy).exists(), isFalse);
+  });
+
   test(
     'modified media remains playable across refresh and process restart',
     () async {
@@ -731,7 +770,7 @@ void main() {
         (await repository.offlineTask(id)).status,
         DownloadStatus.completed,
       );
-      await File('$directory/video.m4s').writeAsBytes([1, 2, 3]);
+      await File('$directory/Fixture.video.m4s').writeAsBytes([1, 2, 3]);
       expect(
         (await repository.offlineTask(id)).status,
         DownloadStatus.completed,
@@ -748,7 +787,7 @@ void main() {
         repository.current.tasks.single.tracks.every((t) => t.sha256 == null),
         isTrue,
       );
-      await File('$directory/audio.m4s').delete();
+      await File('$directory/Fixture.audio.m4s').delete();
       await expectLater(
         repository.offlineTask(id),
         throwsA(
@@ -799,9 +838,20 @@ void main() {
       expect(await unrelated.readAsString(), 'keep');
       await repository.enqueue([item], const DownloadSelection());
       await _waitFor(repository, DownloadStatus.completed);
-      await repository.remove(
-        repository.current.tasks.single.id,
-        deleteFiles: true,
+      final second = repository.current.tasks.single;
+      expect(p.basename(second.directory), 'Fixture (2)');
+      await repository.close();
+      await db.close();
+      await openRepository();
+      expect(
+        (await repository.offlineTask(second.id)).directory,
+        second.directory,
+      );
+      await repository.remove(second.id, deleteFiles: true);
+      expect(await Directory(second.directory).exists(), isFalse);
+      expect(
+        await File(p.join(task.directory, 'Fixture.video.m4s')).readAsBytes(),
+        media,
       );
       expect(await unrelated.readAsString(), 'keep');
     },
@@ -919,7 +969,7 @@ void main() {
       await _waitFor(repository, DownloadStatus.completed);
       expect(videoRange, 'bytes=1024-');
       expect(
-        await File('${original.directory}/video.m4s').readAsBytes(),
+        await File('${original.directory}/Fixture.video.m4s').readAsBytes(),
         media,
       );
     },
@@ -1080,6 +1130,106 @@ void main() {
     return value;
   }
 
+  test('only batch siblings can substitute video, even when the current item is last', () async {
+    final other = DownloadItem(
+      video: item.video,
+      part: item.part,
+      episodeId: '42',
+    );
+    const selection = DownloadSelection(
+      quality: 120,
+      codec: VideoCodecPreference.hevc,
+    );
+    final finished = repository.changes.firstWhere(
+      (state) =>
+          state.tasks.length == 2 && state.tasks.every((task) => !task.active),
+    );
+    // Both responses contain only 1080P AVC. The current item's offer expired.
+    await repository.enqueue(
+      [other, item],
+      selection,
+      optionsItemKey: item.key,
+    );
+    final tasks = (await finished.timeout(const Duration(seconds: 5))).tasks;
+    final current = tasks.singleWhere((t) => t.item.key == item.key);
+    final sibling = tasks.singleWhere((t) => t.item.key == other.key);
+    expect(current.status, DownloadStatus.failed);
+    expect(current.selection.allowVideoFallback, isFalse);
+    expect(sibling.status, DownloadStatus.completed);
+    expect(sibling.video, (quality: 80, codec: VideoCodecPreference.h264));
+    expect(sibling.selection.video, selection.video);
+    expect(videoRequests, 1);
+  });
+
+  test(
+    'fallback survives deduplication, source renewal and merged task restart',
+    () async {
+      await useMuxer();
+      const selection = DownloadSelection(output: DownloadOutput.mp4);
+      final other = DownloadItem(
+        video: item.video,
+        part: item.part,
+        episodeId: '42',
+      );
+      await repository.enqueue([item], selection);
+      await _waitFor(repository, DownloadStatus.completed);
+      rejectAudioOnce = true;
+      sources.resolveCalls = 0;
+      sources.changeIdentityOnRefresh = true;
+      sources.videoForRevision = (revision) => revision == 1
+          ? (quality: 64, codec: 'hev1')
+          : (quality: 32, codec: 'av01');
+      final finished = repository.changes.firstWhere(
+        (state) =>
+            state.tasks.length == 2 &&
+            state.tasks.every((task) => !task.active),
+      );
+      final batch = [item, other];
+      await repository.enqueue(batch, selection, optionsItemKey: item.key);
+      final tasks = (await finished.timeout(const Duration(seconds: 5))).tasks;
+      final sibling = tasks.singleWhere((t) => t.item.key == other.key);
+      expect(sibling.status, DownloadStatus.completed);
+      expect(sources.resolveCalls, 2);
+      expect(videoRequests, 3);
+      expect(
+        sibling.tracks.map((t) => t.identity),
+        unorderedEquals(['video:2', 'audio:2']),
+      );
+      await repository.close();
+      await db.close();
+      await openRepository();
+      final restored = await repository.offlineTask(sibling.id);
+      expect(restored.selection.allowVideoFallback, isTrue);
+      expect(restored.selection.video, selection.video);
+      expect(restored.video, (quality: 32, codec: VideoCodecPreference.av1));
+      expect(restored.mergedMedia?.output, DownloadOutput.mp4);
+      final manifest = jsonDecode(
+        await File(p.join(restored.directory, 'manifest.json')).readAsString(),
+      ) as Map<String, Object?>;
+      expect(manifest['quality'], 32);
+      expect(manifest['codec'], 'av1');
+      await repository.enqueue(batch, selection, optionsItemKey: item.key);
+      expect(repository.current.tasks, hasLength(2));
+    },
+  );
+
+  test(
+    'single requests stay strict when the options item is deselected',
+    () async {
+      await repository.enqueue(
+        [item],
+        const DownloadSelection(codec: VideoCodecPreference.hevc),
+        optionsItemKey: 'another',
+      );
+      await _waitFor(repository, DownloadStatus.failed);
+      expect(
+        repository.current.tasks.single.selection.allowVideoFallback,
+        isFalse,
+      );
+      expect(videoRequests, 0);
+    },
+  );
+
   test('audio quality differentiates versions and survives restart', () async {
     const low = DownloadSelection(audioQuality: AudioQualityPreference.aac64);
     await repository.enqueue([item], const DownloadSelection());
@@ -1128,6 +1278,167 @@ void main() {
     },
   );
 
+  test('picked storage stays outside the private root and preserves grants per task', () async {
+    await repository.close();
+    await db.close();
+    final documents = await Directory(p.join(root.path, 'Documents')).create();
+    final destination = p.join(root.path, 'Provider');
+    final offline = p.join(documents.path, 'BiliSail', 'offline');
+    final storage = _PickedStorage();
+    muxer = _Muxer();
+    Future<void> open() => openRepository(
+      pickedStorage: storage,
+      files: DownloadFileStore(
+        trustedDocumentsDirectory: () async => documents.path,
+      ),
+      directory: offline,
+    );
+    await open();
+    final preferences = DownloadPreferences(
+      directory: destination,
+      concurrency: 1,
+    );
+    await repository.updatePreferences(preferences);
+    expect(storage.remembered, [destination]);
+    storage.granted = false;
+    await expectLater(
+      repository.updatePreferences(
+        DownloadPreferences(directory: p.join(root.path, 'Denied')),
+      ),
+      throwsA(isA<AppFailure>()),
+    );
+    expect(repository.current.preferences.directory, destination);
+    expect(repository.current.preferences.concurrency, 1);
+    await expectLater(
+      repository.enqueue([item], const DownloadSelection()),
+      throwsA(isA<AppFailure>()),
+    );
+    expect(videoRequests, 0);
+    expect(repository.current.tasks, isEmpty);
+    storage.granted = true;
+    await repository.updatePreferences(preferences);
+    expect(storage.remembered, [destination, destination]);
+    await repository.close();
+    await db.close();
+    await open();
+    expect(repository.current.preferences.directory, destination);
+    storage.publisher.failPublish = true;
+    await repository.enqueue([
+      item,
+    ], const DownloadSelection(output: DownloadOutput.mp4));
+    await _waitFor(repository, DownloadStatus.failed);
+    final first = repository.current.tasks.single;
+    expect(first.publicDestination, destination);
+    expect(p.isWithin(offline, first.directory), isTrue);
+    expect(await File(p.join(first.directory, 'media.mp4')).exists(), isTrue);
+    expect(await Directory(destination).exists(), isFalse);
+    await repository.updatePreferences(const DownloadPreferences());
+    storage.publisher.failPublish = false;
+    final requests = videoRequests;
+    await repository.resume(first.id);
+    await _waitFor(repository, DownloadStatus.completed);
+    await repository.close();
+    expect(videoRequests, requests);
+    expect(storage.publisher.destinations, [destination, destination]);
+    expect(await File(p.join(first.directory, 'media.mp4')).exists(), isFalse);
+    await db.close();
+    await open();
+    expect(repository.current.preferences.directory, isNull);
+    expect(
+      (await repository.offlineTask(first.id)).publicDestination,
+      destination,
+    );
+    await repository.enqueue([item], const DownloadSelection());
+    final local = repository.current.tasks.firstWhere(
+      (task) => task.id != first.id,
+    );
+    expect(local.publicDestination, isNull);
+    expect(p.basename(local.directory), 'Fixture');
+    await repository.remove(first.id, deleteFiles: true);
+    expect(storage.publisher.deleted, isTrue);
+  });
+
+  test(
+    'iOS reopens a relocated default folder only when the task marker matches',
+    () async {
+      await repository.close();
+      await db.close();
+      muxer = _Muxer();
+      final storage = _PickedStorage();
+      var documents = await Directory(p.join(root.path, 'before', 'Documents'))
+          .create(recursive: true);
+      Future<void> open() => openRepository(
+        pickedStorage: storage,
+        files: DownloadFileStore(
+          trustedDocumentsDirectory: () async => documents.path,
+        ),
+        directory: p.join(documents.path, 'BiliSail', 'offline'),
+      );
+      await open();
+      await repository.enqueue([
+        item,
+      ], const DownloadSelection(output: DownloadOutput.mp4));
+      await _waitFor(repository, DownloadStatus.completed);
+      final original = repository.current.tasks.single;
+      await repository.close();
+      await db.close();
+      final after = await Directory(p.join(root.path, 'after')).create();
+      documents = await documents.rename(p.join(after.path, 'Documents'));
+      await open();
+      final restored = await repository.offlineTask(original.id);
+      expect(p.isWithin(documents.path, restored.directory), isTrue);
+      expect(
+        await File(p.join(restored.directory, restored.mergedFileName))
+            .exists(),
+        isTrue,
+      );
+      await repository.close();
+      await db.close();
+      await File(p.join(restored.directory, '.bilisail-task'))
+          .writeAsString('{}');
+      documents = await documents.rename(p.join(root.path, 'Documents'));
+      await open();
+      final failed = repository.current.tasks.single;
+      expect(failed.status, DownloadStatus.failed);
+      expect(failed.directory, restored.directory);
+    },
+  );
+
+  test('Photos denial keeps the file and warning without prompting or importing again on reopen', () async {
+    await repository.close();
+    await db.close();
+    muxer = _Muxer();
+    const denied = AppFailure(AppFailureKind.permission, '未保存到相册');
+    final events = <String>[];
+    Future<void> save(DownloadTask task) async {
+      events.add('import');
+      throw denied;
+    }
+
+    Future<void> open() => openRepository(
+      requestMergedDownloadAccess: () async => events.add('permission'),
+      onMergedDownloadCompleted: save,
+    );
+    await open();
+    final warned = repository.changes.firstWhere(
+      (queue) => queue.tasks.singleOrNull?.photosWarning != null,
+    );
+    await repository.enqueue([
+      item,
+    ], const DownloadSelection(output: DownloadOutput.mp4));
+    await warned.timeout(const Duration(seconds: 5));
+    expect(events, ['permission', 'import']);
+    final id = repository.current.tasks.single.id;
+    await repository.close();
+    await db.close();
+    final requests = videoRequests;
+    await open();
+    await repository.refresh();
+    expect((await repository.offlineTask(id)).photosWarning, denied.message);
+    expect(events, ['permission', 'import']);
+    expect(videoRequests, requests);
+  });
+
   test('separate downloads bypass permission and Photos import', () async {
     await repository.close();
     await db.close();
@@ -1147,6 +1458,7 @@ void main() {
   for (final output in [DownloadOutput.mp4, DownloadOutput.mkv]) {
     group(output.name, () {
       final mergedSelection = DownloadSelection(output: output);
+      final mergedName = 'Fixture.${output.name}';
 
       test(
         'imports committed output once and keeps it if Photos fails',
@@ -1166,7 +1478,7 @@ void main() {
             final record = jsonDecode(
               row.read<String>('record_json'),
             ) as Map<String, Object?>;
-            final media = File('${task.directory}/${output.fileName}');
+            final media = File('${task.directory}/$mergedName');
             imported.complete((
               task,
               record['status'] as String,
@@ -1255,10 +1567,13 @@ void main() {
           expect(native.calls, 1);
           expect(native.outputs, [output]);
           expect(task.mergedMedia?.bytes, media.length * 2);
-          expect(
-            await File('${task.directory}/${output.fileName}').exists(),
-            isTrue,
-          );
+          expect(p.basename(task.directory), 'Fixture');
+          expect(task.mergedFileName, mergedName);
+          final manifest = jsonDecode(
+            await File('${task.directory}/manifest.json').readAsString(),
+          ) as Map<String, Object?>;
+          expect(manifest['merged'], containsPair('fileName', mergedName));
+          expect(await File('${task.directory}/$mergedName').exists(), isTrue);
           expect(await File('${task.directory}/video.m4s').exists(), isFalse);
           expect(await File('${task.directory}/audio.m4s').exists(), isFalse);
           await db.customStatement('CREATE TABLE writes (id TEXT)');
@@ -1281,13 +1596,13 @@ void main() {
             task.mergedMedia?.sha256,
           );
           expect(repository.current.tasks.single.selection.output, output);
-          await File('${task.directory}/${output.fileName}')
+          await File('${task.directory}/$mergedName')
               .writeAsBytes(List.filled(media.length * 2, 0));
           expect(
             (await repository.offlineTask(task.id)).status,
             DownloadStatus.completed,
           );
-          await File('${task.directory}/${output.fileName}').delete();
+          await File('${task.directory}/$mergedName').delete();
           await repository.refresh();
           expect(repository.current.tasks.single.status, DownloadStatus.failed);
           expect(
@@ -1358,10 +1673,7 @@ void main() {
           sources.epoch++;
           await repository.sessionChanged();
           expect(repository.current.tasks, isEmpty);
-          expect(
-            await File('${task.directory}/${output.fileName}').exists(),
-            isFalse,
-          );
+          expect(await File('${task.directory}/$mergedName').exists(), isFalse);
           expect(
             await File('${task.directory}/${output.fileName}.part').exists(),
             isFalse,
@@ -1450,6 +1762,18 @@ void main() {
         final record =
             jsonDecode(row.read<String>('record_json')) as Map<String, Object?>;
         record['version'] = 1;
+        record.remove('fileStem');
+        final original = record['directory'] as String;
+        final directory = p.join(p.dirname(original), record['id'] as String);
+        await Directory(original).rename(directory);
+        record['directory'] = directory;
+        for (final track
+            in (record['tracks'] as List).cast<Map<String, Object?>>()) {
+          final legacyName = '${track['kind']}.m4s';
+          await File('$directory/${track['fileName']}')
+              .rename('$directory/$legacyName');
+          track['fileName'] = legacyName;
+        }
         (record['selection'] as Map<String, Object?>).remove('output');
         await db.customStatement('UPDATE download_tasks SET record_json = ?', [
           jsonEncode(record),
@@ -1458,6 +1782,8 @@ void main() {
         await openRepository();
         final task = repository.current.tasks.single;
         expect(task.selection.output, DownloadOutput.separate);
+        expect(task.selection.allowVideoFallback, isFalse);
+        expect(task.video, task.selection.video);
         expect(
           (await repository.offlineTask(task.id)).status,
           DownloadStatus.completed,
@@ -1474,16 +1800,24 @@ void main() {
           final task = repository.current.tasks.single;
           await File('${task.directory}/video.m4s').writeAsBytes(media);
           await File('${task.directory}/audio.m4s').writeAsBytes(media);
-          await File('${task.directory}/${output.fileName}')
-              .writeAsBytes(List.filled(media.length * 2, 0));
+          // Simulate a pre-title record and its original on-disk layout.
+          final legacyName = '${task.directory}/${output.fileName}';
+          await File('${task.directory}/$mergedName').rename(legacyName);
+          await File(legacyName).writeAsBytes(List.filled(media.length * 2, 0));
+          final legacyDirectory = p.join(p.dirname(task.directory), task.id);
+          await Directory(task.directory).rename(legacyDirectory);
+          await db.customStatement(
+            r"UPDATE download_tasks SET record_json=json_set(json_remove(record_json,'$.fileStem'),'$.directory',?)",
+            [legacyDirectory],
+          );
           await db.close();
           await openRepository();
           expect(
             (await repository.offlineTask(task.id)).status,
             DownloadStatus.completed,
           );
-          expect(await File('${task.directory}/video.m4s').exists(), isFalse);
-          expect(await File('${task.directory}/audio.m4s').exists(), isFalse);
+          expect(await File('$legacyDirectory/video.m4s').exists(), isFalse);
+          expect(await File('$legacyDirectory/audio.m4s').exists(), isFalse);
         },
       );
 
@@ -1585,6 +1919,7 @@ final class _Sources implements DownloadSourceRepository {
   int epoch = 0;
   int resolveCalls = 0;
   bool changeIdentityOnRefresh = false;
+  ({int quality, String codec}) Function(int revision)? videoForRevision;
   AudioQualityPreference? audioQuality;
   @override
   String get accountScope => scope;
@@ -1606,12 +1941,14 @@ final class _Sources implements DownloadSourceRepository {
   }) async {
     resolveCalls++;
     final revision = changeIdentityOnRefresh && resolveCalls > 1 ? 2 : 1;
+    final video =
+        videoForRevision?.call(revision) ?? (quality: 80, codec: 'avc1');
     return DownloadResolvedSource(
       video: DownloadTrackSource(
         identity: 'video:$revision',
         kind: DownloadTrackKind.video,
         urls: [base.resolve('/video$revision')],
-        codec: 'avc1',
+        codec: video.codec,
         bandwidth: 1000,
       ),
       audio: DownloadTrackSource(
@@ -1622,7 +1959,7 @@ final class _Sources implements DownloadSourceRepository {
         bandwidth: 128,
         audioQuality: audioQuality,
       ),
-      quality: 80,
+      quality: video.quality,
       duration: const Duration(seconds: 3),
       headers: const {},
     );
@@ -1634,6 +1971,34 @@ final class _Sources implements DownloadSourceRepository {
     DownloadSelection selection, {
     required RequestCancellation cancellation,
   }) async => DownloadExtras();
+}
+
+final class _PickedStorage implements PickedDownloadStorage {
+  final publisher = _PublicStorage();
+  final remembered = <String>[];
+  bool granted = true;
+
+  @override
+  Future<void> rememberDirectory(String directory) async {
+    await checkDirectory(directory);
+    remembered.add(directory);
+  }
+
+  @override
+  Future<void> checkDirectory(String directory) async {
+    if (!granted) throw const AppFailure(AppFailureKind.permission, '授权已撤销');
+  }
+
+  @override
+  Future<Map<String, String>> publish(
+    DownloadTask task,
+    Map<String, String> files,
+    RequestCancellation cancellation,
+  ) => publisher.publish(task, files, cancellation);
+  @override
+  Future<void> verify(DownloadTask task) => publisher.verify(task);
+  @override
+  Future<void> delete(DownloadTask task) => publisher.delete(task);
 }
 
 final class _PublicStorage implements PublicDownloadStorage {

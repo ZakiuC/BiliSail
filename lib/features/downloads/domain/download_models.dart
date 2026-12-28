@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import '../../../domain/app_failure.dart';
@@ -17,7 +18,12 @@ enum DownloadStatus {
   completed,
 }
 
-enum DownloadTrackKind { video, audio }
+enum DownloadTrackKind {
+  video,
+  audio;
+
+  String get fileName => '$name.m4s';
+}
 
 enum DownloadOutput {
   separate,
@@ -167,6 +173,74 @@ final class DownloadItem {
   }
 }
 
+/// Freeze the name at enqueue time. Shared work metadata can change when
+/// another part is downloaded, and old tasks must keep their original paths.
+final class DownloadFileNames {
+  const DownloadFileNames._(this.stem);
+  static const legacy = DownloadFileNames._(null);
+  final String? stem;
+
+  factory DownloadFileNames.forItem(DownloadItem item) {
+    final title = item.video.title.trim();
+    final part = item.displayPartTitle.trim();
+    var label = '';
+    if (item.episodeId != null) {
+      if (part != title) label = part;
+    } else if ((item.work?.partCount ?? 1) > 1 || item.part.page > 1) {
+      final page = 'P${item.part.page}';
+      label = part.isEmpty || part == page || part == title
+          ? page
+          : '$page $part';
+    }
+    final base = title.isEmpty ? item.video.id.value : title;
+    final detail = label.isEmpty ? '' : ' - ${_safeStem(label, 72)}';
+    final main = _safeStem(base, _maxBytes - utf8.encode(detail).length);
+    return DownloadFileNames._('$main$detail');
+  }
+
+  static const _maxBytes = 180;
+
+  factory DownloadFileNames.restore(String? value) {
+    if (value == null) return legacy;
+    if (value != _safeStem(value, _maxBytes)) {
+      throw const FormatException('Invalid download file stem');
+    }
+    return DownloadFileNames._(value);
+  }
+
+  static final _reserved = RegExp(
+    r'^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)',
+    caseSensitive: false,
+  );
+
+  static String _safeStem(String title, int limit) {
+    final clean = title
+        .replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f\x7f-\x9f]+'), '_')
+        .replaceFirst(RegExp(r'^[.\s]+'), '');
+    // Leave room for track, collision and temporary suffixes on byte-limited
+    // filesystems. Cut only at a UTF-8 character boundary.
+    final bytes = utf8.encode(_reserved.hasMatch(clean) ? '_$clean' : clean);
+    var end = bytes.length;
+    if (end > limit) {
+      end = limit;
+      while (bytes[end] & 0xc0 == 0x80) {
+        end--;
+      }
+    }
+    final value = utf8.decoder
+        .convert(bytes, 0, end)
+        .replaceFirst(RegExp(r'[.\s]+$'), '');
+    if (value.isEmpty) return '视频';
+    return _reserved.hasMatch(value) ? '_$value' : value;
+  }
+
+  String track(DownloadTrackKind kind) =>
+      stem == null ? kind.fileName : '$stem.${kind.fileName}';
+
+  String merged(DownloadOutput output) =>
+      stem == null ? output.fileName : '$stem.${output.name}';
+}
+
 /// A collection row can exist before its CIDs are known. Only resolved parts
 /// have download identities and can enter the queue.
 final class DownloadVideoGroup {
@@ -289,6 +363,7 @@ final class DownloadSelection {
   const DownloadSelection({
     this.quality = 80,
     this.codec = VideoCodecPreference.h264,
+    this.allowVideoFallback = false,
     this.audioQuality,
     this.includeDanmaku = true,
     this.includeSubtitles = true,
@@ -296,6 +371,26 @@ final class DownloadSelection {
   });
   final int quality;
   final VideoCodecPreference codec;
+  final bool allowVideoFallback;
+
+  DownloadVideoOption get video => (quality: quality, codec: codec);
+
+  bool acceptsVideo(DownloadVideoOption option) => allowVideoFallback
+      ? option.quality > 0 && option.quality <= quality
+      : option == video;
+
+  DownloadSelection withVideoFallback(bool enabled) =>
+      enabled == allowVideoFallback
+      ? this
+      : DownloadSelection(
+          quality: quality,
+          codec: codec,
+          allowVideoFallback: enabled,
+          audioQuality: audioQuality,
+          includeDanmaku: includeDanmaku,
+          includeSubtitles: includeSubtitles,
+          output: output,
+        );
 
   /// Preferred audio tier. Older tasks used the highest available AAC bitrate.
   final AudioQualityPreference? audioQuality;
@@ -313,7 +408,6 @@ final class DownloadMergedMedia {
   final int bytes;
   final String? sha256;
   final DownloadOutput output;
-  String get fileName => output.fileName;
 }
 
 final class DownloadPreferences {
@@ -329,6 +423,7 @@ final class DownloadTrackSource {
     required this.identity,
     required this.kind,
     required List<Uri> urls,
+    this.directedUrlCount = 0,
     required this.codec,
     required this.bandwidth,
     this.audioQuality,
@@ -336,6 +431,8 @@ final class DownloadTrackSource {
   final String identity, codec;
   final DownloadTrackKind kind;
   final List<Uri> urls;
+  // Only in-memory routing information. Never part of a resume checkpoint.
+  final int directedUrlCount;
   final int bandwidth;
   final AudioQualityPreference? audioQuality;
 }
@@ -429,10 +526,12 @@ final class DownloadTask {
     required this.scope,
     required this.item,
     required this.selection,
+    DownloadVideoOption? video,
     required this.status,
     required this.directory,
     required this.createdAt,
     required this.updatedAt,
+    this.fileNames = DownloadFileNames.legacy,
     List<DownloadTrackProgress> tracks = const [],
     this.failure,
     List<String> warnings = const [],
@@ -440,16 +539,33 @@ final class DownloadTask {
     this.duration,
     this.mergedMedia,
     this.muxProgress,
+    this.photosWarning,
     this.publicDestination,
     Map<String, String> publicFiles = const {},
-  }) : publicFiles = Map.unmodifiable(publicFiles),
+  }) : video = video ?? selection.video,
+       publicFiles = Map.unmodifiable(publicFiles),
        tracks = List.unmodifiable(tracks),
        warnings = List.unmodifiable(warnings);
   final String id, scope, directory;
+  final DownloadFileNames fileNames;
+
+  // Mux inputs and Android's private staging files use stable internal names.
+  String trackFileName(DownloadTrackKind kind) =>
+      publicDestination != null || selection.output.isMerged
+      ? kind.fileName
+      : fileNames.track(kind);
+  String get mergedFileName => publicDestination != null
+      ? selection.output.fileName
+      : fileNames.merged(selection.output);
+
   final String? publicDestination;
   final Map<String, String> publicFiles;
   final DownloadItem item;
   final DownloadSelection selection;
+
+  /// Actual format after resolution. The original selection remains the
+  /// preference for retries and the key for duplicate requests.
+  final DownloadVideoOption video;
   final DownloadStatus status;
   final DateTime createdAt, updatedAt;
   final List<DownloadTrackProgress> tracks;
@@ -459,6 +575,7 @@ final class DownloadTask {
   final Duration? duration;
   final DownloadMergedMedia? mergedMedia;
   final double? muxProgress;
+  final String? photosWarning;
   AudioQualityPreference? get audioQuality =>
       tracks
           .where((track) => track.kind == DownloadTrackKind.audio)
@@ -482,6 +599,8 @@ final class DownloadTask {
   ].contains(status);
   DownloadTask copyWith({
     DownloadStatus? status,
+    DownloadVideoOption? video,
+    String? directory,
     List<DownloadTrackProgress>? tracks,
     AppFailure? failure,
     bool clearFailure = false,
@@ -492,14 +611,18 @@ final class DownloadTask {
     DownloadMergedMedia? mergedMedia,
     bool clearMergedMedia = false,
     double? muxProgress,
+    String? photosWarning,
+    bool clearPhotosWarning = false,
     Map<String, String>? publicFiles,
   }) => DownloadTask(
     id: id,
     scope: scope,
     item: item,
     selection: selection,
+    video: video ?? this.video,
     status: status ?? this.status,
-    directory: directory,
+    directory: directory ?? this.directory,
+    fileNames: fileNames,
     publicDestination: publicDestination,
     publicFiles: publicFiles ?? this.publicFiles,
     createdAt: createdAt,
@@ -511,6 +634,9 @@ final class DownloadTask {
     duration: duration ?? this.duration,
     mergedMedia: clearMergedMedia ? null : mergedMedia ?? this.mergedMedia,
     muxProgress: muxProgress ?? this.muxProgress,
+    photosWarning: clearPhotosWarning
+        ? null
+        : photosWarning ?? this.photosWarning,
   );
 }
 
@@ -521,6 +647,7 @@ final class DownloadQueueState {
     this.initialized = false,
     this.failure,
     this.canMerge = false,
+    this.hasOrdinaryFallback = false,
     this.works = const {},
   }) : tasks = List.unmodifiable(tasks);
   final List<DownloadTask> tasks;
@@ -528,5 +655,6 @@ final class DownloadQueueState {
   final bool initialized;
   final AppFailure? failure;
   final bool canMerge;
+  final bool hasOrdinaryFallback;
   final Map<String, DownloadWork> works;
 }

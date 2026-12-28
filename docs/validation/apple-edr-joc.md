@@ -30,6 +30,14 @@ macOS Release 上，1920×1080 的 P5 从 320×180 点放大至 1024×576 点，
 
 另用一段 1280×720 的 P8.4 样片对照修复前后的系统截图。样片在黑色背景的四角各有一个白块。macOS 和 iPhone 模拟器的旧版小窗都只显示局部，修复后小窗和铺满窗口都能在四个预期位置采到白块，中心保持黑色。[macOS 截图对照](https://github.com/CKopoer/BiliSail/actions/runs/46014122536/job/140557068159) · [iOS 截图对照](https://github.com/CKopoer/BiliSail/actions/runs/46017805345)
 
+### iOS 播放器截图与 VideoToolbox
+
+1.3.4+2 的用户反馈点击截图后立即提示「当前画面暂时无法截图」。此时[截图服务](../../lib/features/playback/application/player_screenshot.dart)还没有请求写入照片。对应视频为 H.264 1080p，使用 VideoToolbox 解码。播放和暂停时均有相同的播放器错误分类，日志未保留原生错误原文。
+
+mpv 0.41.0 在取当前帧时检查了底层像素格式，可能把带有 NV12 描述的硬件帧直接交给软件转换器。iOS 构建现在应用[上游 c66204b6](https://github.com/mpv-player/mpv/commit/c66204b69ba201cf6611daae7e515442eed4b9cd) 的[截图补丁](../../ios/native/mpv/screenshot-hardware-frame.patch)，按实际帧格式判断是否需要先读回硬件帧。原有解码偏好、播放输出和相册授权流程保持不变。
+
+本地使用通过 SHA-256 校验的固定源码验证[构建脚本](../../tool/prepare_ios_mpv.py)的常规准备流程和 `--patch-only` 入口，两者生成的 `player/screenshot.c` 均与上游修复版完全一致。用模拟输出调用 mpv 的 `screenshot_get`，修复前漏掉硬件帧读回，修复后读回一次，软件帧直接返回，读回失败返回空。待在 iPhone 或 iPad 上用「实时播放信息」确认实际硬解为 `videotoolbox`，在播放和暂停时分别截图，检查相册中的画面、尺寸及播放状态。
+
 ## 正式播放器的 JOC 输出
 
 在线 DASH、离线分轨和本地 MP4／MKV 都使用现有 media_kit 会话。mpv 检查选中音轨的实际 E-AC-3 profile，将确认的 JOC 原始压缩包交给 `apple-joc` 音频输出。输出驱动从码流重建带 `dec3` 的格式描述，并确认 Apple 返回 `ec+3`。随后由 `AVSampleBufferAudioRenderer` 消费压缩样本，队列延迟反馈给 mpv 音频时钟。请求头、Range、缓存和视频仍由同一次打开操作管理。[原生输出源码](https://github.com/CKopoer/libmpv-darwin-build/blob/17b615f65b44e674d4d896a2f67e02a010884e78/bilisail/ao_apple_joc.m) · [播放器回归入口](../../tool/validation/apple_joc_playback.dart)
@@ -93,6 +101,18 @@ macOS arm64 的应用 Release 使用新发布的依赖也通过了这组切换�
 旧版 RemoteIO 驱动在打开立体声前也要读取声道布局。读取失败时可能阻止 PCM 启动，其中一条错误路径还会重复释放布局。现在立体声直接打开，多声道仅在系统返回完整、有效的声道描述时采用该映射，否则回退到立体声。iPhone arm64 和模拟器 arm64、x86_64 使用同一份修复。[原生补丁](https://github.com/CKopoer/libmpv-darwin-build/blob/a66ec5b1adb5b13c73626fb101c63913db5d027f/bilisail/ios-audiounit.patch) · [三架构构建](https://github.com/CKopoer/BiliSail/actions/runs/46228900696)
 
 iPhone 模拟器已用应用内播放器打开分轨的 48 kHz 立体声 AAC，实际输出为 `audiounit / floatp`，并通过暂停与恢复。设备构建已生成未签名 IPA。模拟器未覆盖蓝牙、USB 或 HDMI 实物切换。[模拟器播放回归](https://github.com/CKopoer/BiliSail/actions/runs/46229436550/job/141241731630) · [iOS 安装包](https://github.com/CKopoer/BiliSail/actions/runs/46229740381/job/141243326206)
+
+### iOS 多播放器共用音频会话（[反馈 #236](https://github.com/CKopoer/BiliSail/issues/236)）
+
+精选从 A 切到 B 再切到 C 时，A 的音频输出可能在 C 已经起播后才销毁。旧版 AudioUnit 在每次销毁时都对进程共享的 `AVAudioSession` 调用 `setActive:NO`。这会影响仍在播放的输出。日志未直接记录系统会话的状态变化，原设备还需复测。
+
+[iOS 补丁](../../ios/native/mpv/shared-session.patch)让 PCM AudioUnit 和压缩 JOC 输出共用[同一份计数](../../ios/native/mpv/ios_audio_session.c)。首个输出配置并激活会话，暂停、静音的已打开输出仍持有会话。初始化失败退回本次占用，最后一个输出释放时才由驱动停用会话。互斥锁只覆盖申请和释放，音频回调不加锁。应用层播放焦点、中断处理、精选预加载、上一个引擎保留和播放信息缓存策略均沿用原实现。
+
+iOS 构建机先用 `brew install meson ninja pkg-config` 准备工具。Xcode 嵌入框架前调用[构建脚本](../../tool/prepare_ios_mpv.py)，首次需要联网获取固定源码和静态依赖。脚本按 Flutter 实际架构生成真机或模拟器库，复用 `build/ios-mpv` 下的缓存，仅替换本次构建中的 `Mpv.framework` 二进制。应用构建与 [Darwin 原生库工作流](../../.github/workflows/apple-native.yml) 使用相同补丁。手动指定原生候选包时，模拟器直接验证该包。
+
+- 在 Linux 或 macOS 运行 `python3 -m unittest discover -s tool -p 'test_ios_audio_session.py'`。Linux 已验证三路输出、重复释放、失败回滚和并发交接，系统会话调用以测试替身代替。
+- [Apple 播放回归](../../tool/validation/apple_joc_playback.dart)使用同一个焦点持有者和三个真实的 AudioUnit。A、B 暂停后让 C 播放，释放 A，检查 C 在两秒内至少推进 1.2 秒。纯音频素材可以排除视频时钟的影响。
+- 本次 Linux 环境未运行 Xcode 构建、模拟器和真机。真机需在精选连续上下滑动、回滑并停留，确认音画持续推进、没有叠音，再检查暂停恢复、退出后其他应用音频恢复，以及普通音频与 JOC 的交接。
 
 ## 构建与验证
 

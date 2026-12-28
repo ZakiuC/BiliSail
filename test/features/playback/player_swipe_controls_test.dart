@@ -147,6 +147,30 @@ void main() {
     }),
   );
 
+  testWidgets(
+    'cancelling while the iOS volume slider is starting discards the swipe',
+    (tester) async {
+      final ready = Completer<double>();
+      final calls = <String>[];
+      _mockSystemVolume(tester, (call) async {
+        calls.add(call.method);
+        return call.method == 'get' ? ready.future : null;
+      });
+      await tester.pumpWidget(_app(target: SwipeVolumeTarget.system));
+      final drag = await tester.startGesture(const Offset(300, 100));
+      await drag.moveBy(const Offset(0, -40));
+      await tester.pump();
+      expect(calls, ['get']);
+      await drag.cancel();
+      ready.complete(.3);
+      await tester.pump();
+      expect(calls, ['get']);
+      expect(find.byKey(const ValueKey('player-swipe-feedback')), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   testWidgets('changing targets discards a pending system volume write', (
     tester,
   ) async {
@@ -206,6 +230,53 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets(
+    'iOS swipes adjust the screen while dragging and preserve Control Center changes',
+    (tester) async {
+      const channel = MethodChannel('bilisail/window_brightness');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      var level = .4;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        if (call.method == 'get') return level;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await tester.pumpWidget(_app());
+      final drag = await tester.startGesture(const Offset(100, 100));
+      await drag.moveBy(const Offset(0, -40));
+      await tester.pump();
+      expect(calls.map((call) => call.method), ['get', 'set']);
+      final write = calls.last.arguments as Map<Object?, Object?>;
+      expect(write['value'], closeTo(.6, .01));
+      expect(find.text('亮度 60%'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('player-brightness-dimmer')),
+        findsNothing,
+      );
+      await drag.up();
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(calls.last.method, 'set');
+      level = .7;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      await tester.dragFrom(const Offset(100, 100), const Offset(0, 40));
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'get'), hasLength(2));
+      expect(calls.last.method, 'set');
+      expect(calls.last.arguments, containsPair('value', closeTo(.5, .01)));
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      expect(calls.last.method, 'reset');
+      expect(calls.last.arguments, containsPair('owner', write['owner']));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   testWidgets('left swipe dims only the picture and restores when disabled', (
     tester,
   ) async {
@@ -225,7 +296,7 @@ void main() {
       findsNothing,
     );
     await tester.pumpWidget(const SizedBox());
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   for (final action in ['disabled', 'mouse', 'horizontal']) {
     testWidgets('$action does not adjust volume or brightness', (tester) async {
@@ -383,7 +454,7 @@ Widget _app({
           setVolume: (value) async {
             volumes?.add(value);
           },
-          brightness: brightness ?? _Dimmer(),
+          brightness: brightness,
           child: const ColoredBox(color: Colors.blue),
         ),
       ),
@@ -399,11 +470,6 @@ void _mockSystemVolume(
   final messenger = tester.binding.defaultBinaryMessenger;
   messenger.setMockMethodCallHandler(channel, handler);
   addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-}
-
-class _Dimmer extends WindowBrightnessService {
-  @override
-  bool get isNative => false;
 }
 
 class _Brightness extends WindowBrightnessService {

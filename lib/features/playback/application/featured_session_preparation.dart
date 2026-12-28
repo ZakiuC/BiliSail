@@ -110,6 +110,7 @@ extension FeaturedSessionPreparation on PlaybackSession {
   void leaveFeatured(Object owner) {
     if (!identical(owner, _featuredOwner)) return;
     _featuredWaitingForBuffer = false;
+    _featuredBufferSample = null;
     _featuredOwner = null;
     _featuredCurrent = null;
     _featuredNeighbor = null;
@@ -123,6 +124,7 @@ extension FeaturedSessionPreparation on PlaybackSession {
   void clearFeaturedVisits(Object owner) {
     if (!identical(owner, _featuredHistoryOwner)) return;
     _featuredWaitingForBuffer = false;
+    _featuredBufferSample = null;
     _featuredHistoryOwner = null;
     _featuredVisits.clear();
     _featuredPlaying = null;
@@ -143,6 +145,25 @@ extension FeaturedSessionPreparation on PlaybackSession {
       (entry) =>
           entry.key.$1 == video && _usableFeaturedVisit(entry.value, profile),
     );
+  }
+
+  /// The selected card may already show its own picture while the outgoing
+  /// engine still owns the session clock. A cold card has no preview yet.
+  ({PlayerEngine? preview})? get featuredHandoff {
+    final current = _featuredCurrent;
+    if (current == null || _audioOnly || _closing || _disposed) return null;
+    final active = _featuredPresentation;
+    if (active != null &&
+        identical(active.owner, _featuredOwner) &&
+        identical(active.engine, engine) &&
+        active.scope == accountScope() &&
+        active.epoch == sessionEpoch() &&
+        _isFeaturedCurrent(active.clip)) {
+      return null;
+    }
+    final cid =
+        current.$2 ?? (detail?.summary.id == current.$1 ? part?.cid : null);
+    return (preview: featuredPreview(current.$1, cid));
   }
 
   PlayerEngine? featuredPreview(VideoId video, String? cid) {
@@ -237,10 +258,11 @@ extension FeaturedSessionPreparation on PlaybackSession {
   }
 
   Object get _featuredProfile => (
-    _settings.preferredQuality,
+    playbackNetwork?.value,
+    _defaultQuality(null, _settings),
     _settings.preferredVideoCodec,
     _settings.preferredAudioQuality,
-    _settings.mediaCdn,
+    _settings.mediaCdnFor(playbackNetwork?.value),
     _settings.videoDecoding,
     _settings.androidVideoOutput,
     _settings.androidAudioOutput,
@@ -269,7 +291,7 @@ extension FeaturedSessionPreparation on PlaybackSession {
     for (final track in [visit.media.video, ?visit.media.audio]) {
       if (track.urls.isEmpty) return false;
       for (final uri in track.urls) {
-        final deadline = int.tryParse(uri.queryParameters['deadline'] ?? '');
+        final deadline = mediaCdnDeadline(uri);
         if (deadline != null && deadline <= limit) return false;
       }
     }
@@ -290,7 +312,12 @@ extension FeaturedSessionPreparation on PlaybackSession {
       return;
     }
     _featuredVisits.remove(clip);
-    _featuredVisits[clip] = _FeaturedVisit(checkpoint, resolved, profile);
+    _featuredVisits[clip] = _FeaturedVisit(
+      checkpoint,
+      resolved,
+      profile,
+      _vodRoute,
+    );
     if (_featuredVisits.length > featuredPlaybackHistoryLimit) {
       final oldest = _featuredVisits.keys.first;
       _featuredVisits.remove(oldest);
@@ -401,24 +428,49 @@ extension FeaturedSessionPreparation on PlaybackSession {
     if (snapshot.phase != PlaybackPhase.playing ||
         snapshot.isBuffering ||
         snapshot.isSeeking) {
+      _featuredBufferSample = null;
       return false;
     }
     final ahead = snapshot.buffered - snapshot.position;
-    // Keep five seconds of wall-clock playback for the foreground DASH pair.
-    // At EOF the last decoded packet can precede the container duration.
-    return ahead >= const Duration(seconds: 5) * snapshot.rate ||
+    // Retain the normal five-second reserve on slow or unmeasured routes.
+    if (ahead >= const Duration(seconds: 5) * snapshot.rate ||
         (ahead > Duration.zero &&
             snapshot.duration > Duration.zero &&
             snapshot.duration - snapshot.buffered <
-                const Duration(milliseconds: 250));
+                const Duration(milliseconds: 250))) {
+      return true;
+    }
+
+    // Only borrow headroom after observing real playback and a demuxer
+    // feeding at least twice as fast as consumption for half a second.
+    final now = startupNow?.call() ?? _clock.elapsed;
+    final sample = _featuredBufferSample;
+    if (sample == null ||
+        sample.snapshot.generation != snapshot.generation ||
+        sample.snapshot.rate != snapshot.rate ||
+        snapshot.position < sample.snapshot.position ||
+        snapshot.buffered < sample.snapshot.buffered ||
+        now - sample.time > const Duration(seconds: 1)) {
+      _featuredBufferSample = (time: now, snapshot: snapshot);
+      return false;
+    }
+    final elapsed = now - sample.time;
+    if (elapsed < const Duration(milliseconds: 500)) return false;
+    final consumed = elapsed * snapshot.rate;
+    final advanced = snapshot.position - sample.snapshot.position;
+    return ahead >= const Duration(seconds: 3) * snapshot.rate &&
+        advanced >= consumed * .5 &&
+        advanced <= consumed * 1.5 &&
+        snapshot.buffered - sample.snapshot.buffered >= consumed * 2;
   }
 
-  void _prepareFeaturedNeighbor() {
+  void _prepareFeaturedNeighbor({bool bufferReady = false}) {
     _featuredWaitingForBuffer = false;
     final selected = _featuredCurrent;
     final standby = featuredStandby;
     final resolve = resolveFeatured;
     if (selected == null ||
+        playbackNetwork?.value == PlaybackNetwork.offline ||
         standby == null ||
         resolve == null ||
         !_playbackAllowed ||
@@ -442,13 +494,15 @@ extension FeaturedSessionPreparation on PlaybackSession {
     final (id, cid) = neighbor;
     final scope = accountScope();
     final settings = _settings;
+    final defaultQuality = _defaultQuality(null, settings);
     final epoch = sessionEpoch();
     final generation = _generation;
-    if (!_canStartFeaturedPreparation(engine.currentSnapshot)) {
+    if (!bufferReady && !_canStartFeaturedPreparation(engine.currentSnapshot)) {
       _featuredWaitingForBuffer = true;
       unawaited(standby.clear(owner: this, exceptKey: (scope, epoch, id, cid)));
       return;
     }
+    _featuredBufferSample = null;
     final visit = _featuredVisits[neighbor];
     final cached = _usableFeaturedVisit(visit, _featuredProfile)
         ? visit?.media
@@ -470,18 +524,23 @@ extension FeaturedSessionPreparation on PlaybackSession {
         restored?.rate ?? _rateMemory.rateFor(settings.defaultPlaybackRate);
     standby.prepare((scope, epoch, id, cid), (cancel) async {
       void check() {
-        if (cancel.isCancelled) {
+        if (cancel.isCancelled ||
+            scope != accountScope() ||
+            epoch != sessionEpoch()) {
           throw const AppFailure(AppFailureKind.cancelled, '预加载已取消');
         }
       }
 
       check();
-      final (media, position) = await (
+      final health = settings.mediaCdn == MediaCdnPreference.automatic
+          ? vodRouteHealth
+          : null;
+      final (media, position, network) = await (
         cached == null
             ? resolve(
                 id,
                 cid,
-                quality: restored?.quality ?? settings.preferredQuality,
+                quality: restored?.quality ?? defaultQuality,
                 preferredCodec: settings.preferredVideoCodec,
                 cancellation: cancel,
               )
@@ -501,6 +560,9 @@ extension FeaturedSessionPreparation on PlaybackSession {
                 return position;
               })
             : Future<Duration?>.value(),
+        health != null && health.hasObservations
+            ? health.readNetwork()
+            : Future<int?>.value(),
       ).wait;
       check();
       final audioQuality = restored?.audioQuality;
@@ -514,14 +576,36 @@ extension FeaturedSessionPreparation on PlaybackSession {
       }
       if (_retiringEngine case final retired?) await retired;
       check();
-      final source = selectPlaybackSource(
+      final candidates = vodRoutes(resolved, audioOnly: false);
+      VodRoute? choose([VodRoute? exclude]) => selectVodRoute(
+        candidates,
+        media: resolved,
+        health: health,
+        scope: scope,
+        epoch: epoch,
+        network: network,
+        exclude: exclude,
+      );
+      final route = choose();
+      ResolvedMediaSource sourceFor(VodRoute? route) => selectPlaybackSource(
         resolved,
         requestedAudioOnly: false,
         isLive: false,
         requestedLiveLine: 0,
+        vodRoute: route,
       ).source;
-      return (
-        source: source,
+      ResolvedMediaSource backup() {
+        check();
+        return sourceFor(choose(route));
+      }
+
+      final canSwitch =
+          candidates.length > 1 &&
+          route != null &&
+          !vodRouteNeedsRefresh(route, DateTime.now());
+      return FeaturedEnginePlan(
+        source: sourceFor(route),
+        backup: canSwitch ? backup : null,
         options: OpenOptions(
           startPosition: position ?? Duration.zero,
           rate: rate,
@@ -550,6 +634,23 @@ extension FeaturedSessionPreparation on PlaybackSession {
         final preview? when !_isFeaturedCurrent(preview) => preview,
         _ => _featuredNeighbor,
       };
+
+  void _syncFeaturedRate() {
+    final clip = _featuredPreparationNeighbor;
+    if (clip == null ||
+        !_playbackAllowed ||
+        !sourceMatchesAccount ||
+        !_settings.rememberPlaybackRate ||
+        _featuredVisits.containsKey(clip) ||
+        _navigationCheckpoints.containsKey((clip.$1, (clip.$2, null), null))) {
+      return;
+    }
+    featuredStandby?.updateRate(
+      (accountScope(), sessionEpoch(), clip.$1, clip.$2),
+      _rateMemory.rateFor(_settings.defaultPlaybackRate),
+      owner: this,
+    );
+  }
 
   void _prepareFeaturedComments((VideoId, String) clip, Duration position) {
     if (!commentsEnabled || !_ownerVisible || !sourceMatchesAccount) return;
@@ -615,6 +716,7 @@ extension FeaturedSessionPreparation on PlaybackSession {
     RequestCancellation cancellation,
     bool Function() isCurrent, {
     required Duration Function() remainingBudget,
+    required ResolvedMediaSource? Function() onPrimaryFailure,
     required (VideoId, String)? park,
     required bool useVisited,
   }) async {
@@ -644,6 +746,7 @@ extension FeaturedSessionPreparation on PlaybackSession {
             cancellation,
             owner: this,
             keepPreviewPlaying: keepPreviewPlaying,
+            onPrimaryFailure: onPrimaryFailure,
           );
     ready ??= await pending;
     if (ready == null) return false;
@@ -665,6 +768,9 @@ extension FeaturedSessionPreparation on PlaybackSession {
     }
 
     cancellation.onCancel(discard);
+    // A claim removes the candidate from the shared standby. Rebind the
+    // incoming picture and clock even if frame confirmation is still pending.
+    _notify();
     bool ownsClaim() =>
         isCurrent() &&
         _playbackAllowed &&
@@ -691,8 +797,10 @@ extension FeaturedSessionPreparation on PlaybackSession {
         final canPlay =
             wantsPlayback() &&
             (audioFocus == null ||
-                await _requestAudioFocus(_generation)
-                    .timeout(remainingBudget()));
+                await _requestAudioFocus(
+                  _generation,
+                  opening: true,
+                ).timeout(remainingBudget()));
         if (ownsClaim() && (!canPlay || !wantsPlayback())) {
           await incoming.pause().timeout(remainingBudget());
         }
@@ -713,7 +821,7 @@ extension FeaturedSessionPreparation on PlaybackSession {
       final budget = remainingBudget();
       const volumeTimeout = Duration(seconds: 2);
       await incoming
-          .setVolume(_featuredOpeningVolume)
+          .setVolume(temporarilyMuted ? 0 : _featuredOpeningVolume)
           .timeout(budget < volumeTimeout ? budget : volumeTimeout);
     } on Object {
       // The normal foreground open will reset this engine's source and volume.
@@ -812,10 +920,11 @@ extension FeaturedSessionPreparation on PlaybackSession {
 }
 
 final class _FeaturedVisit {
-  const _FeaturedVisit(this.checkpoint, this.media, this.profile);
+  const _FeaturedVisit(this.checkpoint, this.media, this.profile, this.route);
   final _PlaybackCheckpoint checkpoint;
   final PlaybackMedia media;
   final Object profile;
+  final VodRoute? route;
 }
 
 final class _FeaturedCommentPreparation {

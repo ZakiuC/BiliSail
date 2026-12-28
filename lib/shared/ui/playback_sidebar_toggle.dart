@@ -1,5 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'app_transitions.dart';
+
+import '../../core/presentation/page_back_scope.dart';
+
 /// The playback page owns the panel state, including manual overrides.
 class PlaybackInfoScope extends InheritedWidget {
   const PlaybackInfoScope({
@@ -7,6 +11,7 @@ class PlaybackInfoScope extends InheritedWidget {
     required this.showInfo,
     required this.tooltip,
     required this.onToggle,
+    this.hasEdgeToggle = false,
     required super.child,
   });
 
@@ -17,24 +22,19 @@ class PlaybackInfoScope extends InheritedWidget {
     required this.onToggle,
     required bool wide,
     required Widget player,
-  }) : super(
-         child: Stack(
-           fit: StackFit.expand,
-           children: [
-             player,
-             if (wide)
-               Align(
-                 alignment: Alignment.centerRight,
-                 child: _SidebarEdgeToggle(
-                   showInfo: showInfo,
-                   onToggle: onToggle,
-                 ),
-               ),
-           ],
+  }) : hasEdgeToggle = wide,
+       super(
+         child: PageBackHandler(
+           enabled: !showInfo,
+           onBack: () {
+             onToggle();
+             return true;
+           },
+           child: player,
          ),
        );
 
-  final bool showInfo;
+  final bool showInfo, hasEdgeToggle;
   final String tooltip;
   final VoidCallback onToggle;
 
@@ -44,9 +44,25 @@ class PlaybackInfoScope extends InheritedWidget {
   static PlaybackInfoScope? read(BuildContext context) =>
       context.getInheritedWidgetOfExactType<PlaybackInfoScope>();
 
+  Widget? buildEdgeToggle({Widget Function(Widget button)? wrap}) {
+    if (!hasEdgeToggle) return null;
+    final button = _SidebarEdgeToggle(showInfo: showInfo, onToggle: onToggle);
+    return Align(
+      alignment: Alignment.centerRight,
+      child: wrap?.call(button) ?? button,
+    );
+  }
+
+  /// Listening and casting have persistent controls.
+  static Widget withEdgeToggle(BuildContext context, Widget child) => Stack(
+    fit: StackFit.expand,
+    children: [child, ?maybeOf(context)?.buildEdgeToggle()],
+  );
+
   @override
   bool updateShouldNotify(PlaybackInfoScope oldWidget) =>
       showInfo != oldWidget.showInfo ||
+      hasEdgeToggle != oldWidget.hasEdgeToggle ||
       tooltip != oldWidget.tooltip ||
       onToggle != oldWidget.onToggle;
 }
@@ -75,7 +91,11 @@ class _SidebarEdgeToggle extends StatelessWidget {
           visualDensity: VisualDensity.standard,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
         ),
-        icon: Icon(showInfo ? Icons.chevron_right : Icons.chevron_left),
+        icon: DisclosureIcon(
+          expanded: showInfo,
+          expandedIcon: Icons.chevron_right,
+          collapsedIcon: Icons.chevron_left,
+        ),
       ),
     ),
   );
@@ -134,11 +154,15 @@ class PlaybackInfoPlaceholder extends StatelessWidget {
       child,
       const Align(
         alignment: Alignment.bottomRight,
-        child: Material(
-          color: Colors.black54,
-          child: PlaybackSidebarToggle(color: Colors.white),
+        child: SafeArea(
+          top: false,
+          child: Material(
+            color: Colors.black54,
+            child: PlaybackSidebarToggle(color: Colors.white),
+          ),
         ),
       ),
+      ?PlaybackInfoScope.maybeOf(context)?.buildEdgeToggle(),
     ],
   );
 }

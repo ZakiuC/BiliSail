@@ -1,9 +1,12 @@
 import 'dart:async';
 
+import 'models/app_feedback.dart';
 import 'models/video_access.dart';
+import 'models/message_models.dart';
 import 'models/audio_loudness.dart';
 export 'models/audio_loudness.dart';
 export 'models/video_access.dart';
+export 'models/app_feedback.dart';
 
 enum ApiFailureCategory {
   cancelled,
@@ -94,6 +97,16 @@ final class ApiPage<T> {
   final int? totalCount;
 }
 
+final class ApiSessionPage extends ApiPage<ApiInboxEntry> {
+  const ApiSessionPage(
+    super.items, {
+    required super.hasMore,
+    super.nextCursor,
+    required this.canReadAll,
+  });
+  final bool canReadAll;
+}
+
 final class ApiVideoSummary {
   const ApiVideoSummary({
     required this.bvid,
@@ -114,6 +127,7 @@ final class ApiVideoSummary {
     this.recommendationReason,
     this.recommendationFeedback,
     this.featuredTrackId,
+    this.storyFeedback,
     this.previewCid,
     this.partCount,
     this.access = const ApiVideoAccess(),
@@ -136,6 +150,7 @@ final class ApiVideoSummary {
   final String? recommendationReason;
   final ApiRecommendationFeedback? recommendationFeedback;
   final String? featuredTrackId;
+  final ({String goto, List<ApiAppFeedbackReason> reasons})? storyFeedback;
   final String? previewCid;
   final int? partCount;
   final ApiVideoAccess access;
@@ -401,6 +416,7 @@ final class ApiPlayInfo {
     this.progressive,
     this.isIntentionallySilent = false,
     this.isPreview = false,
+    this.isDrm = false,
     this.voices = const [],
     this.currentLanguage = '',
     this.productionType = 0,
@@ -418,6 +434,9 @@ final class ApiPlayInfo {
 
   /// Whether all DASH audio variants were explicitly absent in the response.
   final bool isIntentionallySilent;
+
+  /// The playback response explicitly identifies protected media.
+  final bool isDrm;
 
   /// The server supplied only a preview clip, not a complete episode.
   final bool isPreview;

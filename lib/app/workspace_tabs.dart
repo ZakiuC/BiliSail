@@ -7,12 +7,16 @@ final class WorkspaceTab {
     required this.location,
     this.pinned = false,
     this.playbackTitle,
+    this.mediaTitle,
   });
 
   final String id;
   final Uri location;
   final bool pinned;
   final String? playbackTitle;
+
+  /// The selected part, episode or feed item can change within one tab.
+  final String? mediaTitle;
 
   bool get isVideo => location.path.startsWith('/video/');
   bool get isPgc => location.path.startsWith('/pgc/');
@@ -275,6 +279,18 @@ final class WorkspaceTabs {
     _playbackTraversal = null;
   }
 
+  void clearMediaTitles() {
+    for (var index = 0; index < _tabs.length; index++) {
+      final tab = _tabs[index];
+      if (tab.playbackTitle == null && tab.mediaTitle == null) continue;
+      _tabs[index] = WorkspaceTab(
+        id: tab.id,
+        location: tab.location,
+        pinned: tab.pinned,
+      );
+    }
+  }
+
   bool movePlaybackHistory(String id, {required bool backwards}) {
     if (id != _activeId && (!_dualMode || id != _playbackId)) return false;
     final tab = _tabs
@@ -433,6 +449,32 @@ final class WorkspaceTabs {
       ..add(_activeId);
   }
 
+  /// Leave the media slot mounted. Selecting it again re-adds the browser
+  /// visit, restoring the exact depth used to order media and page history.
+  bool minimizePlayback(String id) {
+    if (id != activeId || !active.isPlayback) return false;
+    final previous = _dualMode
+        ? _tabs.where((tab) => tab.id == _browseId).firstOrNull
+        : _previousVisit(includePlayback: false, leaving: id);
+    // The root may currently be the autoplay feed. Do not let that feed
+    // immediately take playback away from the newly minimized video.
+    if ((previous == null || previous.isFeatured) && _tabs.first.isFeatured) {
+      _tabs[0] = WorkspaceTab(
+        id: 'home',
+        location: Uri(path: '/'),
+        pinned: true,
+      );
+    }
+    final destination = previous == null || previous.isFeatured
+        ? _tabs.first
+        : previous;
+    _consumeBackThrough(destination.id);
+    _restoreVisit(destination);
+    _browseId = destination.id;
+    _trimHistory();
+    return true;
+  }
+
   /// Back traverses visits, rather than the visual order of the tab strip.
   bool goBack({bool includePlayback = false}) {
     if (!canGoBack) return false;
@@ -529,13 +571,15 @@ final class WorkspaceTabs {
       return false;
     }
     final parameters = {...route.queryParameters}..remove('tab');
+    final location = route.replace(queryParameters: parameters);
     _tabs[index] = WorkspaceTab(
       id: previous.id,
-      location: route.replace(queryParameters: parameters),
+      location: location,
       pinned: previous.pinned,
       playbackTitle: previous.location.path == route.path
           ? previous.playbackTitle
           : null,
+      mediaTitle: previous.location == location ? previous.mediaTitle : null,
     );
     return true;
   }
@@ -558,6 +602,29 @@ final class WorkspaceTabs {
       location: previous.location,
       pinned: previous.pinned,
       playbackTitle: value,
+      mediaTitle: previous.mediaTitle,
+    );
+    return true;
+  }
+
+  /// Unlike a tab label, a window title depends on the complete selection,
+  /// including cid and ep. Never apply a retained preview's metadata.
+  bool updateMediaTitle(String id, String title, {required Uri location}) {
+    final index = _tabs.indexWhere((tab) => tab.id == id);
+    if (index < 0) return false;
+    final previous = _tabs[index];
+    final value = title.trim().isEmpty ? null : title.trim();
+    if ((!previous.isPlayback && !previous.isFeatured) ||
+        previous.location != location ||
+        previous.mediaTitle == value) {
+      return false;
+    }
+    _tabs[index] = WorkspaceTab(
+      id: id,
+      location: location,
+      pinned: previous.pinned,
+      playbackTitle: previous.playbackTitle,
+      mediaTitle: value,
     );
     return true;
   }

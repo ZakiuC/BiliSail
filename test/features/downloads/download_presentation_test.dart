@@ -86,12 +86,13 @@ DownloadTask _task(
   DownloadStatus status, {
   DownloadItem? item,
   int quality = 80,
+  DownloadOutput output = DownloadOutput.separate,
   String scope = 'user:1',
 }) => DownloadTask(
   id: '$index',
   scope: scope,
   item: item ?? _item(index),
-  selection: DownloadSelection(quality: quality),
+  selection: DownloadSelection(quality: quality, output: output),
   status: status,
   directory: '/tmp/offline',
   createdAt: DateTime(2026, 10, 7),
@@ -114,6 +115,7 @@ Future<void> _pump(
   DownloadDirectoryPicker? pickDirectory,
   bool pickerOnly = false,
   Future<void> Function(String)? discardDirectory,
+  bool autoImportToPhotos = false,
   VideoRepository? videos,
   bool television = false,
 }) async {
@@ -125,6 +127,9 @@ Future<void> _pump(
     ProviderScope(
       overrides: [
         downloadRepositoryProvider.overrideWithValue(repository),
+        autoImportDownloadsToPhotosProvider.overrideWithValue(
+          autoImportToPhotos,
+        ),
         publicDownloadStorageProvider.overrideWithValue(storage),
         if (pickDirectory != null)
           downloadDirectoryPickerProvider.overrideWithValue(
@@ -221,6 +226,7 @@ void main() {
         '42',
       ]);
       expect(repository.selection?.output, DownloadOutput.mp4);
+      expect(repository.optionsItemKey, items.last.key);
       expect(source.optionCids, ['42']);
     },
   );
@@ -716,6 +722,7 @@ void main() {
       source,
     );
     final codecField = find.byType(DropdownButton<VideoCodecPreference>);
+    expect(find.textContaining('优先使用所选编码'), findsNothing);
     expect(
       tester.widget<DropdownButton<VideoCodecPreference>>(codecField).value,
       VideoCodecPreference.av1,
@@ -741,10 +748,12 @@ void main() {
       AudioQualityPreference.lossless,
     ]);
     expect(audio.value, AudioQualityPreference.lossless);
+    expect(find.textContaining('优先使用所选编码'), findsOneWidget);
     expect(source.optionCids, ['2']);
     await tester.tap(find.text('开始下载'));
     await tester.pumpAndSettle();
     expect(repository.enqueued.single, hasLength(100));
+    expect(repository.optionsItemKey, _item(2).key);
     expect(repository.selection?.codec, VideoCodecPreference.av1);
     expect(repository.selection?.audioQuality, AudioQualityPreference.lossless);
     expect(repository.selection?.output, DownloadOutput.mp4);
@@ -893,6 +902,28 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(source.optionCids, ['1']);
     await repository.close();
+  });
+
+  testWidgets('a refreshed download card shows the actual video format', (
+    tester,
+  ) async {
+    final task = _task(1, DownloadStatus.downloading, quality: 120);
+    final repository = _DownloadRepository(tasks: [task]);
+    addTearDown(repository.close);
+    await _pump(
+      tester,
+      const DownloadsScreen(),
+      repository,
+      _SourceRepository(),
+    );
+    expect(find.textContaining('4K · H.264'), findsOneWidget);
+    repository.setTasks([
+      task.copyWith(video: (quality: 80, codec: VideoCodecPreference.hevc)),
+    ]);
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('1080P · HEVC'), findsOneWidget);
+    expect(find.textContaining('4K · H.264'), findsNothing);
   });
 
   testWidgets('queue actions and delete cancellation preserve files choice', (
@@ -1117,6 +1148,53 @@ void main() {
     expect(attempts, 2);
   });
 
+  testWidgets(
+    'iOS keeps the Files picker and Photos warning without a manual export action',
+    (tester) async {
+      final merged =
+          _task(
+            1,
+            DownloadStatus.completed,
+            output: DownloadOutput.mp4,
+          ).copyWith(
+            mergedMedia: const DownloadMergedMedia(bytes: 42),
+            photosWarning: '相册未授权',
+          );
+      final repository = _DownloadRepository(tasks: [merged]);
+      addTearDown(repository.close);
+      final released = <String>[];
+      final folder = Directory.systemTemp.absolute.path;
+      await _pump(
+        tester,
+        const DownloadsScreen(allowCustomDirectory: true),
+        repository,
+        _SourceRepository(),
+        size: const Size(390, 760),
+        pickerOnly: true,
+        pickDirectory: (_, _) async => folder,
+        discardDirectory: (selected) async => released.add(selected),
+        autoImportToPhotos: true,
+      );
+      await tester.tap(find.byTooltip('下载设置'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('「文件」'), findsOneWidget);
+      expect(find.byType(TextField).hitTestable(), findsNothing);
+      await tester.tap(find.text('自定义下载目录'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(released, [folder]);
+      expect(repository.current.preferences.directory, isNull);
+      await tester.tap(find.text('已完成'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('相册未授权'), findsOneWidget);
+      expect(find.text('保存到相册'), findsNothing);
+      expect(find.byTooltip('保存到相册'), findsNothing);
+      expect(find.byIcon(Icons.add_photo_alternate_outlined), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('integrated downloads keep tabs and actions on one row', (
     tester,
   ) async {
@@ -1131,6 +1209,7 @@ void main() {
         builder: (_, enabled, _) => PageToolbarLeading(
           leading: null,
           integrated: enabled,
+          centerTabs: true,
           child: const DownloadsScreen(),
         ),
       ),
@@ -1639,6 +1718,12 @@ void main() {
         } else {
           expect(playerConstraints!.maxHeight, closeTo(width * 9 / 16, 0.1));
         }
+        togglePlaybackInfo(tester, findPlaybackInfo('收起离线信息'));
+        await tester.pump();
+        expect(findPlaybackInfo('展开离线信息'), findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        expect(findPlaybackInfo('收起离线信息'), findsOneWidget);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox());
         await repository.close();
@@ -1749,6 +1834,7 @@ final class _DownloadRepository implements DownloadRepository {
   final _stream = StreamController<DownloadQueueState>.broadcast();
   final List<List<DownloadItem>> enqueued = [];
   DownloadSelection? selection;
+  String? optionsItemKey;
   final List<String> paused = [], resumed = [];
   final List<(String, bool)> removed = [];
   Future<DownloadTask>? offlineResult;
@@ -1770,10 +1856,12 @@ final class _DownloadRepository implements DownloadRepository {
   @override
   Future<void> enqueue(
     List<DownloadItem> items,
-    DownloadSelection selection,
-  ) async {
+    DownloadSelection selection, {
+    String? optionsItemKey,
+  }) async {
     enqueued.add(items);
     this.selection = selection;
+    this.optionsItemKey = optionsItemKey;
   }
 
   @override

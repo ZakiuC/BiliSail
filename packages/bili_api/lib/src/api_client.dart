@@ -404,6 +404,7 @@ final class BiliApiClient {
     String path,
     Map<String, String> parameters, {
     required String endpoint,
+    ApiAppProfile profile = ApiAppProfile.phone,
     required String buvid,
     String? accessToken,
     String? appAccountMid,
@@ -413,6 +414,7 @@ final class BiliApiClient {
     const feedPaths = {
       '/x/v2/feed/index',
       '/x/v2/feed/index/story',
+      '/x/v2/view',
       '/x/feed/dislike',
       '/x/feed/dislike/cancel',
     };
@@ -429,12 +431,18 @@ final class BiliApiClient {
         path == '/x/passport-login/oauth2/refresh_token' ||
         path == '/x/passport-login/confirm/refresh';
     final session = sessionRead || sessionWrite;
-    final coin = path == '/x/v2/view/coin/add';
+    final favorite = path == '/x/v3/fav/resource/batch-deal';
+    final triple = path == '/x/v2/view/like/triple';
+    final videoAction =
+        favorite ||
+        triple ||
+        path == '/x/v2/view/like' ||
+        path == '/x/v2/view/coin/add';
     final heartbeat = path == '/x/report/heartbeat/mobile';
     final history = path == '/x/v2/history/report';
     if (!passport &&
         !session &&
-        !coin &&
+        !videoAction &&
         !heartbeat &&
         !history &&
         !feedPaths.contains(path) &&
@@ -445,7 +453,7 @@ final class BiliApiClient {
       throw ArgumentError('Invalid App device identity');
     }
     final feedback = path.startsWith('/x/feed/dislike');
-    if ((feedback || coin || heartbeat || history) &&
+    if ((feedback || videoAction || heartbeat || history) &&
         (accessToken == null || accessToken.isEmpty)) {
       throw ApiFailure(ApiFailureCategory.authentication, endpoint);
     }
@@ -467,24 +475,27 @@ final class BiliApiClient {
     final device = deviceInfo ?? await appDeviceInfo(context: active);
     check();
     final signed = passport
-        ? AndroidPhoneProfile.signQr(parameters, _clock())
-        : AndroidPhoneProfile.sign({
+        ? profile.signQr(parameters, _clock())
+        : profile.sign({
             ...parameters,
             if (accessToken != null && accessToken.isNotEmpty)
               'access_key': accessToken,
           }, _clock());
     final headers = {
       'Accept': 'application/json',
-      'User-Agent': AndroidPhoneProfile.userAgentFor(device),
+      'User-Agent': profile.userAgentFor(device),
       'buvid': buvid,
-      'app-key': AndroidPhoneProfile.appKeyHeader,
+      'app-key': profile.appKeyHeader,
       'env': 'prod',
-      if (coin || history) ...{
+      if (videoAction || history) ...{
         'referer': 'https://www.bilibili.com/',
         'x-bili-aurora-zone': 'sh001',
         if (appAccountMid != null) ...appAccountHeaders(appAccountMid),
-      } else if (path == '/x/v2/feed/index' || path == '/x/v2/feed/index/story')
-        ...AndroidPhoneProfile.recommendationHeaders(
+      } else if (path == '/x/v2/feed/index' ||
+          path == '/x/v2/feed/index/story' ||
+          path == '/x/v2/view' ||
+          feedback && parameters.containsKey('spmid'))
+        ...ApiAppProfile.recommendationHeaders(
           appAccountMid,
           sessionId: _appSessionId,
           traceId: '${_appRandomHex(16)}:${_appRandomHex(8)}:0:0',
@@ -493,14 +504,14 @@ final class BiliApiClient {
     final uri = Uri.https(
       passport || session
           ? 'passport.bilibili.com'
-          : playback || heartbeat || history
+          : playback || heartbeat || history || favorite
           ? 'api.bilibili.com'
           : 'app.bilibili.com',
       path,
     );
     _riskControl.check(uri, endpoint, epoch, _clock());
     ApiHttpResponse response;
-    if (passport || sessionWrite || coin || heartbeat || history) {
+    if (passport || sessionWrite || videoAction || heartbeat || history) {
       final transport = _transport;
       if (transport is! ApiFormTransport) {
         throw ApiFailure(ApiFailureCategory.unavailable, endpoint);
@@ -564,7 +575,8 @@ final class BiliApiClient {
       }
     }
     final value = _decodeJson(response, endpoint);
-    return coin || heartbeat || history || value == null
+    // A triple needs the individual outcomes and actual coin increment.
+    return (videoAction && !triple) || heartbeat || history || value == null
         ? const {}
         : _map(value, endpoint);
   }
@@ -576,6 +588,7 @@ final class BiliApiClient {
     Map<String, String> parameters, {
     required String buvid,
     required String endpoint,
+    required ApiAppProfile profile,
     bool post = true,
     String? referer,
     ApiRequestContext? context,
@@ -613,14 +626,14 @@ final class BiliApiClient {
       'Accept': 'application/json',
       'User-Agent': device == null
           ? webUserAgent
-          : AndroidPhoneProfile.userAgentFor(device),
+          : profile.userAgentFor(device),
       // This Web registration endpoint chooses Geetest 4 when given App buvid
       // headers. Like the reference flow, request its Web/fullpage registration
       // separately, then use that registration's token for the signed SMS form.
       if (!isCaptchaRegistration) ...{
         'buvid': buvid,
         'env': 'prod',
-        'app-key': AndroidPhoneProfile.appKeyHeader,
+        'app-key': profile.appKeyHeader,
         'x-bili-trace-id': '${_appRandomHex(16)}:${_appRandomHex(8)}:0:0',
         'x-bili-aurora-eid': '',
         'x-bili-aurora-zone': '',
@@ -640,7 +653,7 @@ final class BiliApiClient {
               uri,
               fields: isCaptchaRegistration
                   ? parameters
-                  : AndroidPhoneProfile.sign(parameters, _clock()),
+                  : profile.sign(parameters, _clock()),
               headers: headers,
               timeout: budget,
               cancellation: active.cancellation,
@@ -700,10 +713,13 @@ final class BiliApiClient {
       Uri.https(
         'api.bilibili.com',
         '/x/tv/playurl',
-        AppProfile.sign(parameters, _clock()),
+        ApiAppProfile.hd.sign(parameters, _clock()),
       ),
       endpoint,
-      const {'Accept': 'application/json', 'User-Agent': AppProfile.userAgent},
+      {
+        'Accept': 'application/json',
+        'User-Agent': ApiAppProfile.hd.userAgentFor(const AppDeviceInfo()),
+      },
       active,
       epoch,
       maxAttempts: 2,
@@ -861,22 +877,27 @@ final class BiliApiClient {
     return _submitForm(_api.replace(path: path), endpoint, fields, context);
   }
 
-  Future<void> submitVideoCoinForm(
+  Future<Object?> submitVideoCoinForm(
     Map<String, String> fields, {
     required bool captureChallenge,
+    String? tripleBvid,
     String? verifiedToken,
     ApiRequestContext? context,
-  }) async {
-    await _submitForm(
+  }) {
+    if (tripleBvid != null) _validateBvid(tripleBvid);
+    return _submitForm(
       _api.replace(
-        path: '/x/web-interface/coin/add',
+        path: tripleBvid == null
+            ? '/x/web-interface/coin/add'
+            : '/x/web-interface/archive/like/triple',
         queryParameters: verifiedToken == null
             ? null
             : {'token': verifiedToken, 'gaia_vtoken': verifiedToken},
       ),
-      'video_coin',
+      tripleBvid == null ? 'video_coin' : 'video_triple',
       {...fields, 'tk': ?verifiedToken},
       context,
+      videoBvid: tripleBvid,
       captureCoinChallenge: captureChallenge && verifiedToken == null,
     );
   }
@@ -953,7 +974,6 @@ final class BiliApiClient {
   }) {
     if (!const {
       _messageSendPath,
-      '/session_svr/v1/session_svr/update_ack',
       '/session_svr/v1/session_svr/set_top',
       '/session_svr/v1/session_svr/remove_session',
       '/link_setting/v1/link_setting/set_msg_dnd',
@@ -987,6 +1007,69 @@ final class BiliApiClient {
     );
   }
 
+  /// Opening these first pages can advance the server's last-view time.
+  /// A lost GET response is not safe to replay.
+  Future<Map<String, Object?>> openMessageList(
+    String path,
+    String endpoint, {
+    Map<String, String>? query,
+    ApiRequestContext? context,
+  }) async {
+    const fans = '/x/relation/followers/Unread/detail';
+    if (!const {
+      fans,
+      '/x/msgfeed/like',
+      '/x/msgfeed/reply',
+      '/x/msgfeed/at',
+    }.contains(path)) {
+      throw ArgumentError('Invalid message list');
+    }
+    final response = await _request(
+      Uri.https('api.bilibili.com', path, query),
+      endpoint,
+      context,
+      maxAttempts: 1,
+      readOnly: false,
+      referer: path == fans
+          ? 'https://www.bilibili.com/h5/follow/newFans'
+          : 'https://message.bilibili.com/',
+    );
+    return _map(_decodeJson(response, endpoint), endpoint);
+  }
+
+  /// WBI key acquisition is read-only. The signed GET changes the read
+  /// cursor, so it must never go through the retrying WBI read pipeline.
+  Future<void> acknowledgeSession(
+    Map<String, String> fields, {
+    ApiRequestContext? context,
+  }) async {
+    const endpoint = 'message_mark_read';
+    final uri = Uri.https(
+      'api.vc.bilibili.com',
+      '/session_svr/v1/session_svr/update_ack',
+    );
+    final active = boundedReadContext(context);
+    final csrf = _mutationCredentials(uri, endpoint).csrf;
+    final query = await _signed({
+      ...fields,
+      'csrf': csrf,
+      'csrf_token': csrf,
+    }, active);
+    if (active.sessionEpoch != _sessionProvider?.sessionEpoch ||
+        csrf != _mutationCredentials(uri, endpoint).csrf) {
+      throw const ApiFailure(ApiFailureCategory.cancelled, endpoint);
+    }
+    final response = await _request(
+      uri.replace(queryParameters: query),
+      endpoint,
+      active,
+      maxAttempts: 1,
+      readOnly: false,
+      referer: 'https://message.bilibili.com/',
+    );
+    _decodeJson(response, endpoint);
+  }
+
   /// The message site's read acknowledgement uses a single authenticated GET.
   Future<void> acknowledgeSystemNotifications(
     String cursor, {
@@ -1002,14 +1085,7 @@ final class BiliApiClient {
     // but never replay an uncertain acknowledgement.
     final response = await _request(
       uri.replace(
-        queryParameters: {
-          'cursor': cursor,
-          'has_up': '0',
-          'build': '0',
-          'mobi_app': 'web',
-          'csrf': credentials.csrf,
-          'csrf_token': credentials.csrf,
-        },
+        queryParameters: {'cursor': cursor, 'csrf': credentials.csrf},
       ),
       endpoint,
       context,
@@ -1180,6 +1256,7 @@ final class BiliApiClient {
     ({Uint8List bytes, String mimeType})? upload,
     Map<String, String>? wbiParameters,
     bool captureCoinChallenge = false,
+    String? videoBvid,
   }) async {
     final live = uri.host == 'api.live.bilibili.com';
     final message = uri.host == 'api.vc.bilibili.com';
@@ -1230,6 +1307,8 @@ final class BiliApiClient {
             ? 'https://live.bilibili.com/'
             : space
             ? 'https://space.bilibili.com/${fields['mid']}/'
+            : videoBvid != null
+            ? 'https://www.bilibili.com/video/$videoBvid'
             : 'https://www.bilibili.com/',
         'Origin': message
             ? 'https://message.bilibili.com'
@@ -1394,9 +1473,7 @@ final class BiliApiClient {
     ApiRequestContext? context,
   }) async {
     _validateCommentId(aid);
-    if (cursor != null && (cursor.isEmpty || cursor.length > 4096)) {
-      throw ArgumentError.value(cursor, 'cursor');
-    }
+    _validateCommentCursor(cursor);
     const endpoint = 'video_comments';
     final data = await _wbiJson(
       '/x/v2/reply/wbi/main',
@@ -1417,22 +1494,37 @@ final class BiliApiClient {
       endpoint,
       includePinned: cursor == null,
     );
+    return _commentCursorPage(data, items, endpoint);
+  }
+
+  static void _validateCommentCursor(String? cursor) {
+    if (cursor != null && (cursor.isEmpty || cursor.length > 4096)) {
+      throw ArgumentError.value(cursor, 'cursor');
+    }
+  }
+
+  ApiCommentPage _commentCursorPage(
+    Map<String, Object?> data,
+    List<ApiVideoComment> items,
+    String endpoint, {
+    int? totalCount,
+  }) {
     final paging = _map(data['cursor'], endpoint);
     final isEnd = _bool(paging['is_end']);
     if (isEnd == null) {
-      throw const ApiFailure(ApiFailureCategory.protocol, endpoint);
+      throw ApiFailure(ApiFailureCategory.protocol, endpoint);
     }
     final hasMore = !isEnd && items.isNotEmpty;
     final next = _optionalMap(paging['pagination_reply'])?['next_offset'];
     if (hasMore && (next is! String || next.isEmpty || next.length > 4096)) {
-      throw const ApiFailure(ApiFailureCategory.protocol, endpoint);
+      throw ApiFailure(ApiFailureCategory.protocol, endpoint);
     }
     return ApiCommentPage(
       List.unmodifiable(items),
       upperMid: _userMid(_commentMap(data['upper'])['mid']),
       hasMore: hasMore,
       nextCursor: hasMore ? next as String : null,
-      totalCount: _count(paging['all_count']),
+      totalCount: totalCount ?? _count(paging['all_count']),
     );
   }
 
@@ -1569,6 +1661,90 @@ final class BiliApiClient {
     return root;
   }
 
+  static const _commentPageSize = 20;
+
+  /// Ordinary thread browsing. Message jumps use [getVideoReplies] in the
+  /// original forward page order so the addressed page stays meaningful.
+  Future<ApiCommentPage> getVideoRepliesByCursor(
+    String aid,
+    String rootId, {
+    required ApiCommentSort sort,
+    required int replyCount,
+    String? cursor,
+    int commentType = 1,
+    ApiRequestContext? context,
+  }) async {
+    _validateCommentCursor(cursor);
+    if (sort == ApiCommentSort.latest) {
+      // Both Web time modes return oldest first. Start at the tail and walk
+      // backwards, correcting a stale preview count once on the first read.
+      int lastPage(int count) => max(0, count - 1) ~/ _commentPageSize + 1;
+      var page = cursor == null ? lastPage(replyCount) : int.tryParse(cursor);
+      if (page == null || page < 1) throw ArgumentError.value(cursor, 'cursor');
+      final active = boundedReadContext(context);
+      final budget = _ReadAttemptBudget();
+      Future<ApiCommentPage> read(int number) => _comments(
+        aid,
+        number,
+        rootId: rootId,
+        commentType: commentType,
+        context: active,
+        attemptBudget: budget,
+      );
+      var result = await read(page);
+      final tail = lastPage(result.totalCount ?? replyCount);
+      if (cursor == null && page != tail) {
+        page = tail;
+        result = await read(page);
+      }
+      final hasMore = page > 1 && result.items.isNotEmpty;
+      return ApiCommentPage(
+        List.unmodifiable(result.items.reversed),
+        upperMid: result.upperMid,
+        totalCount: result.totalCount,
+        hasMore: hasMore,
+        nextCursor: hasMore ? '${page - 1}' : null,
+      );
+    }
+
+    _validateCommentId(aid);
+    _validateCommentId(rootId);
+    _validateCommentType(commentType);
+    const endpoint = 'video_replies';
+    final data = await _json(
+      _api.replace(
+        path: '/x/v2/reply/detail',
+        queryParameters: {
+          'oid': aid,
+          'type': '$commentType',
+          'root': rootId,
+          'mode': '3',
+          'ps': '$_commentPageSize',
+          'pagination_str': jsonEncode({'offset': cursor ?? ''}),
+        },
+      ),
+      endpoint,
+      context,
+    );
+    final root = _map(data['root'], endpoint);
+    if (_id(root['rpid_str'] ?? root['rpid'], endpoint) != rootId ||
+        _id(root['oid_str'] ?? root['oid'], endpoint) != aid ||
+        _requiredInt(root['type'], endpoint) != commentType) {
+      throw const ApiFailure(ApiFailureCategory.protocol, endpoint);
+    }
+    final items = _commentPageItems(
+      {'upper': data['upper'], 'replies': root['replies']},
+      endpoint,
+      includePinned: false,
+    );
+    return _commentCursorPage(
+      data,
+      items,
+      endpoint,
+      totalCount: _count(root['rcount']),
+    );
+  }
+
   Future<ApiCommentPage> getVideoReplies(
     String aid,
     String rootId, {
@@ -1590,6 +1766,7 @@ final class BiliApiClient {
     String? rootId,
     int commentType = 1,
     ApiRequestContext? context,
+    _ReadAttemptBudget? attemptBudget,
   }) async {
     _validateCommentId(aid);
     _validateCommentType(commentType);
@@ -1603,7 +1780,7 @@ final class BiliApiClient {
           'oid': aid,
           'type': '$commentType',
           'pn': '$page',
-          'ps': '20',
+          'ps': '$_commentPageSize',
           'root': ?rootId,
           if (rootId == null) 'sort': sort == ApiCommentSort.hot ? '1' : '0',
           if (rootId == null) 'nohot': '1',
@@ -1611,6 +1788,7 @@ final class BiliApiClient {
       ),
       endpoint,
       context,
+      attemptBudget: attemptBudget,
     );
     final items = _commentPageItems(
       data,
@@ -2473,6 +2651,7 @@ final class BiliApiClient {
 
   Future<ApiPage<ApiVideoSummary>> getStoryFeatured({
     required int batch,
+    ApiAppProfile profile = ApiAppProfile.phone,
     required String buvid,
     String? accessToken,
     String? appAccountMid,
@@ -2506,17 +2685,18 @@ final class BiliApiClient {
           'from_spmid': fromSpmid,
           'spmid': spmid,
         },
-        'build': AndroidPhoneProfile.build,
-        'mobi_app': AndroidPhoneProfile.mobiApp,
+        'build': profile.build,
+        'mobi_app': profile.mobiApp,
         'platform': 'android',
         'network': device.network,
-        'statistics': AndroidPhoneProfile.statistics,
+        'statistics': profile.statistics,
         'aid': ?aid,
         'bvid': ?bvid,
         'cid': ?cid,
         'trackid': ?trackId,
       },
       endpoint: 'story_featured',
+      profile: profile,
       buvid: buvid,
       accessToken: accessToken,
       appAccountMid: appAccountMid,
@@ -2563,6 +2743,7 @@ final class BiliApiClient {
         _videoSummary({
           ...entry,
           'bvid': id,
+          'aid': aid,
           'cid': cid,
           if (mobile) 'pic': entry['cover'],
         }, endpoint),
@@ -3122,6 +3303,7 @@ final class BiliApiClient {
     return ApiPlayInfo(
       duration: Duration(milliseconds: durationMs),
       dashVideo: List.unmodifiable(videos),
+      isDrm: data['is_drm'] == true || _int(data['is_drm']) == 1,
       loudness: ApiAudioLoudness.parse(data['volume']),
       dashAudio: List.unmodifiable(audios),
       isIntentionallySilent: silent,
@@ -3162,6 +3344,7 @@ final class BiliApiClient {
       dashVideo: const [],
       dashAudio: const [],
       acceptQuality: List.unmodifiable([quality]),
+      isDrm: data['is_drm'] == true || _int(data['is_drm']) == 1,
       progressive: ApiMediaTrack(
         id: quality,
         url: url,
@@ -4142,7 +4325,16 @@ final class BiliApiClient {
           id,
         _ => null,
       },
-      recommendationFeedback: endpoint == 'recommended'
+      storyFeedback: endpoint == 'story_featured'
+          ? (
+              goto: data['goto'] == 'av' || data['goto'] == 'vertical_av'
+                  ? '${data['goto']}'
+                  : '${data['card_goto']}',
+              reasons: ApiAppFeedbackReason.forVideo(data),
+            )
+          : null,
+      recommendationFeedback:
+          endpoint == 'recommended' || endpoint == 'desktop_featured'
           ? _recommendationFeedback(data, owner)
           : null,
     );

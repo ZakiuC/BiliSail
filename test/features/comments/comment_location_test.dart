@@ -81,6 +81,14 @@ void main() {
       ]);
       await controller.loadReplies();
       expect(repository.replyPages, [4]);
+      expect(repository.replySorts, [null]);
+      expect(container.read(provider).activeSort, isNull);
+      await controller.toggleReplyTimeSort();
+      expect(repository.replyPages, [4, 1]);
+      expect(repository.replySorts, [null, CommentSort.earliest]);
+      expect(container.read(provider).focusedCommentId, isNull);
+      expect(container.read(provider).replyItems, isEmpty);
+      expect(container.read(provider).openRoot, same(_root));
       controller.closeReplies();
       expect(container.read(provider).focusedCommentId, isNull);
     },
@@ -186,6 +194,62 @@ void main() {
     },
   );
 
+  test(
+    'earliest reads forward from page one and latest reads from the tail',
+    () async {
+      final transport = _Transport((uri) {
+        final page = uri.queryParameters['pn'];
+        return {
+          'page': {'count': 42, 'size': 20},
+          'replies': [_comment('${page}1'), _comment('${page}2')],
+        };
+      });
+      final requests = ApiRequests();
+      final api = BiliApiClient(
+        transport: transport,
+        sessionProvider: requests,
+      );
+      addTearDown(api.close);
+      final data = ApiCommentsRepository(
+        api,
+        requests,
+        accountScope: () => 'guest',
+      );
+      for (final sort in [CommentSort.earliest, CommentSort.latest]) {
+        String? cursor;
+        final ids = <String>[];
+        for (var page = 1; page <= 3; page++) {
+          final result = await data.replies(
+            '170001',
+            _root,
+            page,
+            RequestCancellation(),
+            sort: sort,
+            cursor: cursor,
+          );
+          ids.addAll(result.items.map((entry) => entry.id));
+          cursor = result.nextCursor;
+          expect(result.hasMore, page < 3);
+        }
+        const forward = ['11', '12', '21', '22', '31', '32'];
+        expect(ids, sort == CommentSort.earliest ? forward : forward.reversed);
+        expect(cursor, isNull);
+      }
+      expect(
+        transport.uris.map((uri) => uri.path),
+        everyElement('/x/v2/reply/reply'),
+      );
+      expect(transport.uris.map((uri) => uri.queryParameters['pn']), [
+        '1',
+        '2',
+        '3',
+        '3',
+        '2',
+        '1',
+      ]);
+    },
+  );
+
   for (final found in [true, false]) {
     test(
       'repository directly locates beyond 500 replies found=$found',
@@ -287,6 +351,7 @@ class _Repository extends Fake
   int sessionEpoch = 1;
   int locates = 0;
   final replyPages = <int>[];
+  final replySorts = <CommentSort?>[];
   Completer<LocatedCommentThread>? pending;
   RequestCancellation? cancellation;
   Object? failure;
@@ -315,11 +380,14 @@ class _Repository extends Fake
   @override
   Future<CommentPage> replies(
     String oid,
-    String rootId,
+    CommentEntry thread,
     int page,
-    RequestCancellation cancellation,
-  ) async {
+    RequestCancellation cancellation, {
+    required CommentSort? sort,
+    String? cursor,
+  }) async {
     replyPages.add(page);
+    replySorts.add(sort);
     return const CommentPage(items: [], hasMore: false);
   }
 }

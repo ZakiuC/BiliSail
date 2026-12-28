@@ -4,6 +4,10 @@ BiliSail 自有源码采用 [GNU General Public License v3.0](LICENSE)（`GPL-3.
 
 Android 的杜比音轨使用 Google AndroidX Media3 ExoPlayer 1.9.2（Apache License 2.0）调用系统媒体组件。播放所需的杜比解码器由设备提供。[AndroidX Media3 源码和许可](https://github.com/androidx/media/tree/1.9.2)
 
+iOS 在同一 MIT 许可的 media_kit_video 构建副本中应用[画中画补丁](tool/media-kit-patches/ios.patch)。[项目自有桥接](ios/native/PictureInPicture.swift)将 libmpv 已完成的像素缓冲交给系统 AVKit，后台期间使用软件渲染上下文。没有新增播放器依赖。
+
+Android 在 [media_kit_video 的构建副本](https://github.com/CKopoer/media-kit/tree/679e6c07ae560a1cafde48f1a671de99b29d3891/media_kit_video)（MIT）应用[首帧与取帧补丁](tool/media-kit-patches/android.patch)。解码直出和 Media3 共用项目自有的 [Surface 截图实现](android/patches/media_kit/VideoFrameCapture.java)，调用系统 PixelCopy，无新增第三方库。
+
 ## 2026-11-23 播放组件
 
 当前使用 MIT 许可的 Predidit/media-kit 基线，CKopoer 分支更新 Windows 两个目标的 Native Assets 归档，应用在构建副本中应用设备生命周期修复。Windows 分发目录随附对应版本的构建配置、源码标识和子依赖声明。下文的旧 SDK 构建选项和许可描述对应各自日期的历史二进制。[固定资产清单](https://github.com/CKopoer/media-kit/blob/3493e859fe70dff908ba2fb4070162962f449ef2/media_kit/hook/native_bundles.json) · [Windows 归档与构建来源](windows/native/PREDIDIT_SOURCE.md)
@@ -132,5 +136,7 @@ PiliPlus 应用为 GPLv3，本次仅参考其配置与职责，未复制应用�
 media_kit 的 Dart 包许可不能替代 mpv、FFmpeg、ANGLE 和其子依赖的分发条件。当前仅生成用户本机可运行预览，尚未对外发布、签名或宣称许可审核完成。Android/macOS 原生来源及预期校验在 [媒体包验证](docs/validation/media-packages.md)；未构建下载的资产不能记为已校验。
 
 ## Apple HDR 视频与 JOC 验证依赖
+
+iOS 在 [Darwin 构建配方 2c868b30](https://github.com/CKopoer/libmpv-darwin-build/tree/2c868b307e361711f705843dd27e842a275a4f11/bilisail) 的基础上重建 [mpv 41f6a645](https://github.com/mpv-player/mpv/tree/41f6a645068483470267271e1d09966ca3b9f413)。[共享会话补丁](ios/native/mpv/shared-session.patch)使 AudioUnit 与 JOC 均沿用应用配置的混音选项。[硬件帧截图补丁](ios/native/mpv/screenshot-hardware-frame.patch)来自 [mpv 上游提交 c66204b6](https://github.com/mpv-player/mpv/commit/c66204b69ba201cf6611daae7e515442eed4b9cd)。两份补丁均按 LGPL-2.1-or-later 分发。[构建脚本](tool/prepare_ios_mpv.py)固定源码提交和 SHA-256，静态依赖沿用配方中的清单。分发时保留对应版本的脚本、补丁、上游源码和许可。
 
 macOS、iOS 应用嵌入固定的 Mpv 动态框架，包含 FFmpeg、libplacebo 和 MoltenVK。发布归档附组件来源、固定摘要和重建配方。许可文本以 `MediaLicenses.txt` 随应用资源分发。[Apple 原生依赖](https://github.com/CKopoer/libmpv-darwin-build/releases/tag/apple-videotoolbox-dovi-2026-12-03) · [组件许可](apple/MediaLicenses.txt)

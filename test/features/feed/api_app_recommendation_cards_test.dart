@@ -9,6 +9,7 @@ import 'package:bilisail/core/network/api_requests.dart';
 import 'package:bilisail/core/platform/external_links.dart';
 import 'package:bilisail/core/storage/app_database.dart';
 import 'package:bilisail/core/storage/credential_store.dart';
+import 'package:bilisail/domain/app_failure.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
 import 'package:bilisail/domain/responsive_layout_settings.dart';
 import 'package:bilisail/domain/video.dart';
@@ -17,6 +18,7 @@ import 'package:bilisail/features/auth/domain/app_session_credentials.dart';
 import 'package:bilisail/features/auth/domain/auth_repository.dart';
 import 'package:bilisail/features/feed/application/feed_controller.dart';
 import 'package:bilisail/features/feed/data/api_feed_repository.dart';
+import 'package:bilisail/features/feed/data/api_home_repository.dart';
 import 'package:bilisail/features/feed/data/app_recommendation_identity_store.dart';
 import 'package:bilisail/features/feed/domain/home_channel.dart';
 import 'package:bilisail/features/feed/presentation/feed_video_grid.dart';
@@ -78,6 +80,320 @@ void main() {
     await changes.close();
     await database.close();
   });
+
+  test('guest Web, desktop, featured and live reads isolate even WBI and device setup', () async {
+    final source = BiliApiClient(
+      transport: transport,
+      sessionProvider: repository.requests,
+      prepareWebRequests: true,
+      loadWebDevice: () async => {'buvid3': 'web-device', 'buvid4': 'device4'},
+    );
+    addTearDown(source.close);
+    source.cookieJar.receive(Uri.https('api.bilibili.com'), [
+      'SESSDATA=fixture; Domain=.bilibili.com; Path=/; Secure',
+      'DedeUserID=7; Domain=.bilibili.com; Path=/; Secure',
+    ]);
+    final guest = ApiFeedRepository.guest(
+      source,
+      repository.requests,
+      appIdentity: identity,
+      transport: transport,
+    );
+    addTearDown(guest.api.close);
+    transport.webEntries = [
+      {
+        'bvid': 'BV17x411w7KC',
+        'id': 42,
+        'goto': 'av',
+        'cid': 19,
+        'track_id': 'sample',
+        'title': '推荐',
+      },
+    ];
+    final web = await guest.loadFeed(
+      page: 1,
+      categoryId: null,
+      cancellation: RequestCancellation(),
+    );
+    final desktop = await guest.loadDesktopRecommendations(
+      page: 1,
+      cancellation: RequestCancellation(),
+    );
+    expect(web.items.single.recommendationCard?.asGuest, isTrue);
+    expect(desktop.items.single.recommendationCard?.asGuest, isTrue);
+    await guest.loadFeatured(
+      source: FeaturedSource.desktop,
+      batch: 1,
+      refresh: false,
+      cancellation: RequestCancellation(),
+    );
+    await ApiHomeRepository(
+      HomeClient(guest.api),
+      repository.requests,
+      accountScope: () => 'user:7',
+    ).load(
+      (
+        channel: HomeChannel.live,
+        section: '推荐',
+        scope: 'user:7',
+        folderId: null,
+      ),
+      page: 1,
+      cancellation: RequestCancellation(),
+    );
+    expect(transport.uris.map((uri) => uri.path), [
+      '/x/internal/gaia-gateway/ExClimbWuzhi',
+      '/x/web-interface/nav',
+      '/x/web-interface/index/top/feed/rcmd',
+      '/x/web-interface/wbi/index/top/feed/rcmd',
+      '/x/web-interface/wbi/index/top/feed/rcmd',
+      '/xlive/web-interface/v1/index/getList',
+    ]);
+    for (final headers in transport.headers) {
+      expect(headers['Cookie'], contains('buvid3=web-device'));
+      expect(headers['Cookie'], isNot(contains('SESSDATA')));
+      expect(headers['Cookie'], isNot(contains('DedeUserID')));
+    }
+    await source.getRecommended();
+    expect(transport.headers.last['Cookie'], contains('SESSDATA=fixture'));
+  });
+
+  test('guest App and seeded Story requests use only the device, even on later batches', () async {
+    final guest = ApiFeedRepository.guest(
+      api,
+      repository.requests,
+      appIdentity: identity,
+      transport: transport,
+    );
+    addTearDown(guest.api.close);
+    transport.entries = [
+      _entry('av', uri: 'bilibili://video/170001?trackid=guest'),
+    ];
+    final page = await guest.loadAppRecommendations(
+      request: const AppRecommendationRequest(),
+      cancellation: RequestCancellation(),
+    );
+    expect(page.items.single.recommendationCard?.asGuest, isTrue);
+    expect(
+      page.items.single.recommendationPlayback?.appIdentityRevision,
+      isNull,
+    );
+    for (final batch in [1, 2]) {
+      await guest.loadFeatured(
+        source: FeaturedSource.mobile,
+        batch: batch,
+        refresh: false,
+        seed: (
+          video: const VideoId('BV17x411w7KC'),
+          cid: '99',
+          aid: '170001',
+          trackId: 'account-track',
+          storyCard: (
+            from: 7,
+            fromSpmid: 'tm.recommend.0.0',
+            requestFrom: 0,
+            goto: 'av',
+            storyParam: 'account-param',
+          ),
+        ),
+        cancellation: RequestCancellation(),
+      );
+      final query = transport.uris.last.queryParameters;
+      expect(query['bvid'], 'BV17x411w7KC');
+      expect(query['cid'], '99');
+      expect(query['trackid'], isNull);
+      expect(query['story_param'], isEmpty);
+    }
+    for (final uri in transport.uris) {
+      expect(uri.queryParameters, isNot(contains('access_key')));
+    }
+    for (final headers in transport.headers) {
+      expect(headers['buvid'], _device);
+      expect(headers['Cookie'], isNull);
+      expect(headers['x-bili-mid'], isNull);
+      expect(headers['x-bili-aurora-eid'], isEmpty);
+    }
+    await repository.loadAppRecommendations(
+      request: const AppRecommendationRequest(),
+      cancellation: RequestCancellation(),
+    );
+    expect(transport.uris.last.queryParameters['access_key'], 'fixture-token');
+    expect(transport.headers.last['x-bili-mid'], '7');
+  });
+
+  test(
+    'Story keeps the selected channel and separates overlapping feedback IDs',
+    () async {
+      transport.storyEntries = [
+        {
+          ..._entry('vertical_av', param: '170001'),
+          'track_id': 'story +&',
+          'goto': 'vertical_av',
+          'dislike_reasons_v3': {
+            'dislike': {
+              'items': [
+                for (final tag in [17, 23])
+                  {
+                    'id': 3,
+                    'title': '不看频道',
+                    'sub_title': '#$tag#',
+                    'tag_id': tag,
+                    'rid': 9,
+                    'upper_mid': 52,
+                    'action_type': 1,
+                    'toast': '已反馈',
+                  },
+              ],
+            },
+            'feedback': {
+              'items': [
+                {'id': 3, 'title': '内容不适'},
+              ],
+            },
+          },
+        },
+      ];
+      final page = await repository.loadFeatured(
+        source: FeaturedSource.mobile,
+        batch: 1,
+        refresh: false,
+        cancellation: RequestCancellation(),
+      );
+      final card = page.items.single.recommendationFeedback!;
+      final options = await repository.videoFeedback(
+        aid: card.aid,
+        ownerMid: card.ownerMid,
+        trackId: card.trackId,
+        fromSpmid: '',
+        story: true,
+        storyCard: card,
+        cancellation: RequestCancellation(),
+      );
+      expect(options, same(card));
+      expect(transport.uris, hasLength(1));
+      expect(card.reasons.map((r) => r.name), [
+        '不看频道 #17#',
+        '不看频道 #23#',
+        '内容不适',
+      ]);
+      final selected = card.selectReason(card.reasons[1]);
+      expect(selected.selectedReason?.toast, '已反馈');
+      await repository.rejectRecommendation(
+        selected,
+        cancellation: RequestCancellation(),
+      );
+      final uri = transport.uris.last;
+      expect(uri.path, '/x/feed/dislike');
+      expect(uri.queryParameters, containsPair('id', '170001'));
+      expect(uri.queryParameters['goto'], 'vertical_av');
+      expect(uri.queryParameters['track_id'], 'story +&');
+      expect(
+        uri.queryParameters['spmid'],
+        'main.ugc-video-detail-vertical.0.0',
+      );
+      expect(uri.queryParameters['mid'], '52');
+      expect(uri.queryParameters['tag_id'], '23');
+      expect(uri.queryParameters['rid'], '9');
+      expect(uri.queryParameters['reason_id'], '3');
+      expect(uri.queryParameters['feedback_id'], isNull);
+      expect(transport.headers.last['Cookie'], isNull);
+      await repository.rejectRecommendation(
+        card.selectReason(card.reasons.last),
+        cancellation: RequestCancellation(),
+      );
+      expect(transport.uris.last.queryParameters['feedback_id'], '3');
+      expect(transport.uris.last.queryParameters['reason_id'], isNull);
+      expect(transport.uris.last.queryParameters['tag_id'], isNull);
+    },
+  );
+
+  test('details read reasons on demand, preserving uploader and origin for one write', () async {
+    final card = await repository.videoFeedback(
+      aid: '170001',
+      ownerMid: '52',
+      trackId: 'detail',
+      story: false,
+      fromSpmid: 'tm.recommend.0.0',
+      cancellation: RequestCancellation(),
+    );
+    expect(transport.uris.single.path, '/x/v2/view');
+    expect(transport.uris.single.queryParameters['aid'], '170001');
+    expect(card.reasons.single.name, '不看作者');
+    final selected = card.selectUploader()!;
+    await repository.rejectRecommendation(
+      selected,
+      cancellation: RequestCancellation(),
+    );
+    final query = transport.uris.last.queryParameters;
+    expect(transport.uris.length, 2);
+    expect(query['mid'], '52');
+    expect(query['reason_id'], '4');
+    expect(query['spmid'], 'united.player-video-detail.0.0');
+    expect(query['from_spmid'], 'tm.recommend.0.0');
+    expect(query['goto'], 'av');
+    expect(query['track_id'], 'detail');
+    expect(transport.headers.last['x-bili-mid'], '7');
+    expect(transport.headers.last['Cookie'], isNull);
+    await repository.undoRecommendationFeedback(
+      selected,
+      cancellation: RequestCancellation(),
+    );
+    final undo = transport.uris.last;
+    expect(undo.path, '/x/feed/dislike/cancel');
+    expect(undo.queryParameters['id'], '170001');
+    expect(undo.queryParameters['track_id'], 'detail');
+    expect(undo.queryParameters['reason_id'], isNull);
+    expect(undo.queryParameters['feedback_id'], isNull);
+  });
+
+  test(
+    'a different video in the reason response cannot supply feedback',
+    () async {
+      await expectLater(
+        repository.videoFeedback(
+          aid: '170002',
+          ownerMid: '52',
+          trackId: '',
+          story: true,
+          fromSpmid: '',
+          cancellation: RequestCancellation(),
+        ),
+        throwsA(
+          isA<AppFailure>().having(
+            (error) => error.kind,
+            'kind',
+            AppFailureKind.protocol,
+          ),
+        ),
+      );
+      expect(transport.uris.single.path, '/x/v2/view');
+    },
+  );
+
+  test(
+    'Cookie-only users get Web options before any App feedback attempt',
+    () async {
+      final legacy = ApiFeedRepository(api, repository.requests);
+      final options = await legacy.videoFeedback(
+        aid: '170001',
+        ownerMid: '52',
+        trackId: 'story',
+        story: true,
+        fromSpmid: '',
+        storyCard: RecommendationFeedback.app(
+          aid: '170001',
+          ownerMid: '52',
+          reasons: const [],
+          identityRevision: 0,
+        ),
+        cancellation: RequestCancellation(),
+      );
+      expect(options.source, RecommendationSource.web);
+      expect(options.trackId, 'story');
+      expect(options.selectUploader()?.ownerMid, '52');
+      expect(transport.uris, isEmpty);
+    },
+  );
 
   test(
     'Story keeps card context but sends entry fields only on the first pull',
@@ -537,6 +853,57 @@ void main() {
     expect((pc.source, pc.freshType), (RecommendationSource.desktop, 0));
   });
   test(
+    'uploader filtering uses video names across sources and skips card labels',
+    () async {
+      transport.entries = [
+        {
+          ..._entry('av'),
+          'args': {'up_name': '系列作者'},
+        },
+        {
+          ..._entry('vertical_av'),
+          'up_args': {'up_name': '系列作者'},
+        },
+        _entry('av'),
+        _entry('bangumi'),
+        _entry('picture', uri: 'bilibili://video/170001'),
+      ];
+      transport.webEntries = [
+        {
+          'bvid': 'BV17x411w7KC',
+          'title': '推荐',
+          'owner': {'name': '系列作者'},
+        },
+      ];
+      final app = await repository.loadAppRecommendations(
+        request: const AppRecommendationRequest(),
+        cancellation: RequestCancellation(),
+      );
+      final web = await repository.loadFeed(
+        page: 1,
+        categoryId: null,
+        cancellation: RequestCancellation(),
+      );
+      final desktop = await repository.loadDesktopRecommendations(
+        page: 1,
+        cancellation: RequestCancellation(),
+      );
+      final filter = RecommendationFilter(
+        RecommendationSettings(uploaderKeywords: ['系列']),
+      );
+      bool allows(VideoSummary video) =>
+          filter.allows(video, RecommendationSurface.recommended);
+      expect(app.items.map(allows), [false, false, true, true, true]);
+      expect(allows(web.items.single), isFalse);
+      expect(allows(desktop.items.single), isFalse);
+      expect(
+        transport.uris.where((uri) => uri.path.endsWith('/view')),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
     'Web and App recommendation mappings preserve publication timestamps',
     () async {
       const seconds = 1793505600;
@@ -811,10 +1178,21 @@ final class _Secure implements CredentialStore {
   Future<void> delete() async {}
 }
 
-final class _Transport implements ApiTransport {
+final class _Transport implements ApiTransport, ApiJsonTransport {
   List<Map<String, Object?>> entries = [];
+  List<Map<String, Object?>> storyEntries = [];
   List<Map<String, Object?>> webEntries = [];
   final uris = <Uri>[];
+  final headers = <Map<String, String>>[];
+  @override
+  Future<ApiHttpResponse> postJson(
+    Uri uri, {
+    required Map<String, Object?> body,
+    required Map<String, String> headers,
+    required Duration timeout,
+    ApiCancellation? cancellation,
+  }) =>
+      get(uri, headers: headers, timeout: timeout, cancellation: cancellation);
   @override
   Future<ApiHttpResponse> get(
     Uri uri, {
@@ -823,6 +1201,7 @@ final class _Transport implements ApiTransport {
     ApiCancellation? cancellation,
   }) async {
     uris.add(uri);
+    this.headers.add(headers);
     return ApiHttpResponse(
       200,
       Uint8List.fromList(
@@ -830,8 +1209,19 @@ final class _Transport implements ApiTransport {
           jsonEncode({
             'code': 0,
             'data': switch (uri.path) {
+              '/xlive/web-interface/v1/index/getList' => {
+                'recommend_room_list': [],
+              },
               '/x/v2/feed/index' => {'items': entries},
-              '/x/v2/feed/index/story' => {'items': []},
+              '/x/v2/feed/index/story' => {'items': storyEntries},
+              '/x/v2/view' => {
+                'aid': 170001,
+                'dislike_reasons_v2': {
+                  'reasons': [
+                    {'id': 4, 'mid': 52, 'name': '不看作者'},
+                  ],
+                },
+              },
               '/x/web-interface/nav' => {
                 'wbi_img': {
                   'img_url': 'https://i0.hdslb.com/bfs/wbi/${'a' * 32}.png',

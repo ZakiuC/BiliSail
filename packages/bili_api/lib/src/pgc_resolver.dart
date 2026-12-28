@@ -438,6 +438,7 @@ ApiPlayInfo parsePgcPlayInfo(Map<String, Object?> data) {
       : (seconds * 1000).round();
   return ApiPlayInfo(
     pgcSkipSegments: _skipSegments(node, durationMs),
+    isDrm: node['is_drm'] == true || _int(node['is_drm']) == 1,
     duration: Duration(milliseconds: durationMs.clamp(0, 86400000)),
     dashVideo: List<ApiMediaTrack>.unmodifiable(videos),
     loudness: ApiAudioLoudness.parse(node['volume']),

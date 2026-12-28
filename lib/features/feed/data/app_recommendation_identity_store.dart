@@ -180,7 +180,19 @@ final class AppRecommendationIdentityStore
     );
   }
 
-  Future<AppRecommendationRequestIdentity> requestIdentity() async {
+  Future<AppRecommendationRequestIdentity> requestIdentity({
+    bool asGuest = false,
+  }) async {
+    if (asGuest) {
+      await _ensureDevice();
+      return (
+        buvid: _buvid,
+        clientKind: _current?.clientKind,
+        accessToken: null,
+        accountMid: null,
+        revision: _revision,
+      );
+    }
     await _ensureLoaded();
     final current = _current;
     if (_storageFailure && current == null) {
@@ -194,6 +206,7 @@ final class AppRecommendationIdentityStore
     }
     return (
       buvid: _buvid,
+      clientKind: current?.clientKind,
       accessToken: current?.accessToken,
       accountMid: current?.mid,
       revision: _revision,

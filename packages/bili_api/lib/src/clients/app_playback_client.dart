@@ -77,6 +77,7 @@ final class AppPlaybackClient {
     // Capture device facts once so the signed query and User-Agent cannot
     // describe different devices within a single logical read.
     final device = deviceInfo ?? await api.appDeviceInfo(context: active);
+    const queryProfile = ApiAppProfile.hd;
     final data = await api.requestAppJson(
       '/x/player/playurl',
       {
@@ -88,8 +89,8 @@ final class AppPlaybackClient {
         'fnval': preview ? '2000' : '4048',
         'fourk': '1',
         'force_host': '2',
-        'build': AppProfile.build,
-        'mobi_app': AppProfile.mobiApp,
+        'build': queryProfile.build,
+        'mobi_app': queryProfile.mobiApp,
         'platform': 'android',
         'device': 'pad',
         'device_name': device.model,

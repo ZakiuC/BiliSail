@@ -1,12 +1,16 @@
 import 'package:bili_api/bili_api.dart';
 
 import '../../../core/network/api_requests.dart';
+import '../../../core/network/app_client_profile.dart';
 import '../../../domain/app_failure.dart';
 import '../../../domain/request_cancellation.dart';
+import '../../../domain/user.dart';
 import '../../auth/domain/app_session_credentials.dart';
 import '../domain/video_actions_repository.dart';
+import '../domain/video_share.dart';
 
-final class ApiVideoActionsRepository implements VideoActionsRepository {
+final class ApiVideoActionsRepository
+    implements VideoActionsRepository, VideoShareRepository {
   ApiVideoActionsRepository(
     this.client,
     this.requests, {
@@ -22,6 +26,57 @@ final class ApiVideoActionsRepository implements VideoActionsRepository {
   final DateTime Function() _clock;
   @override
   String get accountScope => _scope();
+  @override
+  int get sessionEpoch => requests.sessionEpoch;
+
+  @override
+  Future<void> publish(String aid, String text, RequestCancellation request) =>
+      _write((context) async {
+        await DynamicClient(client.api).shareVideo(aid, text, context: context);
+      }, request);
+
+  @override
+  Future<void> sendCard(
+    VideoShare video,
+    UserId receiver,
+    RequestCancellation request,
+  ) => _write((context) {
+    final summary = video.detail.summary;
+    final cover = Uri.tryParse(summary.coverUrl);
+    return MessageClient(client.api).shareDynamic(
+      accountScope.substring('user:'.length),
+      receiver.value,
+      id: video.detail.aid ?? '',
+      title: summary.title,
+      author: summary.author,
+      authorId: video.authorId ?? '',
+      source: 5,
+      thumbnail:
+          cover != null &&
+              cover.host.isNotEmpty &&
+              cover.userInfo.isEmpty &&
+              const {'', 'https', 'http'}.contains(cover.scheme)
+          ? cover.replace(scheme: 'https')
+          : null,
+      context: context,
+    );
+  }, request);
+
+  @override
+  Future<void> sendNote(
+    UserId receiver,
+    String text,
+    RequestCancellation request,
+  ) => _write(
+    (context) => MessageClient(client.api).sendText(
+      accountScope.substring('user:'.length),
+      receiver.value,
+      text,
+      context: context,
+    ),
+    request,
+  );
+
   @override
   Future<VideoInteraction> load(
     VideoActionTarget target,
@@ -61,6 +116,7 @@ final class ApiVideoActionsRepository implements VideoActionsRepository {
           id: f.id,
           title: f.title,
           containsVideo: f.containsVideo,
+          isDefault: f.isDefault,
         ),
       ),
     );
@@ -84,37 +140,115 @@ final class ApiVideoActionsRepository implements VideoActionsRepository {
   }, cancellation: cancellation);
   @override
   Future<void> like(VideoActionTarget t, bool liked, RequestCancellation c) =>
-      _write((ctx) => client.like(t.id.value, liked, context: ctx), c);
+      _videoAction(
+        c,
+        submitApp: (ctx, app) => client.likeWithApp(
+          t.aid,
+          liked,
+          profile: app.clientKind.apiProfile,
+          buvid: app.buvid,
+          accessToken: app.accessToken,
+          accountMid: app.mid,
+          context: ctx,
+        ),
+        submitWeb: (ctx, _) => client.like(t.id.value, liked, context: ctx),
+      );
+
+  @override
+  Future<void> favorite(
+    VideoActionTarget t,
+    List<String> add,
+    List<String> remove,
+    RequestCancellation c,
+  ) => _videoAction(
+    c,
+    submitApp: (ctx, app) => client.favoriteWithApp(
+      t.aid,
+      add,
+      remove,
+      profile: app.clientKind.apiProfile,
+      buvid: app.buvid,
+      accessToken: app.accessToken,
+      accountMid: app.mid,
+      context: ctx,
+    ),
+    submitWeb: (ctx, _) => client.favorite(t.aid, add, remove, context: ctx),
+  );
+
   @override
   Future<void> coin(
     VideoActionTarget t,
     int count,
     RequestCancellation c, {
     VideoCoinCaptchaSolver? solveCaptcha,
+  }) => _videoAction(
+    c,
+    solveCaptcha: solveCaptcha,
+    submitApp: (ctx, app) => client.coinWithApp(
+      t.aid,
+      count,
+      profile: app.clientKind.apiProfile,
+      buvid: app.buvid,
+      accessToken: app.accessToken,
+      accountMid: app.mid,
+      context: ctx,
+    ),
+    submitWeb: (ctx, token) => client.coin(
+      t.aid,
+      count,
+      captureChallenge: solveCaptcha != null,
+      verification: token,
+      context: ctx,
+    ),
+  );
+
+  @override
+  Future<VideoTripleResult> triple(
+    VideoActionTarget t,
+    RequestCancellation c, {
+    VideoCoinCaptchaSolver? solveCaptcha,
+  }) => _videoAction(
+    c,
+    solveCaptcha: solveCaptcha,
+    submitApp: (ctx, app) => client.tripleWithApp(
+      t.aid,
+      profile: app.clientKind.apiProfile,
+      buvid: app.buvid,
+      accessToken: app.accessToken,
+      accountMid: app.mid,
+      context: ctx,
+    ),
+    submitWeb: (ctx, token) => client.triple(
+      t.id.value,
+      t.aid,
+      captureChallenge: solveCaptcha != null,
+      verification: token,
+      context: ctx,
+    ),
+  );
+
+  Future<T> _videoAction<T>(
+    RequestCancellation c, {
+    VideoCoinCaptchaSolver? solveCaptcha,
+    required Future<T> Function(ApiRequestContext, AppSessionCredentials)
+    submitApp,
+    required Future<T> Function(ApiRequestContext, ApiVideoCoinToken?)
+    submitWeb,
   }) async {
     final epoch = requests.sessionEpoch;
     final scope = accountScope;
     final app = _appCredentials?.call();
-    // Choose the transport before sending the write. A rejected App write must
-    // not turn into another submission using Web credentials.
+    // Choose once before submitting. An App rejection or timeout must
+    // never turn into a second submission through Web.
     if (app != null &&
         scope == 'user:${app.mid}' &&
         app.accessToken.isNotEmpty &&
         !app.invalid &&
         app.expiresAt.isAfter(_clock())) {
-      await _write(
-        (ctx) => client.coinWithApp(
-          t.aid,
-          count,
-          buvid: app.buvid,
-          accessToken: app.accessToken,
-          accountMid: app.mid,
-          context: ctx,
-        ),
-        c,
-      );
-      return;
+      return _write((ctx) => submitApp(ctx, app), c);
     }
+    if (solveCaptcha == null) return _write((ctx) => submitWeb(ctx, null), c);
+
     void checkCurrent() {
       if (c.isCancelled ||
           requests.sessionEpoch != epoch ||
@@ -125,17 +259,8 @@ final class ApiVideoActionsRepository implements VideoActionsRepository {
 
     final untrack = requests.trackLifetime(c);
     try {
-      await _write(
-        (ctx) => client.coin(
-          t.aid,
-          count,
-          captureChallenge: solveCaptcha != null,
-          context: ctx,
-        ),
-        c,
-      );
+      return await _write((ctx) => submitWeb(ctx, null), c);
     } on ApiVideoCoinChallenge catch (challenge) {
-      if (solveCaptcha == null) rethrow;
       checkCurrent();
       final captcha = await requests.run(
         (ctx) => client.registerCoinCaptcha(challenge, context: ctx),
@@ -158,23 +283,12 @@ final class ApiVideoActionsRepository implements VideoActionsRepository {
         cancellation: c,
       );
       checkCurrent();
-      await _write(
-        (ctx) =>
-            client.coin(t.aid, count, verification: verified, context: ctx),
-        c,
-      );
+      return await _write((ctx) => submitWeb(ctx, verified), c);
     } finally {
       untrack();
     }
   }
 
-  @override
-  Future<void> favorite(
-    VideoActionTarget t,
-    List<String> add,
-    List<String> remove,
-    RequestCancellation c,
-  ) => _write((ctx) => client.favorite(t.aid, add, remove, context: ctx), c);
   @override
   Future<void> watchLater(VideoActionTarget t, RequestCancellation c) =>
       _write((ctx) => client.watchLater(t.id.value, context: ctx), c);

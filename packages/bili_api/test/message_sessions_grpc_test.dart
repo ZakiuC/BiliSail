@@ -13,6 +13,21 @@ ProtoWriter _session(int type, int id) =>
     ProtoWriter()
       ..message(1, ProtoWriter()..message(type, ProtoWriter()..integer(1, id)));
 
+// SessionMain assistant rows use a separate SessionId variant. Field 2 is
+// the assistant kind, not the talker, even when no menu item is present.
+ProtoWriter _assistant(int mid, int kind, String name) => ProtoWriter()
+  ..message(
+    1,
+    ProtoWriter()..message(
+      7,
+      ProtoWriter()
+        ..integer(1, mid)
+        ..integer(2, kind),
+    ),
+  )
+  ..message(2, ProtoWriter()..string(1, name))
+  ..string(9, 'bilibili://im/chat/assistant/$mid');
+
 ProtoWriter _offset(int key, int normal, int top) => ProtoWriter()
   ..integer(1, key)
   ..message(
@@ -36,6 +51,32 @@ ProtoWriter _avatar(int kind) {
 }
 
 void main() {
+  test(
+    'a read-all action belongs only to the page that advertised it',
+    () async {
+      final fixture = GrpcFixture(
+        (path, body) => path == _main
+            ? (ProtoWriter()..message(6, ProtoWriter()..integer(4, 1)))
+            : (ProtoWriter()..message(
+                4,
+                ProtoWriter()..integer(4, body.integer(3) == 8 ? 1 : 2),
+              )),
+      );
+      addTearDown(fixture.api.close);
+      final home = await MessageClient(fixture.api).sessions();
+      final center = MessageCenterClient(fixture.api);
+      final customer = await center.foldedSessions(ApiSessionFolder.customer);
+      final ai = await center.foldedSessions(ApiSessionFolder.ai);
+      expect((home as ApiSessionPage).canReadAll, isTrue);
+      expect((customer as ApiSessionPage).canReadAll, isTrue);
+      expect((ai as ApiSessionPage).canReadAll, isFalse);
+      expect(
+        await center.assistantSessions(fanGroups: false),
+        isNot(isA<ApiSessionPage>()),
+      );
+    },
+  );
+
   final protocol = isA<ApiFailure>().having(
     (e) => e.category,
     'category',
@@ -77,7 +118,18 @@ void main() {
       addTearDown(fixture.api.close);
       final page = await MessageClient(fixture.api).sessions();
       expect(fixture.paths, [_main]);
-      expect(page.items, hasLength(5));
+      expect(page.items, hasLength(7));
+      final notice = page.items[4], shop = page.items[5];
+      expect(notice.id, 'system');
+      expect(
+        shop.targetUrl.toString(),
+        'https://message.bilibili.com/#/whisper/customer/shop12',
+      );
+      for (final item in [notice, shop]) {
+        expect(item.userMid, isNull);
+        expect(item.sessionType, isNull);
+        expect(item.canClearSessionUnread, isFalse);
+      }
       final user = page.items.first;
       expect(user.id, '1:$_large');
       expect(user.userMid, '$_large');
@@ -91,8 +143,9 @@ void main() {
       expect(user.lastSequence, isNull);
       expect(user.canClearSessionUnread, isTrue);
       final folders = page.items.skip(1).take(3);
-      expect(folders.map((e) => e.folder), ApiSessionFolder.values);
-      expect(folders.first.unread, 1);
+      expect(folders.map((e) => e.folder), ApiSessionFolder.values.take(3));
+      expect(folders.first.unread, 0);
+      expect(folders.first.unreadDot, isTrue);
       for (final folder in folders) {
         expect(folder.userMid, isNull);
         expect(folder.sessionType, isNull);
@@ -100,6 +153,127 @@ void main() {
       }
       expect(page.items.last.system, isTrue);
       expect(page.hasMore, isFalse);
+    },
+  );
+
+  test(
+    'SessionMain keeps server assistant rows in place and merges menu duplicates by talker',
+    () async {
+      final fixture = GrpcFixture((path, body) {
+        expect(path, _main);
+        return ProtoWriter()
+          ..message(
+            5,
+            _assistant(_large, 2, '创作助手')
+              ..message(3, ProtoWriter()..integer(1, 1))
+              ..message(4, ProtoWriter()..string(1, '创作提醒'))
+              ..integer(5, 1700000000123456)
+              ..integer(6, 1),
+          )
+          ..message(5, _session(1, 42))
+          ..message(
+            5,
+            _assistant(202, 4, '社区中心')
+              ..message(
+                3,
+                ProtoWriter()
+                  ..integer(1, 2)
+                  ..integer(2, 3),
+              )
+              ..integer(8, 1),
+          )
+          ..message(5, _assistant(303, 3, '其他助手'))
+          ..message(
+            6,
+            ProtoWriter()
+              ..string(1, '助手入口')
+              ..string(3, 'bilibili://im/chat/assistant/$_large')
+              ..integer(4, 4),
+          );
+      });
+      addTearDown(fixture.api.close);
+      final stats = <(int, int, int, int)>[];
+      final page = await MessageClient(
+        fixture.api,
+        onSessionPage: (r, f, s, u) => stats.add((r, f, s, u)),
+      ).sessions();
+      expect(stats, [(4, 0, 0, 0)]);
+      expect(page.items.map((e) => e.id), [
+        '1:$_large',
+        '1:42',
+        '1:202',
+        '1:303',
+      ]);
+      expect(page.items[1].system, isFalse);
+      final menu = await MessageCenterClient(
+        fixture.api,
+      ).assistantSessions(fanGroups: false);
+      for (final items in [page.items.where((e) => e.system), menu.items]) {
+        expect(items.map((e) => e.title), ['创作助手', '社区中心', '其他助手']);
+        expect(items.map((e) => e.userMid), ['$_large', '202', '303']);
+        for (final e in items) {
+          expect(e.sessionType, 1);
+          expect(e.system, isTrue);
+          expect(e.targetUrl, isNull);
+          expect(e.canClearSessionUnread, isTrue);
+          expect(e.lastSequence, isNull);
+        }
+        expect(items.first.text, '创作提醒');
+        expect(items.first.time?.microsecondsSinceEpoch, 1700000000123456);
+        expect(items.first.pinned && items.first.unreadDot, isTrue);
+        expect(items.elementAt(1).unread, 3);
+        expect(items.elementAt(1).muted, isTrue);
+      }
+      expect(fixture.paths, [_main, _main]);
+    },
+  );
+
+  test(
+    'assistant kind alone cannot identify a chat or a read receipt',
+    () async {
+      final fixture = GrpcFixture(
+        (path, body) => ProtoWriter()
+          ..message(
+            5,
+            ProtoWriter()
+              ..message(
+                1,
+                ProtoWriter()..message(7, ProtoWriter()..integer(2, 4)),
+              )
+              ..message(3, ProtoWriter()..integer(1, 1)),
+          )
+          ..message(5, _session(1, 42)),
+      );
+      addTearDown(fixture.api.close);
+      final page = await MessageClient(fixture.api).sessions();
+      expect(page.items.single.id, '1:42');
+      final menu = await MessageCenterClient(
+        fixture.api,
+      ).assistantSessions(fanGroups: false);
+      expect(menu.items, isEmpty);
+    },
+  );
+
+  test(
+    'conflicting assistant and direct IDs do not select either talker',
+    () async {
+      final fixture = GrpcFixture(
+        (path, body) => ProtoWriter()
+          ..message(
+            5,
+            ProtoWriter()..message(
+              1,
+              ProtoWriter()
+                ..message(1, ProtoWriter()..integer(1, 42))
+                ..message(7, ProtoWriter()..integer(1, 202)),
+            ),
+          ),
+      );
+      addTearDown(fixture.api.close);
+      await expectLater(
+        MessageClient(fixture.api).sessions(),
+        throwsA(protocol),
+      );
     },
   );
 
@@ -112,7 +286,7 @@ void main() {
         if (requests.length == 1) {
           return ProtoWriter()
             ..message(1, _page())
-            ..message(5, _session(4, 8));
+            ..message(5, _session(4, 88));
         }
         final repeated = ProtoWriter()
           ..message(1, _offset(1, 0, _large - 1))
@@ -142,6 +316,9 @@ void main() {
     (ApiSessionFolder.unfollowed, 2),
     (ApiSessionFolder.stranger, 3),
     (ApiSessionFolder.fanGroups, 5),
+    (ApiSessionFolder.customer, 8),
+    (ApiSessionFolder.ai, 7),
+    (ApiSessionFolder.dustbin, 4),
   ]) {
     test(
       'SessionSecondary isolates $kind and preserves group identity',
@@ -182,6 +359,55 @@ void main() {
   }
 
   test(
+    'App folds, read-only shop links and menu-only assistant pages',
+    () async {
+      const creator = 'https://member.bilibili.com/platform/home';
+      final fixture = GrpcFixture(
+        (path, body) => ProtoWriter()
+          ..message(5, _session(3, 6))
+          ..message(5, _session(3, 7))
+          ..message(5, _session(3, 9))
+          ..message(5, _session(3, 10))
+          ..message(
+            5,
+            _session(5, 42)..string(9, 'bilibili://im/chat/customer/3/42'),
+          )
+          ..message(
+            5,
+            _session(1, 844424930131957)
+              ..string(9, creator)
+              ..message(3, ProtoWriter()..integer(1, 1)),
+          )
+          ..message(
+            6,
+            ProtoWriter()
+              ..string(1, '创作助手')
+              ..string(3, creator)
+              ..integer(4, 4),
+          ),
+      );
+      addTearDown(fixture.api.close);
+      final page = await MessageClient(fixture.api).sessions();
+      expect(page.items.take(4).map((e) => e.folder), [
+        ApiSessionFolder.dustbin,
+        ApiSessionFolder.customer,
+        ApiSessionFolder.ai,
+        ApiSessionFolder.customer,
+      ]);
+      expect(page.items[4].targetUrl?.fragment, '/whisper/customer/shop42');
+      expect(page.items[4].userMid, isNull);
+      final assistants = await MessageCenterClient(
+        fixture.api,
+      ).assistantSessions(fanGroups: false);
+      expect(assistants.items.first.unreadDot, isTrue);
+      expect(assistants.items.first.targetUrl, isNull);
+      expect(page.items.last.targetUrl, isNull);
+      expect(assistants.items.last.targetUrl, Uri.parse(creator));
+      expect(assistants.items.last.sessionType, isNull);
+    },
+  );
+
+  test(
     'nested folders do not turn into users or point to themselves',
     () async {
       final fixture = GrpcFixture(
@@ -214,6 +440,7 @@ void main() {
           ..message(7, menu('bilibili://im/chat/123'))
           ..message(7, menu('bilibili://im/chat/$_large'))
           ..message(7, menu('bilibili://im/chat/invalid'))
+          ..message(7, menu('bilibili://im/chat/customer/3/900123'))
           ..message(5, _session(1, 20))
           ..message(5, _session(1, 123))
           ..message(5, _session(1, 844424930131966)),
@@ -262,6 +489,30 @@ void main() {
         ),
       );
       expect(fixture.paths, [_main]);
+    },
+  );
+
+  test(
+    'skipped unread rows are counted without exposing session identifiers',
+    () async {
+      final fixture = GrpcFixture(
+        (path, body) => ProtoWriter()
+          ..message(
+            5,
+            _session(4, 88)..message(3, ProtoWriter()..integer(1, 1)),
+          )
+          ..message(5, _session(3, 9))
+          ..message(5, _session(1, 123)),
+      );
+      addTearDown(fixture.api.close);
+      final stats = <(int, int, int, int)>[];
+      final result = await MessageClient(
+        fixture.api,
+        onSessionPage: (rows, folds, skipped, unread) =>
+            stats.add((rows, folds, skipped, unread)),
+      ).sessions();
+      expect(result.items, hasLength(2));
+      expect(stats, [(3, 1, 1, 1)]);
     },
   );
 

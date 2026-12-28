@@ -1,6 +1,8 @@
 import '../api_client.dart';
+import '../app_profile.dart';
 import '../models.dart';
 import '../risk_control.dart' show ApiVideoCoinChallenge;
+import 'favorite_folder_client.dart';
 
 export '../risk_control.dart' show ApiVideoCoinChallenge;
 
@@ -25,18 +27,23 @@ final class ApiVideoActionState {
   final bool favorited;
 }
 
+/// Outcomes of this write only. The relation endpoint returns totals instead.
+typedef ApiVideoTripleResult = ({bool liked, int coinsAdded, bool favorited});
+
 final class ApiFavoriteFolder {
   const ApiFavoriteFolder({
     required this.id,
     required this.title,
     required this.containsVideo,
+    this.isDefault = false,
   });
   final String id;
   final String title;
   final bool containsVideo;
+  final bool isDefault;
 }
 
-/// Video interactions with Web credentials and an explicit App coin entry.
+/// Video interaction reads and explicit App and Web write endpoints.
 final class VideoActionsClient {
   const VideoActionsClient(this.api, {DateTime Function() clock = DateTime.now})
     : _clock = clock;
@@ -97,23 +104,33 @@ final class VideoActionsClient {
     );
     final raw = data['list'];
     if (raw == null) return const [];
-    if (raw is! List || raw.length > 1000) {
+    if (raw is! List<Object?> || raw.length > 1000) {
       throw const ApiFailure(ApiFailureCategory.protocol, endpoint);
     }
+    final folders = <Map<String, Object?>>[];
+    for (final value in raw) {
+      if (value is! Map<String, Object?> ||
+          value['title'] is! String ||
+          (value['id'] is! int && value['id'] is! String) ||
+          value['fav_state'] is! int) {
+        throw const ApiFailure(ApiFailureCategory.protocol, endpoint);
+      }
+      folders.add(value);
+    }
+    final marker = defaultFavoriteFolderMarker(
+      folders,
+      mid,
+      endpoint: endpoint,
+    );
     return List.unmodifiable(
-      raw.map((value) {
-        if (value is! Map<String, Object?> ||
-            value['title'] is! String ||
-            (value['id'] is! int && value['id'] is! String) ||
-            value['fav_state'] is! int) {
-          throw const ApiFailure(ApiFailureCategory.protocol, endpoint);
-        }
+      folders.map((value) {
         final id = '${value['id']}';
         _id(id);
         return ApiFavoriteFolder(
           id: id,
           title: value['title'] as String,
           containsVideo: value['fav_state'] == 1,
+          isDefault: id == marker.id,
         );
       }),
     );
@@ -129,6 +146,90 @@ final class VideoActionsClient {
       'bvid': bvid,
       'like': liked ? '1' : '2',
     }, context: context);
+  }
+
+  Future<void> likeWithApp(
+    String aid,
+    bool liked, {
+    ApiAppProfile profile = ApiAppProfile.phone,
+    required String buvid,
+    required String accessToken,
+    required String accountMid,
+    ApiRequestContext? context,
+  }) async {
+    _id(aid);
+    // App uses 0/1 for like/unlike, Web uses 1/2.
+    await api.requestAppJson(
+      '/x/v2/view/like',
+      {'aid': aid, 'like': liked ? '0' : '1'},
+      endpoint: 'video_like_app',
+      profile: profile,
+      buvid: buvid,
+      accessToken: accessToken,
+      appAccountMid: accountMid,
+      context: context,
+    );
+  }
+
+  Future<ApiVideoTripleResult> triple(
+    String bvid,
+    String aid, {
+    bool captureChallenge = false,
+    ApiVideoCoinToken? verification,
+    ApiRequestContext? context,
+  }) async {
+    _target(bvid, aid);
+    final data = await api.submitVideoCoinForm(
+      {
+        'aid': aid,
+        'source': 'web_normal',
+        'ga': '1',
+        'spmid': '333.788.0.0',
+        'statistics': '{"appId":100,"platform":5}',
+      },
+      tripleBvid: bvid,
+      captureChallenge: captureChallenge,
+      verifiedToken: verification?._value,
+      context: context,
+    );
+    return _tripleResult(data, 'video_triple');
+  }
+
+  Future<ApiVideoTripleResult> tripleWithApp(
+    String aid, {
+    ApiAppProfile profile = ApiAppProfile.phone,
+    required String buvid,
+    required String accessToken,
+    required String accountMid,
+    ApiRequestContext? context,
+  }) async {
+    _id(aid);
+    const endpoint = 'video_triple_app';
+    final data = await api.requestAppJson(
+      '/x/v2/view/like/triple',
+      {'aid': aid},
+      endpoint: endpoint,
+      profile: profile,
+      buvid: buvid,
+      accessToken: accessToken,
+      appAccountMid: accountMid,
+      context: context,
+    );
+    return _tripleResult(data, endpoint);
+  }
+
+  static ApiVideoTripleResult _tripleResult(Object? data, String endpoint) {
+    if (data case {
+      'like': final bool liked,
+      'coin': final bool coined,
+      'fav': final bool favorited,
+    }) {
+      final count = coined ? data['multiply'] : 0;
+      if (count is int && count >= 0 && count <= 2) {
+        return (liked: liked, coinsAdded: count, favorited: favorited);
+      }
+    }
+    throw ApiFailure(ApiFailureCategory.protocol, endpoint);
   }
 
   Future<void> coin(
@@ -154,6 +255,7 @@ final class VideoActionsClient {
   Future<void> coinWithApp(
     String aid,
     int count, {
+    ApiAppProfile profile = ApiAppProfile.phone,
     required String buvid,
     required String accessToken,
     required String accountMid,
@@ -163,6 +265,7 @@ final class VideoActionsClient {
       '/x/v2/view/coin/add',
       _coinFields(aid, count),
       endpoint: 'video_coin_app',
+      profile: profile,
       buvid: buvid,
       accessToken: accessToken,
       appAccountMid: accountMid,
@@ -220,12 +323,11 @@ final class VideoActionsClient {
       value.length <= 4096 &&
       !RegExp(r'[\r\n\x00]').hasMatch(value);
 
-  Future<void> favorite(
+  static void _validateFavorite(
     String aid,
     List<String> add,
-    List<String> remove, {
-    ApiRequestContext? context,
-  }) async {
+    List<String> remove,
+  ) {
     _id(aid);
     for (final id in [...add, ...remove]) {
       _id(id);
@@ -234,6 +336,15 @@ final class VideoActionsClient {
         add.length + remove.length > 1000) {
       throw ArgumentError('Invalid folders');
     }
+  }
+
+  Future<void> favorite(
+    String aid,
+    List<String> add,
+    List<String> remove, {
+    ApiRequestContext? context,
+  }) async {
+    _validateFavorite(aid, add, remove);
     if (add.isEmpty && remove.isEmpty) return;
     await api.submitForm('/x/v3/fav/resource/deal', 'video_favorite', {
       'rid': aid,
@@ -241,6 +352,34 @@ final class VideoActionsClient {
       'add_media_ids': add.join(','),
       'del_media_ids': remove.join(','),
     }, context: context);
+  }
+
+  Future<void> favoriteWithApp(
+    String aid,
+    List<String> add,
+    List<String> remove, {
+    ApiAppProfile profile = ApiAppProfile.phone,
+    required String buvid,
+    required String accessToken,
+    required String accountMid,
+    ApiRequestContext? context,
+  }) async {
+    _validateFavorite(aid, add, remove);
+    if (add.isEmpty && remove.isEmpty) return;
+    await api.requestAppJson(
+      '/x/v3/fav/resource/batch-deal',
+      {
+        'resources': '$aid:2',
+        if (add.isNotEmpty) 'add_media_ids': add.join(','),
+        if (remove.isNotEmpty) 'del_media_ids': remove.join(','),
+      },
+      endpoint: 'video_favorite_app',
+      profile: profile,
+      buvid: buvid,
+      accessToken: accessToken,
+      appAccountMid: accountMid,
+      context: context,
+    );
   }
 
   Future<void> watchLater(String bvid, {ApiRequestContext? context}) async {

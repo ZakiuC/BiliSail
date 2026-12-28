@@ -1,14 +1,19 @@
 import '../../support/material_tooltip_finder.dart';
 
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:bilisail/core/platform/external_links.dart';
 import 'package:bilisail/core/platform/passport_captcha.dart';
+import 'package:bilisail/core/network/api_requests.dart';
 import 'package:bilisail/domain/app_failure.dart';
 import 'package:bilisail/domain/request_cancellation.dart';
 import 'package:bilisail/domain/video.dart';
 import 'package:bilisail/features/auth/application/auth_controller.dart';
 import 'package:bilisail/features/auth/domain/auth_repository.dart';
+import 'package:bilisail/features/feed/domain/feed_repository.dart';
+import 'package:bilisail/features/settings/application/settings_controller.dart';
+import 'package:bilisail/features/settings/domain/app_settings.dart';
 import 'package:bilisail/features/video/application/video_actions_controller.dart';
 import 'package:bilisail/features/video/domain/video_actions_repository.dart';
 import 'package:bilisail/features/video/presentation/video_actions_bar.dart';
@@ -16,9 +21,13 @@ import 'package:bilisail/shared/ui/app_notice.dart';
 import 'package:bilisail/shared/ui/interaction_icon.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:bilisail/features/settings/domain/shortcut_settings.dart';
 
 import '../../support/desktop_windowing.dart';
+import '../../support/input_test_app.dart';
+import '../../support/memory_settings_repository.dart';
 
 const testPart = VideoPart(
   cid: '22',
@@ -84,7 +93,7 @@ void main() {
         final styles = <TextStyle?>{};
         final baselines = <double>{};
         for (final (tooltip, caption) in [
-          ('点赞 1.4万', '1.4万'),
+          ('点赞 1.4万 · 长按一键三连', '1.4万'),
           ('投币 0', '0'),
           ('收藏 1.2亿', '1.2亿'),
           ('分享', '53'),
@@ -182,6 +191,70 @@ void main() {
     await tester.tap(find.text('重新加载'));
     await tester.pumpAndSettle();
     expect(reloads, 1);
+    await tester.tap(findMaterialTooltip('更多'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('不感兴趣'));
+    await tester.pumpAndSettle();
+    expect(logins, 2);
+    expect(repo.calls, isEmpty);
+  });
+
+  testWidgets(
+    'detail feedback requires a choice and undo reuses the submission',
+    (tester) async {
+      final feedback = FakeVideoFeedback();
+      await pumpActions(
+        tester,
+        FakeActions(),
+        menuOnly: true,
+        signedIn: true,
+        feedback: feedback,
+      );
+      Future<void> choose(String label) async {
+        await tester.tap(findMaterialTooltip('更多'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+      }
+
+      expect(feedback.reads, 0);
+      await choose('不感兴趣');
+      expect(find.text('我不想看该视频'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(feedback.writes, isEmpty);
+      await choose('不感兴趣');
+      await tester.tap(find.text('我不想看该视频'));
+      await tester.pumpAndSettle();
+      expect(feedback.writes.single.aid, '11');
+      expect(find.text('已反馈，将减少此类内容推荐'), findsOneWidget);
+      await choose('撤销不感兴趣');
+      expect(feedback.undos.single, same(feedback.writes.single));
+      expect(feedback.reads, 2);
+    },
+  );
+
+  testWidgets('a session change invalidates an open feedback picker', (
+    tester,
+  ) async {
+    final feedback = FakeVideoFeedback();
+    var epoch = 1;
+    await pumpActions(
+      tester,
+      FakeActions(),
+      menuOnly: true,
+      signedIn: true,
+      feedback: feedback,
+      epoch: () => epoch,
+    );
+    await tester.tap(findMaterialTooltip('更多'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('不感兴趣'));
+    await tester.pumpAndSettle();
+    epoch++;
+    await tester.tap(find.text('我不想看该视频'));
+    await tester.pumpAndSettle();
+    expect(feedback.writes, isEmpty);
   });
   testWidgets('guest actions request login without repository access', (
     tester,
@@ -189,7 +262,7 @@ void main() {
     final repo = FakeActions();
     var logins = 0;
     await pumpActions(tester, repo, onLogin: () => logins++);
-    for (final label in ['点赞 0', '投币 0', '收藏 0']) {
+    for (final label in ['点赞 0 · 长按一键三连', '投币 0', '收藏 0']) {
       final button = findMaterialTooltip(label);
       await tester.ensureVisible(button);
       await tester.tap(button);
@@ -330,34 +403,410 @@ void main() {
     expect(findMaterialTooltip('投币 0'), findsOneWidget);
     expect(repo.calls, ['load', 'coin:1', 'captcha']);
   });
+  for (final kind in [PointerDeviceKind.touch, PointerDeviceKind.mouse]) {
+    testWidgets(
+      'holding like triggers one triple and consumes release ($kind)',
+      (tester) async {
+        final repo = FakeActions()..pending = Completer<void>();
+        await pumpActions(tester, repo, signedIn: true);
+        final like = findMaterialTooltip('点赞 0 · 长按一键三连');
+        final gesture = await tester.startGesture(
+          tester.getCenter(like),
+          kind: kind,
+        );
+        await tester.pump(const Duration(milliseconds: 510));
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(find.byType(CircularProgressIndicator), findsNWidgets(3));
+        expect(repo.calls, ['load']);
+        await tester.pump(const Duration(milliseconds: 550));
+        await tester.pump();
+        expect(repo.calls, ['load', 'triple']);
+        await gesture.up();
+        await tester.tap(like);
+        await tester.pump();
+        expect(repo.calls, ['load', 'triple']);
+        repo.pending!.complete();
+        await tester.pumpAndSettle();
+        expect(find.text('三连成功'), findsOneWidget);
+        expect(findMaterialTooltip('已点赞'), findsOneWidget);
+        expect(findMaterialTooltip('已投 2 枚'), findsOneWidget);
+        expect(findMaterialTooltip('已收藏'), findsOneWidget);
+        expect(find.text('1'), findsNWidgets(2));
+        expect(find.text('2'), findsOneWidget);
+        await tester.longPress(findMaterialTooltip('已点赞'));
+        await tester.pump();
+        expect(find.text('已完成三连'), findsOneWidget);
+        expect(repo.calls, ['load', 'triple']);
+      },
+    );
+  }
+
+  testWidgets(
+    'release, exit and pointer cancellation abandon a hold without liking',
+    (tester) async {
+      final repo = FakeActions();
+      await pumpActions(tester, repo, signedIn: true);
+      final like = findMaterialTooltip('点赞 0 · 长按一键三连');
+      for (final reason in ['release', 'exit', 'cancel']) {
+        final gesture = await tester.startGesture(tester.getCenter(like));
+        await tester.pump(const Duration(milliseconds: 510));
+        await tester.pump(const Duration(milliseconds: 400));
+        if (reason == 'cancel') {
+          await gesture.cancel();
+        } else if (reason == 'release') {
+          await gesture.up();
+        } else {
+          await gesture.moveBy(const Offset(120, 0));
+        }
+        await tester.pump(const Duration(seconds: 2));
+        if (reason == 'exit') await gesture.up();
+        expect(repo.calls, ['load']);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+      }
+      await tester.tap(like);
+      await tester.pump();
+      expect(repo.calls, ['load', 'like:true']);
+    },
+  );
+
+  testWidgets('a relation refresh during a hold cancels its progress', (
+    tester,
+  ) async {
+    final repo = FakeActions();
+    await pumpActions(tester, repo, signedIn: true);
+    final like = findMaterialTooltip('点赞 0 · 长按一键三连');
+    final container = ProviderScope.containerOf(
+      tester.element(like),
+      listen: false,
+    );
+    final gesture = await tester.startGesture(tester.getCenter(like));
+    await tester.pump(const Duration(milliseconds: 510));
+    await tester.pump(const Duration(milliseconds: 500));
+    await container
+        .read(
+          videoActionsControllerProvider((id: testDetail.summary.id, aid: '11'))
+              .notifier,
+        )
+        .refresh();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await gesture.up();
+    expect(repo.calls, ['load', 'load']);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
+  testWidgets(
+    'an uncertain triple is checked before another hold can spend coins',
+    (tester) async {
+      final repo = FakeActions()..pending = Completer<void>();
+      await pumpActions(tester, repo, signedIn: true);
+      final like = findMaterialTooltip('点赞 0 · 长按一键三连');
+      final gesture = await tester.startGesture(tester.getCenter(like));
+      await tester.pump(const Duration(milliseconds: 510));
+      await tester.pump(const Duration(milliseconds: 1050));
+      await gesture.up();
+      repo.pending!.completeError(const UnknownWriteOutcome());
+      await tester.pumpAndSettle();
+      expect(findMaterialTooltip('核对投币状态'), findsOneWidget);
+      expect(repo.calls, ['load', 'triple']);
+      await tester.longPress(like);
+      await tester.pumpAndSettle();
+      expect(repo.calls, ['load', 'triple', 'load']);
+      expect(findMaterialTooltip('投币 0'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'remapped like key cancels on release or focus change and ignores repeats and editors',
+    (tester) async {
+      final repo = FakeActions();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authRepositoryProvider.overrideWithValue(FakeAuth(true)),
+            videoActionsRepositoryProvider.overrideWithValue(repo),
+          ],
+          child: InputTestApp(
+            shortcuts: const ShortcutSettings.defaults().withKeys(
+              ShortcutAction.likeVideo,
+              ['L'],
+            ),
+            builder: AppNoticeHost.builder,
+            home: Scaffold(
+              body: VideoActionsScope(
+                detail: testDetail,
+                onLogin: () {},
+                child: const Column(children: [VideoActionsBar(), TextField()]),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      const key = LogicalKeyboardKey.keyL;
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyQ);
+      await tester.sendKeyDownEvent(key);
+      await tester.pump(const Duration(milliseconds: 510));
+      await tester.sendKeyRepeatEvent(key);
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.sendKeyUpEvent(key);
+      await tester.pump();
+      expect(find.text('已取消三连'), findsOneWidget);
+      expect(repo.calls, ['load']);
+
+      await tester.sendKeyDownEvent(key);
+      await tester.pump(const Duration(milliseconds: 510));
+      await tester.tap(find.byType(TextField));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      await tester.sendKeyUpEvent(key);
+      await tester.sendKeyEvent(key);
+      await tester.pump();
+      expect(repo.calls, ['load']);
+      tester.binding.focusManager.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(key);
+      await tester.pump();
+      expect(repo.calls, ['load', 'like:true']);
+    },
+  );
+
+  testWidgets('a guest hold requests login once', (tester) async {
+    var logins = 0;
+    final repo = FakeActions();
+    await pumpActions(tester, repo, onLogin: () => logins++);
+    await tester.longPress(findMaterialTooltip('点赞 0 · 长按一键三连'));
+    await tester.pumpAndSettle();
+    expect(logins, 1);
+    expect(repo.calls, isEmpty);
+  });
+
+  testWidgets('menu triple requires explicit confirmation', (tester) async {
+    final repo = FakeActions();
+    await pumpActions(tester, repo, signedIn: true, menuOnly: true);
+    for (final choice in ['取消', '确认三连']) {
+      await tester.tap(findMaterialTooltip('更多'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('一键三连'));
+      await tester.pumpAndSettle();
+      expect(repo.calls, ['load']);
+      expect(find.textContaining('最多投入 2 枚'), findsOneWidget);
+      await tester.tap(find.text(choice));
+      await tester.pumpAndSettle();
+    }
+    expect(repo.calls, ['load', 'triple']);
+  });
+
   testWidgets('like feedback uses a transient notice', (tester) async {
     final repo = FakeActions();
     await pumpActions(tester, repo, signedIn: true);
-    await tester.tap(findMaterialTooltip('点赞 0'));
+    await tester.tap(findMaterialTooltip('点赞 0 · 长按一键三连'));
     await tester.pump();
     expect(repo.calls, ['load', 'like:true']);
-    expect(findMaterialTooltip('已点赞'), findsOneWidget);
+    expect(findMaterialTooltip('已点赞 · 长按一键三连'), findsOneWidget);
     expect(find.text('操作成功'), findsOneWidget);
     expect(find.byType(SnackBar), findsNothing);
     await tester.pump(const Duration(milliseconds: 1500));
     expect(find.text('操作成功'), findsNothing);
   });
-  testWidgets('favorite loads folders and only saves explicit selection', (
+  const defaultFolder = FavoriteFolder(
+    id: '42',
+    title: '已改名',
+    containsVideo: false,
+    isDefault: true,
+  );
+  const customFolder = FavoriteFolder(
+    id: '33',
+    title: '默认收藏夹',
+    containsVideo: false,
+  );
+  CheckboxListTile tile(WidgetTester tester, FavoriteFolder folder) =>
+      tester.widget(find.widgetWithText(CheckboxListTile, folder.title));
+
+  testWidgets('quick favorite saves once and modify can move the video', (
+    tester,
+  ) async {
+    final repo = FakeActions()
+      ..favoriteFolders = const [customFolder, defaultFolder]
+      ..pending = Completer<void>();
+    await pumpActions(tester, repo, signedIn: true, quickFavorite: true);
+    await tester.tap(findMaterialTooltip('收藏 0'));
+    await tester.pump();
+    await tester.tap(findMaterialTooltip('收藏 0'));
+    await tester.pump();
+    expect(repo.calls, ['load', 'folders', 'favorite:42:']);
+    expect(find.text('收藏到'), findsNothing);
+    expect(find.text('修改'), findsNothing);
+    repo.pending!.complete();
+    await tester.pumpAndSettle();
+    expect(findMaterialTooltip('已收藏'), findsOneWidget);
+    expect(find.text('已收藏到默认收藏夹'), findsOneWidget);
+    await tester.tap(find.text('修改'));
+    await tester.pumpAndSettle();
+    expect(find.text('修改'), findsNothing);
+    expect(tile(tester, defaultFolder).value, isTrue);
+    expect(tile(tester, customFolder).value, isFalse);
+    await tester.tap(find.text(defaultFolder.title));
+    await tester.tap(find.text(customFolder.title));
+    await tester.pump();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(repo.calls, ['load', 'folders', 'favorite:42:', 'favorite:33:42']);
+    expect(findMaterialTooltip('已收藏'), findsOneWidget);
+  });
+
+  testWidgets('long press picks a folder without quick saving', (tester) async {
+    final repo = FakeActions()
+      ..favoriteFolders = const [customFolder, defaultFolder];
+    await pumpActions(tester, repo, signedIn: true, quickFavorite: true);
+    await tester.longPress(findMaterialTooltip('收藏 0'));
+    await tester.pumpAndSettle();
+    expect(tile(tester, defaultFolder).value, isTrue);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(repo.calls, ['load', 'folders']);
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(VideoActionsBar)),
+      listen: false,
+    );
+    await container
+        .read(settingsControllerProvider.notifier)
+        .setQuickFavorite(false);
+    await tester.pumpAndSettle();
+    await tester.tap(findMaterialTooltip('收藏 0'));
+    await tester.pumpAndSettle();
+    expect(find.text('收藏到'), findsOneWidget);
+    expect(repo.calls, ['load', 'folders', 'folders']);
+  });
+
+  testWidgets('quick favorite never guesses a missing default by name', (
+    tester,
+  ) async {
+    final repo = FakeActions()..favoriteFolders = const [customFolder];
+    await pumpActions(tester, repo, signedIn: true, quickFavorite: true);
+    await tester.tap(findMaterialTooltip('收藏 0'));
+    await tester.pumpAndSettle();
+    expect(tile(tester, customFolder).value, isFalse);
+    expect(repo.calls, ['load', 'folders']);
+  });
+
+  testWidgets(
+    'quick favorite preserves existing folders and opens the picker',
+    (tester) async {
+      const saved = FavoriteFolder(
+        id: '33',
+        title: '已选收藏夹',
+        containsVideo: true,
+      );
+      final repo = FakeActions()
+        ..favoriteFolders = const [defaultFolder, saved];
+      await pumpActions(tester, repo, signedIn: true, quickFavorite: true);
+      await tester.tap(findMaterialTooltip('已收藏'));
+      await tester.pumpAndSettle();
+      expect(tile(tester, defaultFolder).value, isFalse);
+      expect(tile(tester, saved).value, isTrue);
+      expect(repo.calls, ['load', 'folders']);
+    },
+  );
+
+  testWidgets('failed quick favorite keeps state and offers no modification', (
+    tester,
+  ) async {
+    final repo = FakeActions()
+      ..favoriteFolders = const [defaultFolder]
+      ..fail = true;
+    await pumpActions(tester, repo, signedIn: true, quickFavorite: true);
+    await tester.tap(findMaterialTooltip('收藏 0'));
+    await tester.pumpAndSettle();
+    expect(find.text('操作失败，请稍后重试'), findsOneWidget);
+    expect(find.text('修改'), findsNothing);
+    expect(findMaterialTooltip('收藏 0'), findsOneWidget);
+    expect(repo.calls, ['load', 'folders', 'favorite:42:']);
+  });
+
+  testWidgets('a new login invalidates the quick favorite notice', (
+    tester,
+  ) async {
+    var epoch = 0;
+    final repo = FakeActions()..favoriteFolders = const [defaultFolder];
+    await pumpActions(
+      tester,
+      repo,
+      signedIn: true,
+      quickFavorite: true,
+      epoch: () => epoch,
+    );
+    await tester.tap(findMaterialTooltip('收藏 0'));
+    await tester.pumpAndSettle();
+    epoch++;
+    await tester.tap(find.text('修改'));
+    await tester.pumpAndSettle();
+    expect(find.text('收藏到'), findsNothing);
+    expect(repo.calls, ['load', 'folders', 'favorite:42:']);
+  });
+
+  testWidgets('first favorite preselects the default and waits for save', (
     tester,
   ) async {
     enableDesktopWindowing(tester);
-    final repo = FakeActions();
+    final repo = FakeActions()
+      ..favoriteFolders = const [customFolder, defaultFolder];
     await pumpActions(tester, repo, signedIn: true);
     await tester.tap(findMaterialTooltip('收藏 0'));
     await tester.pumpAndSettle();
+    expect(find.text('收藏到'), findsOneWidget);
+    expect(tile(tester, customFolder).value, isFalse);
+    expect(tile(tester, defaultFolder).value, isTrue);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
     expect(repo.calls, ['load', 'folders']);
-    await tester.tap(find.text('测试收藏夹'));
+    expect(findMaterialTooltip('收藏 0'), findsOneWidget);
+
+    await tester.tap(findMaterialTooltip('收藏 0'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(repo.calls, ['load', 'folders', 'folders', 'favorite:42:']);
+    expect(findMaterialTooltip('已收藏'), findsOneWidget);
+  });
+
+  testWidgets('changing the suggested folder only adds the chosen one', (
+    tester,
+  ) async {
+    final repo = FakeActions()
+      ..favoriteFolders = const [customFolder, defaultFolder];
+    await pumpActions(tester, repo, signedIn: true);
+    await tester.tap(findMaterialTooltip('收藏 0'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(defaultFolder.title));
     await tester.pump();
+    await tester.tap(find.text(customFolder.title));
+    await tester.pump();
+    expect(tile(tester, defaultFolder).value, isFalse);
     expect(repo.calls, ['load', 'folders']);
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
     expect(repo.calls, ['load', 'folders', 'favorite:33:']);
     expect(findMaterialTooltip('已收藏'), findsOneWidget);
+  });
+
+  testWidgets('editing an existing favorite keeps only its saved folders', (
+    tester,
+  ) async {
+    const saved = FavoriteFolder(id: '33', title: '已选收藏夹', containsVideo: true);
+    final repo = FakeActions()..favoriteFolders = const [defaultFolder, saved];
+    await pumpActions(tester, repo, signedIn: true);
+    await tester.tap(findMaterialTooltip('已收藏'));
+    await tester.pumpAndSettle();
+    expect(tile(tester, defaultFolder).value, isFalse);
+    expect(tile(tester, saved).value, isTrue);
+    await tester.tap(find.text(saved.title));
+    await tester.pump();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(repo.calls, ['load', 'folders', 'favorite::33']);
+    expect(findMaterialTooltip('收藏 0'), findsOneWidget);
   });
 }
 
@@ -365,10 +814,13 @@ Future<void> pumpActions(
   WidgetTester tester,
   FakeActions repo, {
   bool signedIn = false,
+  bool quickFavorite = false,
   VoidCallback? onLogin,
   double textScale = 1,
   VideoDetail detail = testDetail,
   bool menuOnly = false,
+  FakeVideoFeedback? feedback,
+  int Function()? epoch,
   VoidCallback? onReload,
   VoidCallback? onDownload,
   Future<bool> Function(Uri)? openLink,
@@ -378,7 +830,14 @@ Future<void> pumpActions(
     ProviderScope(
       overrides: [
         authRepositoryProvider.overrideWithValue(FakeAuth(signedIn)),
+        settingsRepositoryProvider.overrideWithValue(
+          MemorySettingsRepository()
+            ..value = AppSettings.defaults(quickFavorite: quickFavorite),
+        ),
         videoActionsRepositoryProvider.overrideWithValue(repo),
+        if (feedback != null)
+          videoFeedbackRepositoryProvider.overrideWithValue(feedback),
+        if (epoch != null) sessionEpochProvider.overrideWithValue(epoch),
         if (openLink != null)
           externalLinkOpenerProvider.overrideWithValue(openLink),
         if (presentCaptcha != null)
@@ -406,6 +865,53 @@ Future<void> pumpActions(
   await tester.pumpAndSettle();
 }
 
+class FakeVideoFeedback implements VideoFeedbackRepository {
+  final writes = <RecommendationFeedback>[];
+  final undos = <RecommendationFeedback>[];
+  RequestCancellation? lastWrite;
+  int reads = 0;
+  Completer<void>? pending;
+  @override
+  String get feedbackScope => 'session:1';
+  @override
+  Future<RecommendationFeedback> videoFeedback({
+    required String aid,
+    required String ownerMid,
+    required String trackId,
+    required bool story,
+    RecommendationFeedback? storyCard,
+    required String fromSpmid,
+    required RequestCancellation cancellation,
+  }) async {
+    if (storyCard != null) return storyCard;
+    reads++;
+    return RecommendationFeedback(
+      aid: aid,
+      goto: 'av',
+      trackId: trackId,
+      ownerMid: ownerMid,
+    );
+  }
+
+  @override
+  Future<void> rejectRecommendation(
+    RecommendationFeedback feedback, {
+    required RequestCancellation cancellation,
+  }) async {
+    writes.add(feedback);
+    lastWrite = cancellation;
+    await pending?.future;
+  }
+
+  @override
+  Future<void> undoRecommendationFeedback(
+    RecommendationFeedback feedback, {
+    required RequestCancellation cancellation,
+  }) async {
+    undos.add(feedback);
+  }
+}
+
 class FakeAuth implements AuthRepository {
   FakeAuth(bool signedIn, {bool vip = false})
     : current = AuthState(
@@ -429,9 +935,13 @@ class FakeAuth implements AuthRepository {
 
 class FakeActions implements VideoActionsRepository {
   final calls = <String>[];
+  List<FavoriteFolder> favoriteFolders = const [
+    FavoriteFolder(id: '33', title: '测试收藏夹', containsVideo: false),
+  ];
   Completer<void>? pending;
   bool fail = false;
   bool requiresCoinCaptcha = false;
+  int tripleCoins = 2;
   String? sentText;
   Duration? sentPosition;
   @override
@@ -448,7 +958,9 @@ class FakeActions implements VideoActionsRepository {
     RequestCancellation cancellation,
   ) async {
     calls.add('load');
-    return const VideoInteraction();
+    return VideoInteraction(
+      favorited: favoriteFolders.any((folder) => folder.containsVideo),
+    );
   }
 
   @override
@@ -457,9 +969,17 @@ class FakeActions implements VideoActionsRepository {
     RequestCancellation cancellation,
   ) async {
     calls.add('folders');
-    return const [
-      FavoriteFolder(id: '33', title: '测试收藏夹', containsVideo: false),
-    ];
+    return favoriteFolders;
+  }
+
+  @override
+  Future<VideoTripleResult> triple(
+    VideoActionTarget target,
+    RequestCancellation cancellation, {
+    VideoCoinCaptchaSolver? solveCaptcha,
+  }) async {
+    await write('triple');
+    return (liked: true, coinsAdded: tripleCoins, favorited: true);
   }
 
   @override

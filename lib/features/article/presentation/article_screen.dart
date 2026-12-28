@@ -1,4 +1,5 @@
 import '../../../shared/ui/workspace_link.dart';
+import '../../../shared/ui/app_transitions.dart';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -13,6 +14,7 @@ import '../../../domain/article_address.dart';
 import '../../../domain/user.dart';
 import '../../../shared/ui/app_network_image.dart';
 import '../../../shared/ui/app_notice.dart';
+import '../../../shared/ui/dynamic_lottery.dart';
 import '../../../shared/ui/dynamic_post_menu.dart';
 import '../../../shared/ui/image_viewer.dart';
 import '../../../shared/ui/measured_list_view.dart';
@@ -76,6 +78,12 @@ final class ArticleScreen extends ConsumerWidget {
       ref.invalidate(provider);
     }
 
+    void openLink(Uri target) {
+      if (!openDynamicLottery(context, target, post: post, onLogin: onLogin)) {
+        onOpenLink(target);
+      }
+    }
+
     final articleLinks = <Uri, String>{
       if (document != null &&
           document.accessMessage == null &&
@@ -118,7 +126,7 @@ final class ArticleScreen extends ConsumerWidget {
                   ref.read(provider).asData?.value.document,
                   document,
                 )) {
-              onOpenLink(target);
+              openLink(target);
             }
           },
         ),
@@ -191,7 +199,7 @@ final class ArticleScreen extends ConsumerWidget {
         sliver: _ArticleContent(
           document: reading.document,
           onOpenUser: onOpenUser,
-          onOpenLink: onOpenLink,
+          onOpenLink: openLink,
         ),
       ),
       loading: () => frame(const StateView.loading(message: '正在加载专栏…')),
@@ -267,9 +275,11 @@ final class _ArticleContent extends StatelessWidget {
           if (hasAuthor) const SizedBox(height: 12),
           Semantics(
             header: true,
-            child: Text(
-              document.title,
-              style: PostCardSurface.titleStyleOf(context, inDetail: true),
+            child: ContentTransition.arrival(
+              child: Text(
+                document.title,
+                style: PostCardSurface.titleStyleOf(context, inDetail: true),
+              ),
             ),
           ),
         ],

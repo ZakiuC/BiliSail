@@ -19,7 +19,7 @@ import 'package:bilisail/shared/ui/featured_paging_scope.dart';
 import 'package:bilisail/shared/ui/playback_page_commands.dart';
 import 'package:bilisail/shared/ui/smooth_scroll_behavior.dart';
 import 'package:flutter/gestures.dart'
-    show PointerDeviceKind, PointerScrollEvent;
+    show PointerDeviceKind, PointerScrollEvent, PointerScrollInertiaCancelEvent;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -179,7 +179,35 @@ Future<void> _pumpTouchLanding(WidgetTester tester) async {
   await tester.pump();
 }
 
+Future<TestGesture> _startTrackpadPan(WidgetTester tester) async {
+  final gesture = await tester.createGesture(kind: PointerDeviceKind.trackpad);
+  await gesture.panZoomStart(tester.getCenter(find.byType(PageView)));
+  return gesture;
+}
+
 void main() {
+  testWidgets('a fling above the closing info panel pages immediately', (
+    tester,
+  ) async {
+    final pager = await _pumpFeaturedPager(tester);
+    final commands = tester.widget<PlaybackPageCommands>(
+      find.byType(PlaybackPageCommands).first,
+    );
+    commands.toggleInfo();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(CloseButton));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    const start = Offset(180, 280);
+    final panel = find.byKey(const ValueKey('featured-info-panel'));
+    expect(tester.getTopLeft(panel).dy, greaterThan(start.dy));
+    await tester.flingFrom(start, const Offset(0, -206), 1600);
+    await tester.pumpAndSettle();
+    expect(pager.page, 1);
+    expect(find.byKey(const ValueKey('playing-1')), findsOneWidget);
+    expect(panel, findsNothing);
+  });
+
   testWidgets(
     'TV economy keeps current featured playback and releases speculative neighbors',
     (tester) async {
@@ -539,38 +567,115 @@ void main() {
     },
   );
 
-  testWidgets('macOS trackpad pan keeps the PageView landing threshold', (
+  testWidgets(
+    'trackpad pages at 24 px before release and only once per pan',
+    (tester) async {
+      final controller = await _pumpFeaturedPager(tester);
+      for (final target in [1, 0]) {
+        final direction = target == 1 ? -1.0 : 1.0;
+        final gesture = await _startTrackpadPan(tester);
+        await gesture.moveBy(Offset(0, 23 * direction));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(controller.page, 1 - target);
+
+        await gesture.moveBy(Offset(0, direction));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(controller.page, inExclusiveRange(0, 1));
+        expect(find.byKey(ValueKey('playing-${1 - target}')), findsOneWidget);
+        await gesture.moveBy(Offset(0, -120 * direction));
+        await tester.pump(const Duration(milliseconds: 140));
+        expect(controller.page, target);
+        await tester.pumpAndSettle(const Duration(milliseconds: 16));
+        expect(find.byKey(ValueKey('playing-$target')), findsOneWidget);
+
+        // Further motion in this gesture must not page again after landing.
+        await gesture.moveBy(Offset(0, 1200 * direction));
+        await gesture.panZoomEnd();
+        await tester.pumpAndSettle();
+        expect(controller.page, target);
+      }
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.linux,
+      TargetPlatform.macOS,
+      TargetPlatform.windows,
+    }),
+  );
+
+  testWidgets('a second trackpad pan cannot interrupt a page in flight', (
+    tester,
+  ) async {
+    final controller = await _pumpFeaturedPager(tester);
+    final forward = await _startTrackpadPan(tester);
+    await forward.moveBy(const Offset(0, -120));
+    await forward.panZoomEnd();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 32));
+    expect(controller.page, inExclusiveRange(0, .5));
+
+    // Touching a trackpad again during momentum cancels native inertia.
+    await tester.sendEventToBinding(
+      PointerScrollInertiaCancelEvent(
+        kind: PointerDeviceKind.trackpad,
+        position: tester.getCenter(find.byType(PageView)),
+      ),
+    );
+    final reverse = await _startTrackpadPan(tester);
+    await reverse.moveBy(const Offset(0, 120));
+    await reverse.panZoomEnd();
+    await tester.pumpAndSettle();
+    expect(controller.page, 1);
+    expect(find.byKey(const ValueKey('playing-1')), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('short, horizontal, pinch and rotation gestures do not page', (
     tester,
   ) async {
     final controller = await _pumpFeaturedPager(tester);
     final origin = tester.getCenter(find.byType(PageView));
-    Future<void> pan(double distance) async {
-      final gesture = await tester.createGesture(
-        kind: PointerDeviceKind.trackpad,
+    for (final (pan, scale, rotation) in [
+      (const Offset(0, -23), 1.0, 0.0),
+      (const Offset(100, -50), 1.0, 0.0),
+      (const Offset(0, -50), 1.2, 0.0),
+      (const Offset(0, -50), 1.0, .3),
+    ]) {
+      final gesture = await _startTrackpadPan(tester);
+      await gesture.panZoomUpdate(
+        origin,
+        pan: pan,
+        scale: scale,
+        rotation: rotation,
       );
-      await gesture.panZoomStart(origin);
-      const interval = Duration(milliseconds: 50);
-      for (var sample = 1; sample <= 4; sample++) {
-        await tester.pump(interval);
-        await gesture.panZoomUpdate(
-          origin,
-          pan: Offset(0, -distance * sample / 4),
-          timeStamp: interval * sample,
-        );
-      }
-      expect(controller.position.pixels, greaterThan(0));
-      await tester.pump(interval);
-      await gesture.panZoomEnd(timeStamp: interval * 5);
+      if (pan.dy.abs() >= 24) await gesture.moveBy(const Offset(0, -150));
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(controller.page, 0);
+      await gesture.panZoomEnd();
       await tester.pumpAndSettle();
+      expect(controller.page, 0);
     }
+    final next = await _startTrackpadPan(tester);
+    await next.moveBy(const Offset(0, -120));
+    await next.panZoomEnd();
+    await tester.pumpAndSettle();
+    expect(controller.page, 1);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
-    await pan(120);
-    expect(controller.position.pixels, 0);
-    expect(find.byKey(const ValueKey('playing-0')), findsOneWidget);
-    await pan(560);
-    expect(controller.position.pixels, 800);
+  testWidgets('Reduce Motion lands a short trackpad pan immediately', (
+    tester,
+  ) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(reduceMotion: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final controller = await _pumpFeaturedPager(tester);
+    final gesture = await _startTrackpadPan(tester);
+    await gesture.moveBy(const Offset(0, -120));
+    await tester.pump();
+    expect(controller.page, 1);
+    await tester.pump();
     expect(find.byKey(const ValueKey('playing-1')), findsOneWidget);
-  }, variant: const TargetPlatformVariant({TargetPlatform.macOS}));
+    await gesture.panZoomEnd();
+  });
 
   testWidgets('Reduce Motion lands a touch swipe without a timed animation', (
     tester,
@@ -672,15 +777,43 @@ void main() {
       await reverse.cancel();
       await tester.pumpAndSettle();
       expect(videos.details, [videos.items[0].id, videos.items[1].id]);
+      final playing = find.byKey(const ValueKey('playing-1'));
+      final playerElement = tester.element(playing);
+      final panel = find.byKey(const ValueKey('featured-info-panel'));
       await tester.tap(find.text('片段 1'));
+      await tester.pump();
+      final firstPanelX = tester.getTopLeft(panel).dx;
+      final playerArea = tester.getRect(playing);
+      await tester.pump(const Duration(milliseconds: 70));
+      expect(tester.getTopLeft(panel).dx, lessThan(firstPanelX));
+      expect(tester.getRect(playing), playerArea);
       await tester.pumpAndSettle();
+      expect(tester.getRect(playing), playerArea);
+      expect(tester.element(playing), same(playerElement));
       final wide = tester.getRect(find.text('视频信息'));
       expect(wide.left, greaterThan(800));
       tester.view.physicalSize = const Size(390, 800);
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(find.text('视频信息')).dy, greaterThan(260));
+      final openY = tester.getTopLeft(panel).dy;
+      final narrowPlayer = tester.getRect(playing);
       await tester.tap(find.byType(CloseButton));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 90));
+      expect(tester.getTopLeft(panel).dy, greaterThan(openY));
+      expect(find.byType(CloseButton).hitTestable(), findsNothing);
+      expect(tester.getRect(playing), narrowPlayer);
       await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+      await tester.tap(find.text('片段 1'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(tester.getTopLeft(panel).dy, greaterThan(openY));
+      expect(tester.getRect(playing), narrowPlayer);
+      expect(tester.element(playing), same(playerElement));
+      await tester.tapAt(const Offset(20, 140));
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
       visible.value = false;
       await tester.pump();
       visible.value = true;

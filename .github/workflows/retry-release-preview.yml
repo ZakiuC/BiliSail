@@ -13,6 +13,8 @@ name: Retry release preview on runner failure
 on:
   push:
     branches: [master]
+    paths-ignore:
+      - 'site/**'
   workflow_run:
     workflows: ['Release preview']
     types: [completed]

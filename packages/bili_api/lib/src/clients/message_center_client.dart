@@ -6,6 +6,7 @@ import '../models.dart';
 import '../models/message_center_models.dart';
 import '../models/message_models.dart';
 import 'grpc_sessions.dart';
+import 'grpc_unread.dart';
 
 final class MessageCenterClient {
   const MessageCenterClient(this.api);
@@ -143,11 +144,29 @@ final class MessageCenterClient {
     if (page == null || page < 1 || page > 10) {
       throw ArgumentError('Invalid people cursor');
     }
-    final segment = switch (kind) {
-      ApiMessagePeopleKind.fans => 'followers',
-      ApiMessagePeopleKind.contacts => 'followings',
-      ApiMessagePeopleKind.blocked => 'blacks',
-    };
+    const fans = '/x/relation/followers/Unread/detail';
+    if (kind == ApiMessagePeopleKind.fans) {
+      if (cursor != null) throw ArgumentError('New fans have no cursor');
+      const endpoint = 'relation_new_fans';
+      final data = await api.openMessageList(fans, endpoint, context: context);
+      const groups = ['prior_unread', 'normal_unread', 'has_read'];
+      if (data.isNotEmpty &&
+          !groups.any(data.containsKey) &&
+          data['total'] != 0) {
+        throw const ApiFailure(ApiFailureCategory.protocol, endpoint);
+      }
+      final people = <String, ApiMessagePerson>{};
+      for (final group in groups) {
+        for (final row in _list(data[group], endpoint)) {
+          final person = _person(row, endpoint);
+          people.putIfAbsent(person.mid, () => person);
+        }
+      }
+      return ApiPage(List.unmodifiable(people.values), hasMore: false);
+    }
+    final segment = kind == ApiMessagePeopleKind.contacts
+        ? 'followings'
+        : 'blacks';
     final endpoint = 'message_center_$segment';
     final data =
         await _get('api.bilibili.com', '/x/relation/$segment', endpoint, {
@@ -156,33 +175,14 @@ final class MessageCenterClient {
           'ps': '50',
           'order': 'desc',
         }, context);
-    final rows = _list(data['list'], endpoint).toList();
-    if (kind == ApiMessagePeopleKind.fans) {
-      rows.sort(
-        (a, b) => _mtime(
-          _map(b, endpoint)['mtime'],
-        ).compareTo(_mtime(_map(a, endpoint)['mtime'])),
-      );
-    }
+    final rows = _list(data['list'], endpoint);
     final total = data['total'];
     final more =
         rows.isNotEmpty &&
         page < 10 &&
         (total is int ? page * 50 < total : rows.length == 50);
     return ApiPage(
-      List.unmodifiable(
-        rows.map((raw) {
-          final row = _map(raw, endpoint);
-          final mid = '${row['mid']}';
-          _mid(mid);
-          return ApiMessagePerson(
-            mid: mid,
-            name: _text(row['uname']),
-            sign: _text(row['sign']),
-            avatarUrl: _image(row['face']),
-          );
-        }),
-      ),
+      List.unmodifiable(rows.map((row) => _person(row, endpoint))),
       hasMore: more,
       nextCursor: more ? '${page + 1}' : null,
     );
@@ -302,6 +302,7 @@ final class MessageCenterClient {
       }
       final type = row['session_type'];
       if (type != (fanGroups ? 2 : 1)) continue;
+      final badge = webSessionUnread(row);
       entries.add(
         ApiInboxEntry(
           id: '$type:$mid',
@@ -320,9 +321,9 @@ final class MessageCenterClient {
           ),
           sessionType: type as int,
           system: true,
-          unread: row['unread_count'] is int
-              ? (row['unread_count'] as int).clamp(0, 2147483647)
-              : 0,
+          unread: badge.count,
+          unreadDot: badge.dot,
+          muted: row['is_dnd'] == 1 || row['is_dnd'] == true,
         ),
       );
     }
@@ -423,7 +424,18 @@ final class MessageCenterClient {
       : '';
   int _limit(Object? value, int fallback, int cap) =>
       value is int && value > 0 ? value.clamp(1, cap) : fallback;
-  int _mtime(Object? value) => value is int ? value : 0;
+  ApiMessagePerson _person(Object? raw, String endpoint) {
+    final row = _map(raw, endpoint);
+    final mid = '${row['mid']}';
+    _mid(mid);
+    return ApiMessagePerson(
+      mid: mid,
+      name: _text(row['uname']),
+      sign: _text(row['sign']),
+      avatarUrl: _image(row['face']),
+    );
+  }
+
   void _mid(String value) {
     if (!RegExp(r'^[1-9][0-9]*$').hasMatch(value)) {
       throw ArgumentError('Invalid user ID');

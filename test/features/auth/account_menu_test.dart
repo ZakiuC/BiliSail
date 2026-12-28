@@ -100,6 +100,7 @@ void main() {
     double scale = 1,
     EdgeInsets safeArea = EdgeInsets.zero,
     bool settleOpen = true,
+    AccountMessageIndicator indicator = const AccountMessageIndicator(count: 3),
   }) async {
     await tester.pumpWidget(
       ProviderScope(
@@ -115,9 +116,7 @@ void main() {
               coins: 9,
             ),
           ),
-          accountMessageIndicatorProvider.overrideWithValue(
-            const AccountMessageIndicator(count: 3),
-          ),
+          accountMessageIndicatorProvider.overrideWithValue(indicator),
         ],
         child: RepaintBoundary(
           key: const ValueKey('preview'),
@@ -147,6 +146,22 @@ void main() {
     if (settleOpen) await tester.pumpAndSettle();
   }
 
+  testWidgets('the avatar and My Messages both show a dot without a number', (
+    tester,
+  ) async {
+    await mount(
+      tester,
+      (_) {},
+      indicator: const AccountMessageIndicator(dot: true),
+    );
+    for (final type in [AccountButton, AccountMenu]) {
+      final badge = tester.widget<Badge>(
+        find.descendant(of: find.byType(type), matching: find.byType(Badge)),
+      );
+      expect(badge.isLabelVisible, isTrue);
+      expect(badge.label, isNull);
+    }
+  });
   testWidgets(
     'account panel shows metadata, destinations and closes before navigation',
     (tester) async {
@@ -225,7 +240,21 @@ void main() {
     expect(findMaterialTooltip('关闭').hitTestable(), findsOneWidget);
     await tester.tap(find.text('退出登录'));
     await tester.pumpAndSettle();
-    expect(auth.current.isSignedIn, false);
+    expect(auth.current.isSignedIn, isTrue);
+    expect(find.text('确认退出').hitTestable(), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(auth.current.isSignedIn, isTrue);
+    expect(find.byType(AccountMenu), findsOneWidget);
+    expect(find.text('确认退出'), findsNothing);
+
+    await tester.tap(find.text('退出登录'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认退出'));
+    await tester.pumpAndSettle();
+    expect(auth.current.isSignedIn, isFalse);
+    expect(find.byType(AccountMenu), findsNothing);
+    expect(findMaterialTooltip('登录'), findsOneWidget);
   });
   testWidgets('account panel slides in from the right at full height', (
     tester,

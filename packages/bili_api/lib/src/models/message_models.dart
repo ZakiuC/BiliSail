@@ -1,6 +1,29 @@
 enum ApiInboxSection { private, replies, mentions, likes, system }
 
-enum ApiSessionFolder { unfollowed, stranger, fanGroups }
+final class ApiUnreadBadge {
+  const ApiUnreadBadge({this.count = 0, this.dot = false});
+  final int count;
+  final bool dot;
+}
+
+final class ApiUnreadSummary {
+  const ApiUnreadSummary(this.sections, {this.pendingBreakdown = false});
+  final bool pendingBreakdown;
+  final Map<ApiInboxSection, ApiUnreadBadge> sections;
+
+  ApiUnreadBadge get total {
+    final count = sections.values.fold<int>(
+      0,
+      (sum, badge) => sum + badge.count,
+    );
+    return ApiUnreadBadge(
+      count: count,
+      dot: count == 0 && sections.values.any((badge) => badge.dot),
+    );
+  }
+}
+
+enum ApiSessionFolder { unfollowed, stranger, fanGroups, customer, ai, dustbin }
 
 enum ApiMessageContentKind {
   text,
@@ -80,6 +103,7 @@ final class ApiInboxEntry {
     this.folder,
     this.system = false,
     this.unread = 0,
+    this.unreadDot = false,
     this.lastSequence,
     this.canClearSessionUnread = false,
     this.readCursor,
@@ -100,6 +124,7 @@ final class ApiInboxEntry {
   final ApiSessionFolder? folder;
   final bool system;
   final int unread;
+  final bool unreadDot;
   final String sourceText, sourceTitle;
   final Uri? sourceImageUrl;
   final bool pinned, muted;
@@ -114,6 +139,8 @@ final class ApiPrivateMessage {
     required this.senderMid,
     required this.text,
     required this.type,
+    this.messageKey,
+    this.isChatHint = false,
     this.time,
     this.imageUrl,
     this.targetUrl,
@@ -128,7 +155,9 @@ final class ApiPrivateMessage {
     this.emotes = const {},
   });
   final String id, sequence, senderMid, text;
+  final String? messageKey;
   final int type;
+  final bool isChatHint;
   final DateTime? time;
   final Uri? imageUrl, targetUrl;
   final ApiMessageContentKind kind;

@@ -15,13 +15,18 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
 /** Owns immersive bars and observes physical rotation independently of UI locks. */
-class MobileWindowHandler(private val activity: Activity, messenger: BinaryMessenger) : EventChannel.StreamHandler {
+class MobileWindowHandler(
+    private val activity: Activity,
+    messenger: BinaryMessenger,
+    setTaskTitle: (String) -> Unit,
+) : EventChannel.StreamHandler {
     private val events = EventChannel(messenger, "bilisail/device_orientation")
     private val commands = MethodChannel(messenger, "bilisail/mobile_window")
     private val handler = Handler(Looper.getMainLooper())
     private var sink: EventChannel.EventSink? = null
     private var resumed = false
     private var fullScreen = false
+    private var lastMultiWindowMode: Boolean? = null
     private var candidate: String? = null
     private var delivered: String? = null
     private var rotationAllowed = false
@@ -70,7 +75,10 @@ class MobileWindowHandler(private val activity: Activity, messenger: BinaryMesse
     init {
         events.setStreamHandler(this)
         commands.setMethodCallHandler { call, result ->
-            if (call.method != "setFullScreen") {
+            if (call.method == "setTitle" && call.arguments is String) {
+                setTaskTitle(call.arguments as String)
+                result.success(null)
+            } else if (call.method != "setFullScreen") {
                 result.notImplemented()
             } else if (call.arguments !is Boolean) {
                 result.error("invalid_argument", "Expected fullscreen flag", null)
@@ -107,6 +115,7 @@ class MobileWindowHandler(private val activity: Activity, messenger: BinaryMesse
     fun setResumed(value: Boolean) {
         resumed = value
         if (value) {
+            reportMultiWindowMode()
             candidate = null
             delivered = null
             if (sink != null) {
@@ -122,8 +131,17 @@ class MobileWindowHandler(private val activity: Activity, messenger: BinaryMesse
         }
     }
 
+    // The activity can already be in a floating window when playback enters
+    // fullscreen. Configuration changes also cover the API 24–25 callback.
+    fun reportMultiWindowMode(active: Boolean = activity.isInMultiWindowMode) {
+        if (lastMultiWindowMode == active) return
+        lastMultiWindowMode = active
+        commands.invokeMethod("multiWindowModeChanged", active)
+    }
+
     @Suppress("DEPRECATION")
     fun applySystemBars() {
+        reportMultiWindowMode()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             activity.window.insetsController?.let { controller ->
                 if (fullScreen) {

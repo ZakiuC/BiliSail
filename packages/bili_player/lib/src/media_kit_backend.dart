@@ -85,8 +85,12 @@ final class MediaKitBackend
   bool _hdrHint = false;
   String? _appleCodecHint;
   OpenOptions? _lastOptions;
+  final _audioRoute = MobileAudioRoute();
+  AndroidAudioOutput _androidOutput = defaultAndroidAudioOutput;
+  bool _deferOutput = false;
+  bool _muted = false;
   bool? _liveCache;
-  Map<String, String>? _foregroundCacheWindow;
+  NativeStandbyCache? _standbyCache;
   int _generation = 0;
   int _seekRevision = 0;
   NativeReadinessStage? _readinessStage;
@@ -519,7 +523,12 @@ final class MediaKitBackend
       await operation.wait(attaching);
       _attachingLoad = null;
     }
-    await operation.wait(setAndroidAudioOutput(options.androidAudioOutput));
+    // A paused iOS open must not activate AVAudioSession before the session
+    // owner is allowed to play. Suppress the output before loading the file.
+    _deferOutput = Platform.isIOS && !options.play;
+    _muted = options.volume == 0;
+    _androidOutput = options.androidAudioOutput;
+    await operation.wait(_syncAudioOutput());
     await operation.wait(player.setVolume(options.volume));
 
     _audioGain = NativeAudioGain(
@@ -603,17 +612,14 @@ final class MediaKitBackend
     final windowRate = options.requestedBufferAhead == null
         ? options.rate
         : 1.0;
-    const standbyWindow = Duration(seconds: 5);
     final limitStandby =
         options.preload &&
         !plan.audioOnly &&
         !options.play &&
         _liveCache == false &&
         window != null &&
-        window > standbyWindow;
-    _foregroundCacheWindow = limitStandby
-        ? nativeCacheWindowOptions(window, windowRate)
-        : null;
+        window > NativeStandbyCache.window;
+    _standbyCache = limitStandby ? NativeStandbyCache(options) : null;
     final fileOptions = {
       if (appleJoc != null) 'audio-spdif': appleJoc.option,
       // The native guard reads the selected track's profile before its first
@@ -623,6 +629,7 @@ final class MediaKitBackend
           player.getProperty('user-data/bilisail-renderer') == '"gpu-next"')
         'bilisail-linux-dovi': 'yes',
       'force-media-title': 'BiliSail',
+      ...nativeHttpOptions(plan),
       'user-agent': ?liveHeaders?.userAgent,
       'referrer': ?liveHeaders?.referer,
       if (_liveCache == null)
@@ -630,7 +637,7 @@ final class MediaKitBackend
       else
         ...nativeCacheOptions(
           live: plan.live,
-          window: limitStandby ? standbyWindow : window,
+          window: limitStandby ? NativeStandbyCache.window : window,
           rate: windowRate,
           preview: source is DashVideoSource,
           limits: options.cacheLimits,
@@ -959,6 +966,9 @@ final class MediaKitBackend
     _videoOutput.identifyHdrSource(hinted: _hdrHint);
     _videoOutput.confirmSourceFrame(
       appleTextureMapped: _requiresVideoColorMapping,
+      androidDriver: Platform.isAndroid
+          ? player.getProperty('current-vo')
+          : null,
     );
     _readinessStage = null;
     return videoDisplayDimensions(player.state.videoParams);
@@ -975,11 +985,15 @@ final class MediaKitBackend
     operation.check();
     // The first visible preview or foreground handoff can now use the full
     // readahead window on the same demuxer, including its buffered packets.
-    if (_foregroundCacheWindow case final options?) {
-      for (final entry in options.entries) {
-        _player!.setProperty('file-local-options/${entry.key}', entry.value);
-      }
-      _foregroundCacheWindow = null;
+    if (_standbyCache case final cache?) {
+      _applyCacheWindow(cache.foreground);
+      _standbyCache = null;
+    }
+  }
+
+  void _applyCacheWindow(Map<String, String> options) {
+    for (final entry in options.entries) {
+      _player!.setProperty('file-local-options/${entry.key}', entry.value);
     }
   }
 
@@ -1011,6 +1025,7 @@ final class MediaKitBackend
     final player = _player!;
     final generation = _generation;
     final revision = ++_seekRevision;
+    _videoOutput.invalidateFrameExport();
     final watch = Stopwatch()..start();
     final budget = operation.remaining;
     // Keep the confirmed source's video barrier while native events settle.
@@ -1246,6 +1261,10 @@ final class MediaKitBackend
 
   @override
   Future<void> play() async {
+    if (_deferOutput) {
+      _deferOutput = false;
+      await _syncAudioOutput();
+    }
     await _player!.play();
   }
 
@@ -1290,10 +1309,21 @@ final class MediaKitBackend
 
   @override
   Future<void> setAndroidAudioOutput(AndroidAudioOutput output) async {
+    _androidOutput = output;
+    await _syncAudioOutput();
+  }
+
+  Future<void> _syncAudioOutput() async {
     final player = _player;
-    if (!Platform.isAndroid || player == null) return;
+    if (player == null || (!Platform.isAndroid && !Platform.isIOS)) return;
+    _audioRoute.update(
+      muted: _muted || _deferOutput,
+      read: player.getProperty,
+      write: player.setProperty,
+    );
+    if (!Platform.isAndroid || _audioRoute.silent) return;
     await applyAndroidAudioOutput(
-      output,
+      _androidOutput,
       read: player.getProperty,
       write: player.setProperty,
       reload: () => player.native.command(['ao-reload']),
@@ -1312,6 +1342,9 @@ final class MediaKitBackend
 
   @override
   Future<void> setRate(double rate) async {
+    if (_standbyCache case final cache?) {
+      _applyCacheWindow(cache.retune(rate));
+    }
     final apple = _appleJocOutput;
     if (apple != null) {
       apple.rate = rate;
@@ -1333,6 +1366,10 @@ final class MediaKitBackend
       if (volume != 100) output.apply();
     }
     await _player!.setVolume(volume);
+    if (_muted != (volume == 0)) {
+      _muted = volume == 0;
+      await _syncAudioOutput();
+    }
     _dolbyOutput?.apply();
   }
 

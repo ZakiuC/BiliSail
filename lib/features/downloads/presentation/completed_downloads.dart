@@ -419,7 +419,7 @@ class CompletedDownloadCard extends StatelessWidget {
                 failure.message,
                 style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
               ),
-            for (final warning in task.warnings)
+            for (final warning in [...task.warnings, ?task.photosWarning])
               Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Text('提示：$warning', style: theme.textTheme.bodySmall),

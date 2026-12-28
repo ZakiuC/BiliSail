@@ -3,13 +3,22 @@ import 'dart:async';
 import 'package:bili_player/bili_player.dart';
 import 'package:flutter/foundation.dart';
 
+import '../../../domain/media_cdn.dart';
 import '../../../domain/request_cancellation.dart';
 import '../domain/featured_playback_limits.dart';
+import 'media_command_pump.dart';
 
-typedef FeaturedEnginePlan = ({
-  ResolvedMediaSource source,
-  OpenOptions options,
-});
+final class FeaturedEnginePlan {
+  const FeaturedEnginePlan({
+    required this.source,
+    required this.options,
+    this.backup,
+  });
+
+  final ResolvedMediaSource source;
+  final OpenOptions options;
+  final ResolvedMediaSource Function()? backup;
+}
 
 // Owns one speculative native player until it is cleared or claimed by the
 // visible playback session. A visible preview can play at zero volume.
@@ -37,7 +46,7 @@ final class FeaturedPreparedEngine {
     for (final entry in [?_candidate, ?_claim]) {
       if (entry.key == key &&
           identical(entry.owner, owner) &&
-          _freshSource(entry.plan?.source)) {
+          _freshSource(entry.source)) {
         return entry.engine;
       }
     }
@@ -48,7 +57,34 @@ final class FeaturedPreparedEngine {
     for (final entry in [?_candidate, ?_claim]) {
       if (!identical(entry.owner, owner)) continue;
       entry.visible = entry.key == key;
-      entry.preview?.show(entry.visible && _freshSource(entry.plan?.source));
+      entry.preview?.show(entry.visible && _freshSource(entry.source));
+    }
+  }
+
+  /// Only a permanent speed change should retune a speculative player. Never
+  /// wait for this operation on the foreground player's command queue.
+  void updateRate(Object key, double rate, {required Object owner}) {
+    final entry = _candidate;
+    if (entry == null || entry.key != key || !identical(entry.owner, owner)) {
+      return;
+    }
+    entry.pendingRate = rate;
+    if (entry.preview != null) unawaited(_applyRate(entry, rate));
+  }
+
+  Future<void> _applyRate(_Preparation entry, double rate) async {
+    try {
+      await entry.rates.submit(() async {
+        final engine = entry.engine;
+        if (engine != null &&
+            !entry.finished &&
+            engine.currentSnapshot.rate != rate) {
+          await engine.setRate(rate);
+        }
+      });
+    } on Object {
+      // A rejected control must not invalidate the active player.
+      _discard(entry);
     }
   }
 
@@ -107,29 +143,21 @@ final class FeaturedPreparedEngine {
       // Android can only acknowledge the first presented frame once the
       // adjacent slot has attached the texture. The surface masks early frames.
       _notifyPreviewChange();
-      entry.failures = engine.failures.listen((_) => _discard(entry));
+      entry.failures = engine.failures.listen((failure) {
+        // open() publishes its failure before throwing it after native release.
+        // Let the open path own the retry, including its release barrier.
+        if (!entry.ready.isCompleted &&
+            failure.kind == PlayerFailureKind.networkOpen) {
+          return;
+        }
+        _discard(entry);
+      });
       final options = plan.options;
       final timeout = options.openTimeout < _openLimit
           ? options.openTimeout
           : _openLimit;
       await Future.any([
-        engine.open(
-          source,
-          OpenOptions(
-            startPosition: options.startPosition,
-            play: false,
-            rate: options.rate,
-            volume: 0,
-            audioGainDb: options.audioGainDb,
-            videoDecoding: options.videoDecoding,
-            androidVideoOutput: options.androidVideoOutput,
-            androidAudioOutput: options.androidAudioOutput,
-            cacheLimits: options.cacheLimits,
-            maxBufferAhead: options.requestedBufferAhead,
-            openTimeout: timeout,
-            preload: true,
-          ),
-        ),
+        _openSource(entry, engine, plan, timeout),
         entry.relinquished.future,
       ]).timeout(timeout);
       if (!entry.finished) {
@@ -138,13 +166,85 @@ final class FeaturedPreparedEngine {
           startPosition: options.startPosition,
           onFailure: () => _discard(entry),
         );
+        if (entry.pendingRate case final rate?
+            when identical(entry, _candidate)) {
+          unawaited(_applyRate(entry, rate));
+        }
         entry.ready.complete();
         _notifyPreviewChange();
-        entry.preview?.show(entry.visible && _freshSource(source));
+        entry.preview?.show(entry.visible && _freshSource(entry.source));
       }
     } on Object {
       // Speculation can fail independently of foreground resolve and open.
+      final exhausted = entry.backup != null && identical(_candidate, entry);
       _discard(entry);
+      if (exhausted) {
+        // Both opens failed. Suppress repeated nominations of this neighbor
+        // without retaining the engine, URLs or leases. A real selection can
+        // still open normally with its own current media and settings.
+        final failed = _candidate = _Preparation(entry.key, entry.owner);
+        failed.ready.complete();
+        const cooldown = Duration(seconds: 60);
+        failed.expiration = Timer(
+          maximumAge < cooldown ? maximumAge : cooldown,
+          () => _discard(failed),
+        );
+      }
+    }
+  }
+
+  Future<void> _openSource(
+    _Preparation entry,
+    PlayerEngine engine,
+    FeaturedEnginePlan plan,
+    Duration timeout,
+  ) async {
+    final options = plan.options;
+    Future<void> open(
+      ResolvedMediaSource input,
+      Duration budget, {
+      required bool canSwitch,
+    }) => engine.open(
+      input,
+      OpenOptions(
+        startPosition: options.startPosition,
+        play: false,
+        rate: options.rate,
+        volume: 0,
+        audioGainDb: options.audioGainDb,
+        videoDecoding: options.videoDecoding,
+        androidVideoOutput: options.androidVideoOutput,
+        androidAudioOutput: options.androidAudioOutput,
+        cacheLimits: options.cacheLimits,
+        maxBufferAhead: options.requestedBufferAhead,
+        openTimeout: budget,
+        hasNetworkAlternative: canSwitch,
+        preload: true,
+      ),
+    );
+
+    final watch = Stopwatch()..start();
+    final backup = plan.backup;
+    try {
+      await open(plan.source, timeout, canSwitch: backup != null);
+    } on PlayerFailure catch (failure) {
+      if (entry.finished ||
+          failure.kind != PlayerFailureKind.networkOpen ||
+          backup == null) {
+        rethrow;
+      }
+      // A pending claim has already validated the primary. Let the foreground
+      // switch directly instead of starting a load against its short deadline.
+      if (identical(_claim, entry)) {
+        entry.onPrimaryFailure?.call();
+        _discard(entry);
+        return;
+      }
+      final alternate = backup();
+      final remaining = timeout - watch.elapsed;
+      if (!_freshSource(alternate) || remaining <= Duration.zero) rethrow;
+      entry.backup = alternate;
+      await open(alternate, remaining, canSwitch: false);
     }
   }
 
@@ -155,26 +255,42 @@ final class FeaturedPreparedEngine {
     RequestCancellation cancellation, {
     Object? owner,
     bool keepPreviewPlaying = false,
+    ResolvedMediaSource? Function()? onPrimaryFailure,
   }) {
     final entry = _candidate;
     if (entry == null || entry.key != key || !identical(entry.owner, owner)) {
       return null;
     }
     final plan = entry.plan;
-    if ((plan != null && !_matches(plan, actual, actualOptions)) ||
-        cancellation.isCancelled) {
+    bool accept(FeaturedEnginePlan plan) =>
+        _matches(plan, actual, actualOptions);
+    if (cancellation.isCancelled ||
+        (plan != null && !accept(plan)) ||
+        (entry.ready.isCompleted && entry.engine == null)) {
       _discard(entry);
       return null;
+    }
+    if (entry.backup case final backup?) {
+      // Only the exact failed primary authorizes a switch. Validate the second
+      // signed pair against the foreground selection before transferring it.
+      final selected = onPrimaryFailure?.call();
+      if (selected == null ||
+          !_freshSource(backup) ||
+          !_sameSource(backup, selected)) {
+        _discard(entry);
+        return null;
+      }
     }
     if (_claim case final previous?) _discard(previous);
     _candidate = null;
     _claim = entry;
-    entry.acceptPlan = (plan) => _matches(plan, actual, actualOptions);
+    entry.acceptPlan = accept;
+    entry.onPrimaryFailure = onPrimaryFailure;
     final timeout = handoffTimeout < actualOptions.openTimeout
         ? handoffTimeout
         : actualOptions.openTimeout;
     cancellation.onCancel(() => _discard(entry));
-    return _take(entry, actual, actualOptions, keepPreviewPlaying).timeout(
+    return _take(entry, keepPreviewPlaying, actualOptions.rate).timeout(
       timeout,
       onTimeout: () {
         _discard(entry);
@@ -185,22 +301,29 @@ final class FeaturedPreparedEngine {
 
   Future<PlayerEngine?> _take(
     _Preparation entry,
-    ResolvedMediaSource source,
-    OpenOptions options,
     bool keepPreviewPlaying,
+    double rate,
   ) async {
     await entry.ready.future;
     final engine = entry.engine;
     final plan = entry.plan;
     if (entry.finished || engine == null || plan == null) return null;
-    if (!_matches(plan, source, options) ||
+    if (entry.acceptPlan?.call(plan) != true ||
+        !_freshSource(entry.source) ||
         !await entry.preview!.handoff(keepPlaying: keepPreviewPlaying)) {
       _discard(entry);
       return null;
     }
     if (entry.finished) return null;
+    // A speed change can race open, preview playback or adoption. Serialize
+    // the final value with speculative changes inside the handoff deadline.
+    if (entry.pendingRate != null || engine.currentSnapshot.rate != rate) {
+      await _applyRate(entry, rate);
+      if (entry.finished) return null;
+    }
     final snapshot = engine.currentSnapshot;
     if (snapshot.volume != 0 ||
+        snapshot.rate != rate ||
         (!keepPreviewPlaying && snapshot.desiredPlaying) ||
         !_readyPhase(snapshot.phase)) {
       _discard(entry);
@@ -210,6 +333,20 @@ final class FeaturedPreparedEngine {
     entry.engine = null;
     _discard(entry);
     return engine;
+  }
+
+  /// Yield bandwidth to the foreground without dropping a ready decoder,
+  /// a visible swipe, or an engine already being claimed.
+  bool cancelPending({required Object owner}) {
+    final entry = _candidate;
+    if (entry == null ||
+        !identical(entry.owner, owner) ||
+        entry.visible ||
+        entry.ready.isCompleted) {
+      return false;
+    }
+    _discard(entry);
+    return true;
   }
 
   Future<void> clear({Object? owner, Object? exceptKey}) {
@@ -229,6 +366,9 @@ final class FeaturedPreparedEngine {
     if (identical(_claim, entry)) _claim = null;
     entry.expiration.cancel();
     entry.plan = null;
+    entry.backup = null;
+    entry.acceptPlan = null;
+    entry.onPrimaryFailure = null;
     entry.preview?.release();
     final failureSubscription = entry.failures;
     entry.failures = null;
@@ -264,11 +404,16 @@ final class _Preparation {
   final Object key;
   final Object? owner;
   final cancellation = RequestCancellation();
+  final rates = MediaCommandPump();
+  double? pendingRate;
   final ready = Completer<void>();
   final relinquished = Completer<void>();
   late final Timer expiration;
   FeaturedEnginePlan? plan;
+  ResolvedMediaSource? backup;
+  ResolvedMediaSource? get source => backup ?? plan?.source;
   bool Function(FeaturedEnginePlan)? acceptPlan;
+  ResolvedMediaSource? Function()? onPrimaryFailure;
   FeaturedMutedPreview? preview;
   PlayerEngine? engine;
   StreamSubscription<PlayerFailure>? failures;
@@ -363,9 +508,7 @@ bool _freshSource(ResolvedMediaSource? source) {
       1000;
   return tracks.isNotEmpty &&
       tracks.every((track) {
-        final deadline = int.tryParse(
-          track.uri.queryParameters['deadline'] ?? '',
-        );
+        final deadline = mediaCdnDeadline(track.uri);
         return deadline == null || deadline > threshold;
       });
 }
@@ -405,7 +548,6 @@ bool _sameSource(ResolvedMediaSource prepared, ResolvedMediaSource actual) =>
 bool _sameOptions(OpenOptions prepared, OpenOptions actual) =>
     !actual.retainPresentation &&
     prepared.startPosition == actual.startPosition &&
-    prepared.rate == actual.rate &&
     prepared.audioGainDb == actual.audioGainDb &&
     prepared.videoDecoding == actual.videoDecoding &&
     prepared.androidVideoOutput == actual.androidVideoOutput &&

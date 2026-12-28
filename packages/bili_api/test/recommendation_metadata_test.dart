@@ -6,6 +6,28 @@ import 'package:test/test.dart';
 
 void main() {
   test(
+    'HD Story uses tablet parameters and signs with the same identity',
+    () async {
+      final transport = _Transport();
+      final api = BiliApiClient(transport: transport);
+      addTearDown(api.close);
+      await api.getStoryFeatured(
+        batch: 1,
+        buvid: 'local-test-device-123',
+        profile: ApiAppProfile.hd,
+        accessToken: 'app-fixture',
+        appAccountMid: '42',
+      );
+      final query = transport.requests.single.queryParameters;
+      expect(query['appkey'], 'dfca71928277209b');
+      expect(query['mobi_app'], 'android_hd');
+      expect(query['build'], '2001100');
+      expect(query['access_key'], 'app-fixture');
+      expect(jsonDecode(query['statistics']!)['appId'], 5);
+    },
+  );
+
+  test(
     'featured desktop batches use the Electron profile and WBI signature',
     () async {
       final transport = _Transport()..includeAds = true;
@@ -36,6 +58,8 @@ void main() {
         });
         expect(page.items.single.previewCid, '77');
         expect(page.items.single.featuredTrackId, 'sample-track');
+        expect(page.items.single.recommendationFeedback?.aid, '4');
+        expect(page.items.single.recommendationFeedback?.ownerMid, '92');
       }
     },
   );
@@ -82,6 +106,12 @@ void main() {
         expect(uri.queryParameters.containsKey('access_key'), isFalse);
         expect(page.items.single.previewCid, '77');
         expect(page.items.single.coverUrl?.path, '/story.jpg');
+        expect(page.items.single.aid, '4');
+        expect(page.items.single.storyFeedback?.goto, 'vertical_av');
+        expect(
+          page.items.single.storyFeedback?.reasons.single.name,
+          '我不想看 该视频',
+        );
       }
     },
   );
@@ -259,6 +289,21 @@ final class _Transport implements ApiTransport {
                         'card_goto': 'vertical_av',
                         'bvid': 'BV1234567890',
                         'player_args': {'aid': 4, 'cid': 77},
+                        'dislike_reasons_v3': {
+                          'dislike': {
+                            'items': [
+                              {
+                                'id': 1,
+                                'title': '我不想看',
+                                'sub_title': '该视频',
+                                'action_type': 1,
+                              },
+                              {'id': 3, 'title': '无效频道'},
+                              {'id': 4, 'title': '无效作者'},
+                              {'id': 6, 'title': '跳转', 'action_type': 2},
+                            ],
+                          },
+                        },
                         'cover': 'https://i0.hdslb.com/story.jpg',
                         'title': 'Story',
                       },
@@ -283,6 +328,8 @@ final class _Transport implements ApiTransport {
       {
         'bvid': 'BV1234567890',
         'goto': 'av',
+        'id': 4,
+        'owner': {'mid': 92},
         'cid': 77,
         'track_id': 'sample-track',
         'title': '视频',

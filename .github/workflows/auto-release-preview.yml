@@ -5,6 +5,8 @@ name: Auto release preview
 on:
   push:
     branches: ['**', '!dependabot/**']
+    paths-ignore:
+      - 'site/**'
 
 permissions:
   contents: read

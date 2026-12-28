@@ -121,6 +121,42 @@ final class CoreDiagnosticLog {
     }
   }
 
+  // Only aggregate counters. Never log talker IDs, message text or targets.
+  void messageSessionPage(int rows, int folds, int skipped, int skippedUnread) {
+    _writer.record({
+      'time': DateTime.now().toUtc().toIso8601String(),
+      'event': 'messageSessionPage',
+      'rows': rows,
+      'folds': folds,
+      'skipped': skipped,
+      'skippedUnread': skippedUnread,
+    }, lowPriority: true);
+  }
+
+  void messageUnread({
+    required int total,
+    required bool home,
+    required int private,
+    required bool pendingBreakdown,
+    required int replies,
+    required int mentions,
+    required int likes,
+    required int system,
+  }) {
+    _writer.record({
+      'time': DateTime.now().toUtc().toIso8601String(),
+      'event': 'messageUnread',
+      'total': total,
+      'home': home,
+      'private': private,
+      'pendingBreakdown': pendingBreakdown,
+      'replies': replies,
+      'mentions': mentions,
+      'likes': likes,
+      'system': system,
+    }, lowPriority: true);
+  }
+
   void record(
     CoreDiagnosticEvent event, {
     Object? error,

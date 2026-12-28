@@ -1,8 +1,10 @@
 import '../../support/material_tooltip_finder.dart';
 
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:bilisail/domain/app_failure.dart';
+import 'package:bilisail/domain/user.dart';
 import 'package:bilisail/core/presentation/workspace_activity.dart';
 import 'package:bilisail/core/presentation/page_back_scope.dart';
 import 'package:bilisail/features/auth/application/account_overview_controller.dart';
@@ -19,6 +21,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'message_fakes.dart';
+
+class _TestInboxVisit extends InboxVisit {
+  void elapseInterval() {
+    state = DateTime.now().subtract(const Duration(minutes: 6));
+  }
+}
 
 void main() {
   late AuthFake auth;
@@ -69,6 +77,55 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  for (final width in [390.0, 1000.0]) {
+    testWidgets(
+      'recall requires confirmation for a recent outgoing bubble $width',
+      (tester) async {
+        tester.view.physicalSize = Size(width, 850);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        repo.messages = [
+          privateMessage,
+          PrivateMessage(
+            id: '2',
+            sequence: '2',
+            messageKey: '12345',
+            senderId: const UserId('1'),
+            type: 1,
+            text: '我的新消息',
+            time: DateTime.now(),
+          ),
+        ];
+        await mount(tester);
+        await tester.tap(find.text('测试会话'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(Icons.undo_rounded));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+        expect(repo.recalls, isEmpty);
+        if (width < 600) {
+          await tester.longPress(find.text('我的新消息'));
+        } else {
+          await tester.tap(
+            find.text('我的新消息'),
+            buttons: 2,
+            kind: PointerDeviceKind.mouse,
+          );
+        }
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('撤回'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('撤回'));
+        await tester.pumpAndSettle();
+        expect(repo.recalls, ['12345']);
+        expect(find.text('我的新消息'), findsNothing);
+        expect(find.text('消息已撤回'), findsOneWidget);
+        expect(find.byIcon(Icons.undo_rounded), findsNothing);
+      },
+    );
+  }
   for (final width in [390.0, 800.0, 1280.0]) {
     testWidgets('message sections ignore horizontal swipes at $width', (
       tester,
@@ -317,10 +374,11 @@ void main() {
         overrides: [
           authRepositoryProvider.overrideWithValue(auth),
           messageRepositoryProvider.overrideWithValue(repo),
+          inboxVisitProvider.overrideWith(_TestInboxVisit.new),
           accountMessageIndicatorProvider.overrideWith((ref) {
-            final unread = ref.watch(unreadMessagesProvider);
+            final count = ref.watch(homeMessageCountProvider);
             return AccountMessageIndicator(
-              count: unread.value?.values.fold<int>(0, (a, b) => a + b) ?? 0,
+              count: count.isLoading ? 0 : count.value ?? 0,
             );
           }),
         ],
@@ -357,8 +415,25 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       await mount(tester);
+      final other = find.text('另一会话');
+      final otherRect = tester.getRect(other);
       await tester.tap(find.text('测试会话'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      final settings = find.byTooltip('聊天设置');
+      final entering = tester.getTopLeft(settings);
+      if (width >= 720) {
+        expect(tester.getRect(other), otherRect);
+      } else {
+        expect(other, findsNothing);
+      }
       await tester.pumpAndSettle();
+      final rest = tester.getTopLeft(settings);
+      if (width >= 720) {
+        expect(entering.dy, greaterThan(rest.dy));
+      } else {
+        expect(entering.dx, greaterThan(rest.dx));
+      }
       await tester.enterText(find.byType(TextField), '返回后保留的草稿');
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
@@ -424,28 +499,247 @@ void main() {
     ),
   );
 
-  testWidgets(
-    'viewing system notifications updates the avatar without opening it',
-    (tester) async {
-      repo.counts = {InboxSection.private: 3, InboxSection.system: 2};
-      await mountWithAccount(tester);
-      expect((accountBadge(tester).label as Text).data, '5');
-      repo.entries = const [systemNotification];
-      await tester.tap(find.byKey(const ValueKey('message-section-system')));
+  Future<void> checkHome(
+    WidgetTester tester,
+    ValueNotifier<bool> active,
+    Map<InboxSection, int> counts,
+  ) async {
+    active.value = false;
+    await tester.pumpAndSettle();
+    repo.counts = counts;
+    final scope = ProviderScope.containerOf(
+      tester.element(find.byType(AccountButton)),
+    );
+    (scope.read(inboxVisitProvider.notifier) as _TestInboxVisit)
+        .elapseInterval();
+    await tester.pumpAndSettle();
+  }
+
+  for (final width in [390.0, 800.0, 1280.0]) {
+    testWidgets('a new like reaches the retained inbox once at $width', (
+      tester,
+    ) async {
+      tester.view.physicalSize = Size(width, 850);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final active = ValueNotifier(true);
+      addTearDown(active.dispose);
+      repo.counts = {InboxSection.likes: 1};
+      repo.entries = const [];
+      await mountWithAccount(tester, active: active);
+      final likes = find.byKey(const ValueKey('message-section-likes'));
+      final badge = find.descendant(
+        of: likes,
+        matching: find.textContaining('1'),
+      );
+      expect(badge, findsOneWidget);
+      await tester.tap(likes);
       await tester.pumpAndSettle();
-      expect(find.text('系统通知正文'), findsOneWidget);
-      expect(repo.systemMarks, 1);
-      expect((accountBadge(tester).label as Text).data, '3');
-      expect(find.text('系统通知 · 2'), findsNothing);
-      expect(repo.unreadReads, 2);
-      await tester.pump();
-      expect(repo.systemMarks, 1);
       await tester.tap(find.byKey(const ValueKey('message-section-private')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('message-section-system')));
+      expect(badge, findsNothing);
+      final reads = repo.reads;
+      await checkHome(tester, active, {InboxSection.likes: 1});
+      expect((accountBadge(tester).label as Text).data, '1');
+      expect(badge, findsNothing);
+      active.value = true;
       await tester.pumpAndSettle();
-      expect(repo.unreadReads, 2);
-      expect((accountBadge(tester).label as Text).data, '3');
+      expect(accountBadge(tester).isLabelVisible, isFalse);
+      expect(badge, findsOneWidget);
+      await tester.tap(likes);
+      await tester.pumpAndSettle();
+      active.value = false;
+      await tester.pumpAndSettle();
+      active.value = true;
+      await tester.pumpAndSettle();
+      expect(badge, findsNothing);
+      expect(repo.reads, reads + 1);
+      expect(repo.unreadReads, 1);
+      expect(repo.homeReads, 2);
+      expect(repo.marks + repo.systemMarks, 0);
+    });
+  }
+
+  testWidgets(
+    'returning does not open or acknowledge new system notifications',
+    (tester) async {
+      final active = ValueNotifier(true);
+      addTearDown(active.dispose);
+      repo.counts = {};
+      repo.entries = const [];
+      await mountWithAccount(tester, active: active);
+      final system = find.byKey(const ValueKey('message-section-system'));
+      await tester.tap(system);
+      await tester.pumpAndSettle();
+      repo.entries = const [systemNotification];
+      await checkHome(tester, active, {
+        InboxSection.system: 1,
+        InboxSection.private: 2,
+      });
+      active.value = true;
+      await tester.pumpAndSettle();
+      expect(find.text('系统通知 · 1'), findsOneWidget);
+      expect(find.text('系统通知正文'), findsNothing);
+      expect(repo.reads, 2);
+      expect(repo.systemMarks, 0);
+      await tester.tap(system);
+      await tester.pumpAndSettle();
+      expect(repo.reads, 3);
+      expect(repo.systemMarks, 1);
+      expect(find.text('系统通知 · 1'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'private updates preserve the draft and never reload the thread',
+    (tester) async {
+      final active = ValueNotifier(true);
+      addTearDown(active.dispose);
+      repo.counts = {InboxSection.mentions: 2};
+      await mountWithAccount(tester, active: active);
+      await tester.tap(find.text('测试会话'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '保留草稿');
+      final thread = repo.threadRead;
+      final pending = repo.inboxPending = Completer<MessagePage<InboxEntry>>();
+      await checkHome(tester, active, {InboxSection.private: 3});
+      active.value = true;
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('另一会话'), findsOneWidget);
+      expect(repo.reads, 2);
+      active.value = false;
+      await tester.pump();
+      active.value = true;
+      await tester.pump();
+      pending.complete(
+        const MessagePage([conversation], hasMore: true, cursor: '15'),
+      );
+      await tester.pumpAndSettle();
+      expect(repo.reads, 2);
+      expect(repo.unreadReads, 1);
+      expect(repo.threadRead, same(thread));
+      expect(repo.marks, 1);
+      expect(find.text('保留草稿'), findsOneWidget);
+      expect(find.text('测试私信正文'), findsOneWidget);
+      expect(find.text('另一会话'), findsOneWidget);
+      expect(find.text('我的 · 2'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('1:2')),
+          matching: find.text('3'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('1:2')));
+      await tester.pumpAndSettle();
+      expect(repo.threadRead, isNot(same(thread)));
+      expect(repo.marks, 2);
+    },
+  );
+
+  testWidgets(
+    'a new group badge cannot acknowledge the old conversation body',
+    (tester) async {
+      final active = ValueNotifier(true);
+      addTearDown(active.dispose);
+      const group = InboxEntry(
+        id: '2:4',
+        title: '测试群聊',
+        text: '',
+        sessionType: 2,
+        unread: 1,
+      );
+      repo.entries = [group.copy(read: true)];
+      await mountWithAccount(tester, active: active);
+      await tester.tap(find.byKey(const ValueKey('2:4')));
+      await tester.pumpAndSettle();
+      final thread = repo.threadRead;
+      repo.entries = const [group];
+      await checkHome(tester, active, {InboxSection.private: 1});
+      active.value = true;
+      await tester.pumpAndSettle();
+      expect(repo.reads, 2);
+      expect(repo.threadRead, same(thread));
+      expect(repo.marks, 0);
+      await tester.tap(find.byKey(const ValueKey('2:4')));
+      await tester.pumpAndSettle();
+      expect(repo.marks, 1);
+    },
+  );
+
+  testWidgets('a return leaves in-flight list and count reads in charge', (
+    tester,
+  ) async {
+    final active = ValueNotifier(true);
+    addTearDown(active.dispose);
+    await mountWithAccount(tester, active: active);
+    final scope = ProviderScope.containerOf(
+      tester.element(find.byType(MessagesScreen)),
+    );
+    final pending = repo.inboxPending = Completer<MessagePage<InboxEntry>>();
+    final counts = repo.unreadPending = Completer<Map<InboxSection, int>>();
+    await checkHome(tester, active, {
+      InboxSection.private: 1,
+      InboxSection.likes: 1,
+    });
+    scope.invalidate(unreadMessagesProvider);
+    final refresh = scope
+        .read(messagesControllerProvider.notifier)
+        .loadInbox(refresh: true);
+    final cancellation = repo.inboxRead;
+    active.value = true;
+    await tester.pump();
+    await tester.pump();
+    expect(repo.inboxRead, same(cancellation));
+    expect(cancellation?.isCancelled, isFalse);
+    pending.complete(const MessagePage([otherConversation], hasMore: false));
+    counts.complete({InboxSection.likes: 4});
+    await refresh;
+    await tester.pumpAndSettle();
+    expect(find.text('收到的赞 · 4'), findsOneWidget);
+    expect(repo.reads, 2);
+    expect(repo.unreadReads, 2);
+    expect(repo.marks + repo.systemMarks, 0);
+  });
+
+  testWidgets(
+    'a previous session cannot supply counts or refresh private rows',
+    (tester) async {
+      final active = ValueNotifier(true);
+      addTearDown(active.dispose);
+      repo.counts = {};
+      await mountWithAccount(tester, active: active);
+      await checkHome(tester, active, {
+        InboxSection.likes: 1,
+        InboxSection.private: 2,
+      });
+      repo.sessionEpoch++;
+      active.value = true;
+      await tester.pumpAndSettle();
+      expect(find.text('收到的赞 · 1'), findsNothing);
+      expect(repo.reads, 1);
+      expect(repo.unreadReads, 1);
+      expect(repo.marks + repo.systemMarks, 0);
+    },
+  );
+
+  testWidgets(
+    'only entering the visible inbox dismisses the home badge, without writing',
+    (tester) async {
+      repo.counts = {InboxSection.private: 100, InboxSection.likes: 2};
+      final active = ValueNotifier(false);
+      addTearDown(active.dispose);
+      await mountWithAccount(tester, active: active);
+      expect((accountBadge(tester).label as Text).data, '99+');
+      active.value = true;
+      await tester.pumpAndSettle();
+      expect(accountBadge(tester).isLabelVisible, isFalse);
+      expect(find.text('收到的赞 · 2'), findsOneWidget);
+      expect(find.text('私信 · 100'), findsNothing);
+      expect(repo.marks + repo.systemMarks, 0);
+      expect(repo.homeReads, 1);
     },
   );
 
@@ -453,124 +747,87 @@ void main() {
     InboxSection.replies,
     InboxSection.mentions,
     InboxSection.likes,
+    InboxSection.system,
   ]) {
-    testWidgets('viewing ${section.name} refreshes the avatar count', (
-      tester,
-    ) async {
-      repo.counts = {InboxSection.private: 3, section: 2};
-      await mountWithAccount(tester);
-      final tabLabel = switch (section) {
-        InboxSection.replies => '回复',
-        InboxSection.mentions => '我的',
-        _ => section.label,
-      };
-      expect(find.text('$tabLabel · 2'), findsOneWidget);
-      expect((accountBadge(tester).label as Text).data, '5');
-      await tester.tap(find.byKey(ValueKey('message-section-${section.name}')));
-      await tester.pumpAndSettle();
-      expect(find.text(tabLabel), findsOneWidget);
-      expect(find.text('$tabLabel · 2'), findsNothing);
-      expect(
-        ProviderScope.containerOf(tester.element(find.byType(MessagesScreen)))
-            .read(messagesControllerProvider)
-            .section,
-        section,
-      );
-      expect((accountBadge(tester).label as Text).data, '3');
-      final expectedReads = section == InboxSection.likes ? 1 : 2;
-      expect(repo.unreadReads, expectedReads);
-      await tester.tap(find.byKey(const ValueKey('message-section-private')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(ValueKey('message-section-${section.name}')));
-      await tester.pumpAndSettle();
-      expect(repo.unreadReads, expectedReads);
-    });
-  }
-
-  testWidgets('an empty likes list clears the tab and avatar unread count', (
-    tester,
-  ) async {
-    repo.counts = {InboxSection.private: 3, InboxSection.likes: 2};
-    await mountWithAccount(tester);
-    repo.entries = [];
-    await tester.tap(find.byKey(const ValueKey('message-section-likes')));
-    await tester.pumpAndSettle();
-    expect(find.text('收到的赞 · 2'), findsNothing);
-    expect((accountBadge(tester).label as Text).data, '3');
-    expect(repo.unreadReads, 1);
-    expect(repo.counts[InboxSection.likes], 2);
-    expect(repo.sends + repo.marks + repo.systemMarks, 0);
-  });
-
-  testWidgets(
-    'failed likes loading preserves the tab and avatar unread count',
-    (tester) async {
-      repo.counts = {InboxSection.private: 3, InboxSection.likes: 2};
-      await mountWithAccount(tester);
-      repo.inboxFailure = const AppFailure(AppFailureKind.network, 'offline');
-      await tester.tap(find.byKey(const ValueKey('message-section-likes')));
-      await tester.pumpAndSettle();
-      expect(find.text('收到的赞 · 2'), findsOneWidget);
-      expect((accountBadge(tester).label as Text).data, '5');
-      expect(repo.unreadReads, 1);
-    },
-  );
-
-  testWidgets('refreshing shared unread counts also updates the avatar', (
-    tester,
-  ) async {
-    repo.counts = {InboxSection.private: 3, InboxSection.likes: 2};
-    await mountWithAccount(tester);
-    await tester.tap(find.byKey(const ValueKey('message-section-likes')));
-    await tester.pumpAndSettle();
-    expect((accountBadge(tester).label as Text).data, '3');
-    repo.counts = {InboxSection.private: 1, InboxSection.likes: 0};
-    await tester.tap(findMaterialTooltip('更多消息操作'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('重新加载消息'));
-    await tester.pumpAndSettle();
-    expect((accountBadge(tester).label as Text).data, '1');
-    expect(repo.unreadReads, 2);
-  });
-
-  testWidgets('switching read categories never refreshes the avatar count', (
-    tester,
-  ) async {
-    await mountWithAccount(tester);
-    expect(repo.unreadReads, 1);
-    repo.entries = const [systemNotification];
-    for (var round = 0; round < 2; round++) {
-      for (final section in [
-        InboxSection.replies,
-        InboxSection.mentions,
-        InboxSection.likes,
-        InboxSection.system,
-        InboxSection.private,
-      ]) {
+    testWidgets(
+      'tapping ${section.name} dismisses only its local count before the list returns',
+      (tester) async {
+        repo.counts = {for (final tab in InboxSection.values) tab: 2};
+        await mountWithAccount(tester);
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(MessagesScreen)),
+        );
+        final pending = repo.inboxPending =
+            Completer<MessagePage<InboxEntry>>();
         await tester.tap(
           find.byKey(ValueKey('message-section-${section.name}')),
         );
+        await tester.pump();
+        final snapshot = container.read(unreadMessagesProvider).visible!;
+        expect(snapshot[section], 0);
+        expect(snapshot.total, 6);
+        expect(repo.marks + repo.systemMarks, 0);
+        pending.complete(
+          MessagePage(
+            section == InboxSection.system
+                ? const [systemNotification]
+                : const [],
+            hasMore: false,
+          ),
+        );
         await tester.pumpAndSettle();
-        expect(repo.unreadReads, 1, reason: '$round: ${section.name}');
-        expect((accountBadge(tester).label as Text).data, '3');
-      }
-    }
+        expect(repo.systemMarks, section == InboxSection.system ? 1 : 0);
+        expect(repo.unreadReads, 1);
+        expect(repo.marks, 0);
+        expect(accountBadge(tester).isLabelVisible, isFalse);
+      },
+    );
+  }
+
+  testWidgets('a list completion never erases a newer notification', (
+    tester,
+  ) async {
+    repo.counts = {InboxSection.likes: 1};
+    await mountWithAccount(tester);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(MessagesScreen)),
+    );
+    final pending = repo.inboxPending = Completer<MessagePage<InboxEntry>>();
+    await tester.tap(find.byKey(const ValueKey('message-section-likes')));
+    await tester.pump();
+    repo.counts = {InboxSection.likes: 3};
+    container.invalidate(unreadMessagesProvider);
+    await tester.pump();
+    pending.complete(const MessagePage([], hasMore: false));
+    await tester.pumpAndSettle();
+    expect(find.text('收到的赞 · 3'), findsOneWidget);
+    expect(repo.marks + repo.systemMarks, 0);
+  });
+
+  testWidgets('failed likes loading restores only that tab', (tester) async {
+    repo.counts = {InboxSection.private: 3, InboxSection.likes: 2};
+    await mountWithAccount(tester);
+    repo.inboxFailure = const AppFailure(AppFailureKind.network, 'offline');
+    await tester.tap(find.byKey(const ValueKey('message-section-likes')));
+    await tester.pumpAndSettle();
+    expect(find.text('收到的赞 · 2'), findsOneWidget);
+    expect(accountBadge(tester).isLabelVisible, isFalse);
+    expect(repo.unreadReads, 1);
   });
 
   testWidgets(
-    'opening a private conversation automatically updates the avatar from a page scope',
+    'refreshing the private list fetches new feed badges, without reopening them',
     (tester) async {
+      repo.counts = {InboxSection.likes: 2};
       await mountWithAccount(tester);
-      expect(accountBadge(tester).isLabelVisible, isTrue);
-      await tester.tap(find.text('测试会话'));
+      repo.counts = {InboxSection.likes: 4};
+      await tester.tap(findMaterialTooltip('更多消息操作'));
       await tester.pumpAndSettle();
-      expect(repo.marks, 1);
-      expect(accountBadge(tester).isLabelVisible, isFalse);
-      expect(find.text('私信 · 3'), findsNothing);
-      expect(repo.lastAck, privateMessage.sequence);
-      expect(find.text('已标为已读'), findsNothing);
-      await tester.pump();
-      expect(repo.marks, 1);
+      await tester.tap(find.text('重新加载消息'));
+      await tester.pumpAndSettle();
+      expect(find.text('收到的赞 · 4'), findsOneWidget);
+      expect(repo.unreadReads, 2);
+      expect(repo.marks + repo.systemMarks, 0);
     },
   );
 
@@ -600,7 +857,7 @@ void main() {
   });
 
   testWidgets(
-    'private badges update only after the automatic receipt succeeds',
+    'a tapped private row dismisses locally while its receipt is pending',
     (tester) async {
       repo.counts = {InboxSection.private: 3, InboxSection.replies: 2};
       final pending = repo.writePending = Completer<void>();
@@ -614,8 +871,8 @@ void main() {
         ),
       );
       expect(repo.marks, 1);
-      expect(conversationBadge().isLabelVisible, isTrue);
-      expect((accountBadge(tester).label as Text).data, '5');
+      expect(conversationBadge().isLabelVisible, isFalse);
+      expect(accountBadge(tester).isLabelVisible, isFalse);
       repo.entries = const [
         InboxEntry(id: '1:2', title: '测试会话', text: '消息摘要', sessionType: 1),
         otherConversation,
@@ -625,7 +882,7 @@ void main() {
       expect(conversationBadge().isLabelVisible, isFalse);
       expect(find.text('私信 · 3'), findsNothing);
       expect(find.text('回复 · 2'), findsOneWidget);
-      expect((accountBadge(tester).label as Text).data, '2');
+      expect(accountBadge(tester).isLabelVisible, isFalse);
       expect(repo.marks, 1);
     },
   );
@@ -658,34 +915,33 @@ void main() {
     },
   );
 
-  testWidgets(
-    'failed private acknowledgement preserves badges without replaying on rebuild',
-    (tester) async {
-      repo.writeFailure = const AppFailure(AppFailureKind.timeout, 'timeout');
-      await mountWithAccount(tester);
-      await tester.tap(find.text('测试会话'));
-      await tester.pumpAndSettle();
-      expect(repo.marks, 1);
-      expect(find.textContaining('尚未确认'), findsOneWidget);
-      expect(find.text('私信 · 3'), findsOneWidget);
-      expect((accountBadge(tester).label as Text).data, '3');
-      final container = ProviderScope.containerOf(
-        tester.element(find.byType(MessagesScreen)),
-      );
-      container.invalidate(unreadMessagesProvider);
-      await tester.pumpAndSettle();
-      expect(repo.marks, 1);
-      repo.writeFailure = null;
-      await tester.tap(findMaterialTooltip('聊天设置'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('重新加载会话'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('关闭'));
-      await tester.pumpAndSettle();
-      expect(repo.marks, 2);
-      expect(accountBadge(tester).isLabelVisible, isFalse);
-    },
-  );
+  testWidgets('a failed private ACK warns without replaying on rebuild', (
+    tester,
+  ) async {
+    repo.writeFailure = const AppFailure(AppFailureKind.timeout, 'timeout');
+    await mountWithAccount(tester);
+    await tester.tap(find.text('测试会话'));
+    await tester.pumpAndSettle();
+    expect(repo.marks, 1);
+    expect(find.textContaining('尚未确认'), findsOneWidget);
+    expect(find.text('私信 · 3'), findsNothing);
+    expect(accountBadge(tester).isLabelVisible, isFalse);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(MessagesScreen)),
+    );
+    container.invalidate(unreadMessagesProvider);
+    await tester.pumpAndSettle();
+    expect(repo.marks, 1);
+    repo.writeFailure = null;
+    await tester.tap(findMaterialTooltip('聊天设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重新加载会话'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(repo.marks, 2);
+    expect(accountBadge(tester).isLabelVisible, isFalse);
+  });
 
   testWidgets(
     'switching conversations ignores a late thread before automatic read',
@@ -701,8 +957,8 @@ void main() {
       pending.complete(const MessagePage([privateMessage], hasMore: false));
       await tester.pumpAndSettle();
       expect(repo.lastThread?.id, otherConversation.id);
-      expect(repo.marks, 0);
-      expect(repo.counts[InboxSection.private], 3);
+      expect(repo.marks, 1);
+      expect(repo.lastMarked?.id, otherConversation.id);
     },
   );
 
@@ -741,7 +997,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(repo.systemMarks, 1);
       expect(find.textContaining('尚未确认'), findsOneWidget);
-      expect((accountBadge(tester).label as Text).data, '2');
+      expect(find.text('系统通知 · 2'), findsOneWidget);
       await tester.pump();
       expect(repo.systemMarks, 1);
     },

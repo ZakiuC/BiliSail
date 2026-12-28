@@ -3,7 +3,13 @@ import '../../../domain/request_cancellation.dart';
 import 'comment_composer.dart';
 import '../../../domain/content_link.dart';
 
-enum CommentSort { hot, latest }
+enum CommentSort {
+  hot,
+  latest,
+
+  /// Only available within a reply thread.
+  earliest,
+}
 
 enum CommentVisibility { unknown, normal, restricted }
 
@@ -152,12 +158,17 @@ abstract interface class CommentsRepository {
     RequestCancellation cancellation, {
     String? cursor,
   });
+
+  /// Earliest uses forward pages starting at 1. A null sort continues from
+  /// the page of a message jump. Hot and latest use the previous cursor.
   Future<CommentPage> replies(
     String oid,
-    String rootId,
+    CommentEntry thread,
     int page,
-    RequestCancellation cancellation,
-  );
+    RequestCancellation cancellation, {
+    required CommentSort? sort,
+    String? cursor,
+  });
   Future<void> like(
     String oid,
     String id,
